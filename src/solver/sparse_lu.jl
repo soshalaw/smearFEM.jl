@@ -2,11 +2,11 @@ using LinearAlgebra
 using SparseArrays
 using Pardiso
 
-# The sparse direct solver behind `_refined_solve!`, for the symmetric matrix of an
-# `ElasticSystem`. MKL Pardiso where MKL is available (x86-64); UMFPACK everywhere else. On a
-# system of n = 5653 (the former Stokes squeeze, measured before this branch) Pardiso factorized
-# in ~9 ms on 8 threads and solved in ~1.3 ms, UMFPACK in ~150 ms and ~3.6 ms. Both reach
-# relative residuals ~1e-14.
+# The sparse direct solver behind `_refined_solve!` and `_lagged_solve!`, for the symmetric
+# matrices of an `ElasticSystem` and a `SqueezeSystem` (Stokes, a saddle point). MKL Pardiso where
+# MKL is available (x86-64); UMFPACK everywhere else. On a Stokes squeeze of n = 5653 Pardiso
+# factorized in ~9 ms on 8 threads and solved in ~1.3 ms, UMFPACK in ~150 ms and ~3.6 ms. Both
+# reach relative residuals ~1e-14.
 
 # UMFPACK's factorization and solves are not thread-safe
 const SPARSE_LU_LOCK = ReentrantLock()
@@ -92,6 +92,14 @@ end
 
 _solve!(x::AbstractVector{Float64}, f::_Umfpack, b::AbstractVector{Float64}) =
     lock(() -> ldiv!(x, f.F, b), SPARSE_LU_LOCK)
+
+# x = F \ b and y = F \ c: the Stokes squeeze with its sensitivities. One after the other (the
+# realtime_solver line ran UMFPACK's two at once on a copy of F; Pardiso is the same either way).
+function _solve_pair!(x, y, f::Union{_Pardiso,_Umfpack}, b, c)
+    _solve!(x, f, b)
+    _solve!(y, f, c)
+    return nothing
+end
 
 # Whether the last factorization found K singular, e.g. a rigid-body mode no boundary condition
 # removes. Neither solver refuses: Pardiso perturbs the zero pivots, UMFPACK keeps its rounding-level

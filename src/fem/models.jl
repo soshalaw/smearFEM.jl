@@ -60,3 +60,58 @@ Move the model's mesh back to its initial state.
 - `model::LinearElasticity`: The model; modified in place.
 """
 reset_model!(model::LinearElasticity) = reset_mesh!(model.mesh)
+
+"""
+    Stokes(; ndim=1, mesh_x, mesh_u, mesh_p, nDof_u=0, nDof_p=0, η, tick=0)
+
+Mixed (Taylor-Hood-style) Stokes flow model on three meshes over the same elements: velocity
+`mesh_u`, pressure `mesh_p` and geometry `mesh_x`. `η` holds one viscosity per time step for a
+bulk-viscosity run (one value for a constant one); `tick` is the current step's index into it.
+"""
+mutable struct Stokes <: AbstractModel
+    ne::Int
+    ndim::Int
+    mesh_x::AbstractMeshgrid
+    mesh_u::AbstractMeshgrid
+    nDof_u::Int
+    mesh_p::AbstractMeshgrid
+    nDof_p::Int
+    η::Vector{Float64}
+    tick::Int
+
+    function Stokes(;
+        ndim::Int=1,
+        mesh_x::AbstractMeshgrid=MeshgridLine(),
+        mesh_u::AbstractMeshgrid=MeshgridLine(),
+        mesh_p::AbstractMeshgrid=MeshgridLine(),
+        nDof_u::Int=0,
+        nDof_p::Int=0,
+        η::Vector{Float64}=Vector{Float64}(undef, 1),
+        tick::Int=0
+    )
+        new(mesh_u.ne, ndim, mesh_x, mesh_u, nDof_u, mesh_p, nDof_p, η, tick)
+    end
+end
+
+"""
+    update_model!(model::Stokes)
+
+Make the current geometry of all three meshes their initial state, the one `reset_model!`
+returns to.
+"""
+function update_model!(model::Stokes)
+    for mesh in (model.mesh_x, model.mesh_u, model.mesh_p)
+        update_initial_state!(mesh, mesh.NodeList)
+    end
+end
+
+"""
+    reset_model!(model::Stokes)
+
+Move all three meshes of the model back to their initial state.
+"""
+function reset_model!(model::Stokes)
+    for mesh in (model.mesh_x, model.mesh_u, model.mesh_p)
+        reset_mesh!(mesh)
+    end
+end

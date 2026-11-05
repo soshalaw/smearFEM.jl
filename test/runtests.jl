@@ -10,4 +10,5 @@ using Aqua
     # master element `_basis_tet`/`_basis_tri` assume, which silently stiffens every Tet solve
     include("linear_elasticity_test.jl")
     include("mesh_observed_test.jl")
+    include("squeeze_system_test.jl")
 end

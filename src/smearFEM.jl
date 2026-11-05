@@ -17,7 +17,10 @@ abstract type AbstractMeshgrid end
 # Meshes.jl
 export AbstractMeshgrid, MeshgridLine, MeshgridDisk, MeshgridSquare, MeshgridCuboid, MeshgridCylinder,
        MeshgridObserved
-export LinearElasticity, lame_parameters # models.jl
+export LinearElasticity, lame_parameters, Stokes # models.jl
+export AbstractGeometry, Cylinder, Cuboid, Disk, Square, Segment, ndim # geometries.jl
+export SqueezeFlow # scenarios.jl
+export EnvConditions, Conditions # types.jl
 
 export meshgrid_cylinder, meshgrid_cuboid, meshgrid_square, meshgrid_disk, meshgrid_line # Meshes.jl
 export reset_mesh!, update_initial_state! # Meshes.jl
@@ -28,7 +31,9 @@ export reset_model!, update_model! # models.jl
 # fem/PostProcess.jl
 export fit_curve, extract_borders, project_to, back_project, ∇π, get_height, project_to_camera_frame
 
-export simulate # solver/elastic_squeeze.jl
+export simulate # solver/elastic_squeeze.jl, solver/stokes_solver.jl
+export project_contours, assemble_system_A, assemble_system_B # solver/stokes_solver.jl
+export def_problem, set_model # solver/stokes_setup.jl
 export volume_update! # solver/volume_update.jl
 
 # io.jl
@@ -54,6 +59,9 @@ include("fem/models.jl")
 include("fem/fem.jl")
 include("fem/meshes/Meshes.jl")
 include("fem/PostProcess.jl")
+include("fem/types.jl")
+include("fem/scenarios.jl")
+include("fem/geometries.jl")
 
 include("io/plotting.jl")
 include("io/io.jl")
@@ -65,6 +73,9 @@ include("solver/sparse_lu.jl")
 include("solver/elastic_system.jl")
 include("solver/elastic_squeeze.jl")
 include("solver/volume_update.jl")
+include("solver/stokes_solver.jl")
+include("solver/squeeze_system.jl")
+include("solver/stokes_setup.jl")
 
 include("config.jl")
 include("utils.jl")

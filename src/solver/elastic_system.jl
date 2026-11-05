@@ -39,9 +39,12 @@ mutable struct ElasticSystem
 end
 
 # Invert an element-entry -> nzval position map `pos` (0 = eliminated) into per-entry lists:
-# entry p gathers the element-matrix values at linear indices src[ptr[p]:ptr[p+1]-1]. They come
-# out in element order, so a parallel per-entry sum adds in the same order as a serial scatter.
-function _gather_lists(pos::Matrix{Int}, nnz::Int)
+# entry p gathers the element-matrix values at linear indices src[ptr[p]:ptr[p+1]-1]. They
+# come out in element order, so a parallel per-entry sum adds in the same order as a serial
+# scatter over elements. A trailing dimension of `pos` maps the same element values twice.
+# `src_of` (shaped like `pos`) redirects an entry to another element-matrix value.
+function _gather_lists(pos::AbstractArray{Int}, nnz::Int; src_of::Union{Nothing,AbstractArray{Int}}=nothing)
+    nsrc = size(pos, 1) * size(pos, 2)
     ptr = zeros(Int32, nnz + 1)
     for p in pos
         p != 0 && (ptr[p + 1] += 1)
@@ -52,7 +55,7 @@ function _gather_lists(pos::Matrix{Int}, nnz::Int)
     src = zeros(Int32, ptr[end] - 1)
     for (k, p) in enumerate(pos)
         p == 0 && continue
-        src[next[p]] = k
+        src[next[p]] = src_of === nothing ? mod1(k, nsrc) : src_of[k]
         next[p] += 1
     end
     return ptr, src
