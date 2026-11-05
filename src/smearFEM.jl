@@ -33,12 +33,14 @@ export fit_curve, extract_borders, project_to, back_project, ∇π, get_height, 
 
 export simulate # solver/elastic_squeeze.jl, solver/stokes_solver.jl
 export project_contours, assemble_system_A, assemble_system_B # solver/stokes_solver.jl
+export simulate_single_tstep_stokes, stokes_single_step_force, write_sim_data # solver/run_example.jl
 export def_problem, set_model # solver/stokes_setup.jl
 export volume_update! # solver/volume_update.jl
 
 # io.jl
 export rearrange, read_csv, sorted_csv_files, write_vtk, write_scene, write_csv, write_json, write_data,
-       write_2d_data, read_h5, read_json, read_perception_data, get_time_windows, set_file
+       write_2d_data, read_h5, read_json, read_perception_data, get_time_windows, set_file,
+       write_stokes_scene
 # io/perception_link.jl
 export PerceptionGrid, PerceptionStep, PerceptionLink, read_perception_steps, open_perception_link,
        next_step!, close_link, sample_field
@@ -76,6 +78,7 @@ include("solver/volume_update.jl")
 include("solver/stokes_solver.jl")
 include("solver/squeeze_system.jl")
 include("solver/stokes_setup.jl")
+include("solver/run_example.jl")
 
 include("config.jl")
 include("utils.jl")

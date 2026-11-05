@@ -1,0 +1,555 @@
+using SparseArrays
+using Dates
+
+"""
+    simulate_single_tstep_stokes(r, h, ne, η, ndim, element_shape_u, basis_order_u, element_shape_p, basis_order_p, nDof_u, nDof_p, β, μu_tp, μu_btm, μu_side; GRAD=false, DENSE=false)
+
+Simulates the deformation of the mesh for a single time step using the Stokes model.
+
+# Arguments
+- `r::Number`: Radius of the cylinder.
+- `h::Number`: Height of the cylinder.
+- `ne::Int64`: Number of elements.
+- `η::Number`: Viscosity parameter.
+- `ndim::Int64`: Number of dimensions.
+- `element_shape_u::Symbol`: Element shape for the velocity field (e.g. `:Hex`, `:Tet`).
+- `basis_order_u::Int`: Polynomial order for the velocity field.
+- `element_shape_p::Symbol`: Element shape for the pressure field.
+- `basis_order_p::Int`: Polynomial order for the pressure field.
+- `nDof_u::Int64`: Degrees of freedom per node for the velocity field.
+- `nDof_p::Int64`: Degrees of freedom per node for the pressure field.
+- `β::Number`: Friction parameter.
+- `μu_tp::Number`: Top boundary condition.
+- `μu_btm::Number`: Bottom boundary condition.
+- `μu_side::Number`: Side boundary condition.
+
+# Keyword Arguments
+- `GRAD::Bool`: Whether to compute gradients (default: `false`).
+- `DENSE::Bool`: Whether to use dense matrices (default: `false`).
+
+# Returns
+- `q_out::Matrix{Float64}`: Displacement fields.
+- `dqdθ_out::Matrix{Float64}` (if `GRAD=true`): Gradients wrt to model parameters at the nodal points.
+- `mdl::model`: Model object containing mesh and material properties.
+"""
+function simulate_single_tstep_stokes(r::Number, h::Number, ne::Int64, η::Number, ndim::Int64, element_shape_u::Symbol, basis_order_u::Int, element_shape_p::Symbol, basis_order_p::Int, nDof_u::Int64,
+                                    nDof_p::Int64, β::Number, μu_tp::Number, μu_btm::Number, μu_side::Number; element_shape_x::Symbol=element_shape_u, basis_order_x::Int=basis_order_u, GRAD::Bool=false, DENSE::Bool=false)
+
+    filepath_mesh = joinpath(dirname(dirname(@__DIR__)), "mesh_files")
+    @debug "Loading mesh files from $filepath_mesh"
+    mesh_u = meshgrid_cylinder(r, h; mesh_type=:unstructured, ndof=nDof_u, element_shape=element_shape_u, basis_order=basis_order_u, elem_size=Float64(ne), mesh_path=filepath_mesh)
+    mesh_p = meshgrid_cylinder(r, h; mesh_type=:unstructured, ndof=nDof_p, element_shape=element_shape_p, basis_order=basis_order_p, elem_size=Float64(ne), mesh_path=filepath_mesh)
+    mesh_x = meshgrid_cylinder(r, h; mesh_type=:unstructured, ndof=1, element_shape=element_shape_x, basis_order=basis_order_x, elem_size=Float64(ne), mesh_path=filepath_mesh)
+    
+    mdl = Stokes(ndim=ndim, mesh_x=mesh_x, mesh_u=mesh_u, nDof_u=nDof_u, mesh_p=mesh_p, nDof_p=nDof_p, η=[η])
+
+    ID_u = mdl.mesh_u.ID
+    
+    q_tp, q_side, q_btm, C_uc = set_boundary_cond(mdl)
+
+    # Pre-compute basis functions
+    cache = StokesBasisCache(mdl)
+
+    if DENSE == true
+        A_bar = assemble_system_A(mdl, cache)
+        B = assemble_system_B(mdl, cache)
+        b = apply_boundary_conditions_dense(mdl, cache)
+    else
+        A_bar = assemble_system_A(mdl, cache)
+        B = assemble_system_B(mdl, cache)
+        b = apply_boundary_conditions(mdl, cache)
+    end
+
+    q_d = (μu_btm*q_btm + μu_tp*q_tp + μu_side*q_side)
+
+    A = η*A_bar + β*b
+
+    C_Tu = transpose(C_uc)
+
+    A_free = C_Tu*A*C_uc
+    B_free = C_Tu*B
+
+    K_free = [A_free B_free; B_free' zeros(size(B_free,2),size(B_free,2))]
+
+    r = [C_Tu*A*q_d; B'*q_d]
+    sol = -K_free\Matrix(r)
+
+    q_f = sol[1:size(A_free,1)]
+    p_f = sol[size(A_free,1)+1:end]
+
+    q = q_d + C_uc*q_f;
+    p = p_f;
+
+    q_out = [q[ID_u[1,:]] q[ID_u[2,:]] q[ID_u[3,:]]]'
+
+    if GRAD
+        dAdη = A_bar
+        dAdβ = b 
+
+        dKdη = [C_Tu*dAdη*C_uc zeros(size(B_free)); zeros(size(B_free')) zeros(size(B,2),size(B,2))]
+        dKdβ = [C_Tu*dAdβ*C_uc zeros(size(B_free)); zeros(size(B_free')) zeros(size(B,2),size(B,2))]
+    
+        drdη = [C_Tu*dAdη*q_d; zeros(size(B,2),size(q_d,2))]
+        drdβ = [C_Tu*dAdβ*q_d; zeros(size(B,2),size(q_d,2))]
+
+        dsoldη = -K_free\(drdη + dKdη*sol)
+        dsoldβ = -K_free\(drdβ + dKdβ*sol)
+
+        dqfdη = dsoldη[1:size(A_free,1)]
+        dqfdβ = dsoldβ[1:size(A_free,1)]
+
+        dpfdη = dsoldη[size(A_free,1)+1:end]
+        dpfdβ = dsoldβ[size(A_free,1)+1:end]
+
+        dqdη = C_uc*dqfdη;
+        dqdβ = C_uc*dqfdβ;
+
+        dpdη = dpfdη;
+        dpdβ = dpfdβ;
+
+        dqdη_out = hcat(dqdη[ID_u[1,:]], dqdη[ID_u[2,:]], dqdη[ID_u[3,:]])'
+        dqdβ_out = hcat(dqdβ[ID_u[1,:]], dqdβ[ID_u[2,:]], dqdβ[ID_u[3,:]])'
+
+        dqdθ_out = cat(dqdη_out,dqdβ_out,dims=(3,3))
+        return q_out, dqdθ_out, mdl
+    else
+        return q_out, mdl
+    end
+end
+
+"""
+    stokes_single_step_force(mdl, scene, conditions)
+
+Advance a force-controlled squeeze flow by a single time step. Used where the full `simulate`
+loop is unwanted — convergence studies and one-off diagnostics — and unlike `simulate` it also
+reports its own wall-clock cost.
+
+# Arguments
+- `mdl::Stokes`: Model holding the velocity, pressure and geometry meshes.
+- `scene::SqueezeFlow`: Scenario supplying `β`, the force history and the time grid.
+- `conditions::Conditions`: Camera model and output flags.
+
+# Returns
+- `output`: Top-surface displacement increment for the step.
+- `gradList`: Contour sensitivities in 2D.
+- `borderPts2DList`: Projected border points.
+- `displacement`: Nodal displacements.
+- `surface_pts_3D`: Side-surface node positions.
+- `pos2D`: Projected surface points.
+- `splinep`, `splineq`: Fitted contour coordinates.
+- `elapsed_time`: Wall-clock time for the step.
+"""
+function stokes_single_step_force(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
+                                  μu_btm::Real=0.0, μu_side::Real=0.0)
+
+    start_time = Dates.now()
+    reset_model!(mdl)
+    
+    @unpack volume_element_shape, basis_order, IEN, ID, NodeList = mdl.mesh_x
+    element_shape_x_cached, basis_order_x_cached = volume_element_shape, basis_order
+    NodeList_x_cached::Matrix{Float64} = NodeList
+    IEN_x_cached::Matrix{Int} = IEN
+    ID_x_cached::Matrix{Int} = ID
+    h_cached::Float64 = hasproperty(mdl.mesh_x, :h) ? mdl.mesh_x.h : mdl.mesh_x.lz
+
+    @unpack IEN, ID, volume_element_shape, basis_order, top_nodes, bottom_nodes, side_nodes, nNodes = mdl.mesh_u
+    element_shape_u_cached, basis_order_u_cached = volume_element_shape, basis_order
+    IEN_u_cached::Matrix{Int} = IEN
+    ID_u_cached::Matrix{Int} = ID
+    nNodes_u_cached::Int = nNodes
+    NodeList_u_cached::Matrix{Float64} = NodeList
+    top_node_list_cached::Vector{Int} = top_nodes # top nodes
+    bottom_node_list_cached::Vector{Int} = bottom_nodes # bottom nodes
+    side_node_list_cached::Vector{Int} = side_nodes
+
+    @unpack η, nDof_u, nDof_p, ndim = mdl
+    η_cached::Any = η
+    nDof_u_cached::Int = nDof_u
+    nDof_p_cached::Int = nDof_p
+    ndim_cached::Int = ndim
+
+    @unpack β, viscosity_type, q_d, C_uc, t_steps, sim_time, control, cParam = scene
+    β_cached::Any = β
+    viscosity_type_cached::String = viscosity_type
+    q_d_cached::Dict{Symbol, Matrix{Float64}} = q_d
+    q_d_cached_top::SparseMatrixCSC{Bool, Int64} = q_d_cached[:top]
+    q_d_cached_btm::SparseMatrixCSC{Bool, Int64} = q_d_cached[:bottom]
+    q_d_cached_brdr::SparseMatrixCSC{Bool, Int64} = q_d_cached[:border]
+    C_uc_cached::SparseMatrixCSC{Bool, Int64} = C_uc
+    t_steps_cached::Float64 = t_steps
+    sim_time_cached::Float64 = sim_time
+    control_cached::String = control
+    cParam_cached::Vector{Float64} = scene.cParam
+
+    @unpack nNodes = mdl.mesh_p
+    nNodes_p_cached::Int = nNodes
+
+    @unpack camera_matrix, obj_pose, viewing_angles = conditions
+    camera_matrix_cached::Matrix{Float64} = camera_matrix
+    obj_pose_cached::AbstractArray{Float64} = obj_pose
+    rot_angle_cached::Vector{Float64} = viewing_angles
+    
+    NodeList_cached::Matrix{Float64} = NodeList_u_cached
+    ID_cached::Matrix{Int} = ID_u_cached
+
+    C_Tu = transpose(C_uc_cached)
+
+    if conditions.filepath != ""
+        isnothing(conditions.filepath) && throw(AssertionError("Please provide a filepath to write the data"))
+        set_file(conditions.filepath)
+    end
+
+            
+    BorderPts2D, SurfacePts2D, obs_border_pts = _get_2D_data(NodeList_cached, camera_matrix_cached, obj_pose_cached, h_cached, BorderNodesList=side_node_list_cached, angles=rot_angle_cached)
+    
+    dqdη = zeros(Float64, size(q_d_cached_top))
+    dqdβ = zeros(Float64, size(q_d_cached_top))
+
+    displacement = AbstractArray[zeros(Float64,size(NodeList_cached,1),size(NodeList_cached,2))]
+    surface_fields = AbstractArray[]
+    surface_pts_3D = AbstractArray[vcat(NodeList_cached[:,top_node_list_cached]', 
+                                        NodeList_cached[:,bottom_node_list_cached]', 
+                                        NodeList_cached[:,side_node_list_cached]')']
+    gradList = AbstractArray[zeros(Float64, size(BorderPts2D[1],1),size(BorderPts2D[1],2),2)] # store the solution fields of the border nodes in 2D
+    pos3D = AbstractArray[NodeList_cached]
+    pos3D_cp = AbstractArray[NodeList_cached]
+    pos2D = AbstractArray[SurfacePts2D[1]]
+    borderPts2DList = AbstractArray[BorderPts2D[1]] # store the solution fields of the surfaces in 2D
+    splinep = AbstractArray[BorderPts2D[1][1,:]]    # store the x coordinates samples of the spline parameters of the border nodes
+    splineq = AbstractArray[BorderPts2D[1][2,:]]    # store the y coordinates samples of the spline parameters of the border nodes
+    output = Float64[] 
+    writeborderList = [obs_border_pts[1]]
+    iter = 1
+    cache = StokesBasisCache(mdl)
+
+    if control_cached == "force"
+
+        A_bar = SparseMatrixCSC{Float64,Int}(I, nDof_u_cached*nNodes_u_cached, nDof_u_cached*nNodes_u_cached)
+        B = SparseMatrixCSC{Float64,Int}(I, nDof_u_cached*nNodes_u_cached, nDof_p_cached*nNodes_p_cached)
+        b = SparseMatrixCSC{Float64,Int}(I, nDof_u_cached*nNodes_u_cached, nDof_u_cached*nNodes_u_cached)
+        q_d = spzeros(nDof_u_cached*nNodes_u_cached,1)                                                                       # initialize the vector of the Dirichlet boundary conditions (for ndof = 1) / Dirichlet boundary conditions upper surface (for ndof > 1)
+        A = similar(A_bar)
+
+        A_free = SparseMatrixCSC{Float64, Int64}(I, size(C_Tu,1),size(C_uc_cached,2))
+        B_free = SparseMatrixCSC{Float64, Int64}(I, size(C_Tu,1),size(B,2))
+
+        dA_freedη = similar(A_free)                         
+        dA_freedβ = similar(A_free)                         
+        dB_free = spzeros(size(B_free))                     
+        zero = spzeros(size(B_free,2),size(B_free,2))
+
+        dAdη = similar(A_bar)
+        dAdβ = similar(A_bar)
+        dB = spzeros(size(B))
+
+        q = similar(q_d)
+        dqfdη = similar(q)
+        dqfdβ = similar(q)
+
+        M = spzeros((size(A_free,1)+size(B_free,2)+1),(size(A_free,2)+size(B_free,2)+1))
+        dMdη = spzeros(size(M))
+        dMdβ = spzeros(size(M))
+
+        A_bar .= assemble_system_A(mdl, cache)
+        B .= assemble_system_B(mdl, cache)
+        b .= apply_boundary_conditions(mdl, cache)
+    
+        q_d .= (μu_btm*q_d_cached_btm + μu_side*q_d_cached_brdr)
+        
+        if viscosity_type_cached == "bulk_viscosity"
+            if length(β_cached) == 1
+                A = η_cached[iter]*A_bar + β_cached[1]*b
+            else
+                A = η_cached[iter]*A_bar + β_cached[iter]*b
+            end
+        else
+            A .= η_cached[1]*A_bar + β_cached[1]*b
+        end
+    
+        dAdη .= A_bar
+        dAdβ .= b
+
+        A_free .= C_Tu*A*C_uc_cached
+        B_free .= C_Tu*B
+
+        dA_freedη .= C_Tu*dAdη*C_uc_cached
+        dA_freedβ .= C_Tu*dAdβ*C_uc_cached
+
+        M[1:size(A_free,1),1:size(A_free,2)] = A_free
+        M[(size(A_free,1)+1):(size(A_free,1)+size(B_free,2)),1:size(A_free,2)] = B_free'
+        M[end,1:size(A_free,2)] = q_d_cached_top'*A*C_uc_cached
+
+        M[1:size(A_free,1),(size(A_free,2)+1):(size(A_free,2)+size(B_free,2))] = B_free
+        M[(size(A_free,1)+1):(size(A_free,1)+size(B_free,2)),(size(A_free,2)+1):(size(A_free,2)+size(B_free,2))] = zero
+        M[end,(size(A_free,2)+1):(size(A_free,2)+size(B_free,2))] = q_d_cached_top'*B
+
+        M[1:size(A_free,1),end] = C_Tu*A*q_d_cached_top
+        M[(size(A_free,1)+1):(size(A_free,1)+size(B_free,2)),end] = B'*q_d_cached_top
+        M[end,end] = (q_d_cached_top'A*q_d_cached_top)[end]
+        
+        dMdη[1:size(A_free,1),1:size(A_free,2)] = dA_freedη
+        dMdη[(size(A_free,1)+1):(size(A_free,1)+size(B_free,2)),1:size(A_free,2)] = dB_free'
+        dMdη[end,1:size(A_free,2)] = q_d_cached_top'*dAdη*C_uc_cached
+
+        dMdη[1:size(A_free,1),(size(A_free,2)+1):(size(A_free,2)+size(B_free,2))] = dB_free
+        dMdη[(size(A_free,1)+1):(size(A_free,1)+size(B_free,2)),(size(A_free,2)+1):(size(A_free,2)+size(B_free,2))] = zero
+        dMdη[end,(size(A_free,2)+1):(size(A_free,2)+size(B_free,2))] = q_d_cached_top'*dB
+
+        dMdη[1:size(A_free,1),end] = C_Tu*dAdη*q_d_cached_top
+        dMdη[(size(A_free,1)+1):(size(A_free,1)+size(B_free,2)),end] = dB'*q_d_cached_top
+        dMdη[end,end] = (q_d_cached_top'dAdη*q_d_cached_top)[end]
+        
+        dMdβ[1:size(A_free,1),1:size(A_free,2)] = dA_freedβ
+        dMdβ[(size(A_free,1)+1):(size(A_free,1)+size(B_free,2)),1:size(A_free,2)] = dB_free'
+        dMdβ[end,1:size(A_free,2)] = q_d_cached_top'*dAdβ*C_uc_cached
+
+        dMdβ[1:size(A_free,1),(size(A_free,2)+1):(size(A_free,2)+size(B_free,2))] = dB_free
+        dMdβ[(size(A_free,1)+1):(size(A_free,1)+size(B_free,2)),(size(A_free,2)+1):(size(A_free,2)+size(B_free,2))] = zero
+        dMdβ[end,(size(A_free,2)+1):(size(A_free,2)+size(B_free,2))] = q_d_cached_top'*dB
+
+        dMdβ[1:size(A_free,1),end] = C_Tu*dAdβ*q_d_cached_top
+        dMdβ[(size(A_free,1)+1):(size(A_free,1)+size(B_free,2)),end] = dB'*q_d_cached_top
+        dMdβ[end,end] = (q_d_cached_top'dAdβ*q_d_cached_top)[end]
+
+        r = [-C_Tu*A*q_d; -B'*q_d; cParam_cached[iter].-q_d_cached_top'A*q_d]
+        drdη = -[C_Tu*dAdη*q_d; zeros(Float64, size(B,2),size(q_d,2)); q_d_cached_top'dAdη*q_d]
+        drdβ = -[C_Tu*dAdβ*q_d; zeros(Float64, size(B,2),size(q_d,2)); q_d_cached_top'dAdβ*q_d]
+
+        sol, dsoldη, dsoldβ = lock(SPARSE_LU_LOCK) do
+            lum = lu(M)
+            sol = lum\Matrix(r)
+            dsoldη = lum\(drdη - dMdη*sol)
+            dsoldβ = lum\(drdβ - dMdβ*sol)
+            sol, dsoldη, dsoldβ
+        end
+
+        q_f = view(sol, 1:size(A_free, 1))
+        dqfdη = view(dsoldη, 1:size(A_free, 1))
+        dqfdβ = view(dsoldβ, 1:size(A_free, 1))
+
+        p_f = view(sol, (size(A_free, 1) + 1):(size(A_free, 1) + size(B_free, 2)))
+        dpfdη = view(dsoldη, (size(A_free, 1) + 1):(size(A_free, 1) + size(B_free, 2)))
+        dpfdβ = view(dsoldβ, (size(A_free, 1) + 1):(size(A_free, 1) + size(B_free, 2)))
+
+        μ_tp = sol[end]
+        dμdη = dsoldη[end]
+        dμdβ = dsoldβ[end]
+        
+        q .= q_d + C_uc_cached*q_f + μ_tp*q_d_cached_top;
+        dqdη .= dqdη + C_uc_cached*dqfdη + dμdη*q_d_cached_top;
+        dqdβ .= dqdβ + C_uc_cached*dqfdβ + dμdβ*q_d_cached_top;
+
+        p = p_f;
+        dpdη = dpfdη;
+        dpdβ = dpfdβ;
+
+        motion_y = @views hcat(q[ID_cached[1,:]], q[ID_cached[2,:]], q[ID_cached[3,:]])'*t_steps_cached
+        dmdη_out_y = @views hcat(dqdη[ID_cached[1,:]], dqdη[ID_cached[2,:]], dqdη[ID_cached[3,:]])'*t_steps_cached
+        dmdβ_out_y = @views hcat(dqdβ[ID_cached[1,:]], dqdβ[ID_cached[2,:]], dqdβ[ID_cached[3,:]])'*t_steps_cached
+
+        motion =  motion_y
+
+        NodeList_cached = NodeList_cached + motion
+        mdl.mesh_x.NodeList = NodeList_cached
+
+        NodeList_cached = NodeList_cached
+        dmdη_out_proj = dmdη_out_y
+        dmdβ_out_proj = dmdβ_out_y
+        motion_proj = motion
+        
+        mat_nan_inf_check(dmdη_out_y)
+        mat_nan_inf_check(dmdβ_out_y)
+        
+        dmdθ_out = @views cat(dmdη_out_proj,dmdβ_out_proj,dims=3)
+
+        BorderPts2D, dudθ, SurfacePts2D, ∇SurfacePts2D, obs_border_pts = _get_2D_data(NodeList_cached, camera_matrix_cached, obj_pose_cached, h_cached, BorderNodesList=side_node_list_cached, GRAD=true, dqdθ=dmdθ_out, angles=rot_angle_cached)
+
+        push!(output, μ_tp*t_steps_cached)
+        push!(displacement, motion_proj)
+        push!(surface_fields, motion_proj[:,side_node_list_cached])
+        push!(surface_pts_3D, vcat(NodeList_cached[:,top_node_list_cached]', NodeList_cached[:,bottom_node_list_cached]', NodeList_cached[:,side_node_list_cached]')')
+        push!(gradList,dudθ[1])
+        push!(pos2D, SurfacePts2D[1])
+        push!(pos3D, NodeList_cached)
+        push!(pos3D_cp, NodeList_cached)
+        push!(borderPts2DList, BorderPts2D[1])
+        push!(splinep, BorderPts2D[1][1,:])
+        push!(splineq, BorderPts2D[1][2,:])
+        push!(writeborderList, obs_border_pts[1])
+
+    elseif control_cached == "velocity"
+
+        A_bar = assemble_system_A(mdl, cache)
+        B = assemble_system_B(mdl, cache)
+        b = apply_boundary_conditions(mdl, cache)
+    
+        q_d = (μu_btm*q_d_cached_btm + cParam_cached[iter]*q_d_cached_top + μu_side*q_d_cached_brdr)
+    
+        if viscosity_type_cached == "bulk_viscosity"
+            if length(β_cached) == 1
+                A = η_cached[iter]*A_bar + β_cached[1]*b
+            else
+                A = η_cached[iter]*A_bar + β_cached[iter]*b
+            end
+        else
+            A = η_cached[1]*A_bar + β_cached[1]*b
+        end
+
+        dAdη = A_bar
+        dAdβ = b
+        dB = zeros(Float64, size(B))
+
+        C_Tu = transpose(C_uc_cached)
+    
+        A_free = C_Tu*A*C_uc_cached
+        B_free = C_Tu*B
+
+        dA_freedη = C_Tu*dAdη*C_uc_cached
+        dA_freedβ = C_Tu*dAdβ*C_uc_cached
+        dB_free = zeros(Float64, size(B_free))
+    
+        K_free = [A_free B_free; B_free' zeros(Float64, size(B_free,2),size(B_free,2))]
+        dKdη = [C_Tu*dAdη*C_uc_cached dB_free; dB_free' zeros(Float64, size(B,2),size(B,2))]
+        dKdβ = [C_Tu*dAdβ*C_uc_cached dB_free; dB_free' zeros(Float64, size(B,2),size(B,2))]
+        
+        invK = inv(Matrix(K_free))
+    
+        r = [C_Tu*A*q_d; B'*q_d]
+        drdη = [C_Tu*dAdη*q_d; zeros(Float64, size(B,2),size(q_d,2))]
+        drdβ = [C_Tu*dAdβ*q_d; zeros(Float64, size(B,2),size(q_d,2))]
+
+        sol = -invK*r
+        dsoldη = -invK*(drdη + dKdη*sol)
+        dsoldβ = -invK*(drdβ + dKdβ*sol)
+    
+        q_f = sol[1:size(A_free,1)]
+        dqfdη = dsoldη[1:size(A_free,1)]
+        dqfdβ = dsoldβ[1:size(A_free,1)]
+
+        p_f = sol[size(A_free,1)+1:end]
+        dpfdη = dsoldη[size(A_free,1)+1:end]
+        dpfdβ = dsoldβ[size(A_free,1)+1:end]
+    
+        q = q_d + C_uc_cached*q_f;
+        dqdη = dqdη + C_uc_cached*dqfdη;
+        dqdβ = dqdβ + C_uc_cached*dqfdβ;
+
+        p = p_f;
+        dpdη = dpfdη;
+        dpdβ = dpfdβ;
+
+        motion = hcat(q[ID_cached[1,:]], q[ID_cached[2,:]], q[ID_cached[3,:]])'*t_steps_cached # get the motion of the mesh
+        dmdη_out = hcat(dqdη[ID_cached[1,:]], dqdη[ID_cached[2,:]], dqdη[ID_cached[3,:]])'
+        dmdβ_out = hcat(dqdβ[ID_cached[1,:]], dqdβ[ID_cached[2,:]], dqdβ[ID_cached[3,:]])'
+        
+        NodeList_cached = NodeList_cached + motion
+        mdl.mesh_u.NodeList = NodeList_cached
+    
+        NodeList_cached = NodeList_cached*T
+        dmdη_out_proj = dmdη_out*T
+        dmdβ_out_proj = dmdβ_out*T
+        
+        dmdθ_out = @views cat(dmdη_out_proj,dmdβ_out_proj,dims=3)
+    
+        BorderPts2D, dudθ, SurfacePts2D, ∇SurfacePts2D, obs_border_pts = _get_2D_data(NodeList_cached, camera_matrix_cached, obj_pose_cached, h_cached, BorderNodesList=side_node_list_cached, GRAD=true, dqdθ=dmdθ_out, angles=rot_angle_cached)
+
+        mat_nan_inf_check(dudθ[1][:,:,1])
+        mat_nan_inf_check(dudθ[1][:,:,2])
+
+        push!(output, μ_tp*t_steps_cached)
+        push!(displacement, motion)
+        push!(surface_fields, motion[:,side_node_list_cached])
+        push!(surface_pts_3D, NodeList_cached[:,side_node_list_cached]')
+        push!(gradList,dudθ[1])
+        push!(pos2D, SurfacePts2D[1])
+        push!(pos3D, NodeList_cached)
+        push!(pos3D_cp, NodeList_cached)
+        push!(borderPts2DList, BorderPts2D[1])
+        push!(splinep, BorderPts2D[1][1,:])
+        push!(splineq, BorderPts2D[1][2,:]) 
+        push!(writeborderList, obs_border_pts[1])
+    else
+            throw(ArgumentError("Control type is unknown"))
+    end
+    end_time = Dates.now()
+    elapsed_time = end_time - start_time
+    return output, gradList, borderPts2DList, displacement, surface_pts_3D, pos2D, splinep, splineq, elapsed_time
+end
+
+"""
+    write_sim_data(model, scene, camera_matrix, obj_pose, z_angle_list=[0.0], filepath="nothing";
+                   ANIMATE=true, WRITECONTOUR=true, RENDER=true, WRITEVTK=true)
+
+Simulate `scene` on a copy of `model`, project the contours through the camera at every view
+angle, and write the results under `filepath` (removed first if it exists): `data/h.csv`, the
+node, displacement, velocity, pressure and surface histories, the 2D points and borders,
+`data/sim_params.json`, and with the flags the VTK files and the GIFs in `Results/images/`.
+
+# Arguments
+- `model::AbstractModel`, `scene::AbstractScenario`: The model and its scenario; not modified.
+- `camera_matrix::AbstractMatrix{Float64}`: Camera intrinsics.
+- `obj_pose::AbstractArray{Float64}`: Camera position (3-vector) or 4×4 object-to-camera transform.
+- `z_angle_list::Vector{Float64}`: View angles about z, in degrees.
+- `filepath::String`: Output directory.
+
+# Returns
+- `nothing`
+"""
+function write_sim_data(_model::AbstractModel, _scene::AbstractScenario, camera_matrix::AbstractMatrix{Float64}, obj_pose::AbstractArray{Float64}, z_angle_list::Vector{Float64}=[0.0], filepath::String="nothing"; ANIMATE=true, WRITECONTOUR=true, RENDER=true, WRITEVTK=true)
+
+    # copy the model and scene to avoid modifying the original objects
+    model::AbstractModel = deepcopy(_model)
+    scene::AbstractScenario = deepcopy(_scene)
+    
+    # set the model parameters
+    conditions = Conditions(ANIMATE=ANIMATE, WRITECONTOUR=WRITECONTOUR, RENDER=RENDER, WRITEVTK=WRITEVTK, camera_matrix=camera_matrix, obj_pose=obj_pose, viewing_angles=z_angle_list, filepath=filepath)
+    
+    # remove the previous results folder if it exists
+    if isdir(string(filepath))
+        @info "Removing previous results folder: $filepath"
+        rm(string(filepath), recursive=true, force=true) # remove the previous results folder if it exists
+    end
+    t_start = Dates.now()
+    h_, displacement, surface_pts_3D, pos3D, velocity, pressure, _ = simulate(model, scene, conditions)
+    borderPts2DList, _, pos2D = project_contours(model, pos3D, conditions)
+    t_end = Dates.now()
+    elapsed_time = t_end - t_start
+    t_per_step = elapsed_time.value/length(pos3D)
+    @info "Simulation completed in $(elapsed_time) with an average time per step of $(t_per_step)"
+
+    mesh_h0 = hasproperty(model.mesh_u, :h)  ? model.mesh_u.h  : model.mesh_u.lz
+    mesh_r0 = hasproperty(model.mesh_u, :r)  ? model.mesh_u.r  : model.mesh_u.lx
+    h = get_height(h_, mesh_h0)
+    geometry   = hasproperty(model.mesh_u, :r) ? :cylinder : :cube
+    edge_radius = geometry === :cube ? model.mesh_x.edge_radius : nothing
+    params = Dict("r"=>mesh_r0, "h"=>mesh_h0, "ne" => model.mesh_x.ne, "η" => model.η, "β" => scene.β, "camera_matrix" => conditions.camera_matrix, "obj_pose" => conditions.obj_pose,
+                    "control_type"=>scene.control, "cParam"=>scene.cParam, "simulation_time" => scene.sim_time, "time_steps" => scene.t_steps,
+                    "viscosity_type"=>scene.viscosity_type, "z_angle_list"=>conditions.viewing_angles, "geometry"=>geometry, "edge_radius"=>edge_radius)
+
+    # write results to files
+    write_csv(string(filepath,"/data/avg_time"), t_per_step)
+    write_csv(string(filepath,"/data/h"), h)
+
+    write_data(string(filepath,"/data/sim_data/node_points"), pos3D)
+    write_data(string(filepath,"/data/sim_data/displacement_fields"), displacement)
+    write_data(string(filepath,"/data/sim_data/surface_nodes"), surface_pts_3D)
+    write_data(string(filepath,"/data/sim_data/velocity_fields"), velocity)
+    write_data(string(filepath,"/data/sim_data/pressure_fields"), pressure)
+
+    write_json(string(filepath,"/data/sim_params"), params)
+
+    write_2d_data(string(conditions.filepath,"/data/sim_data/2D_surface_points"), pos2D)
+    write_2d_data(string(filepath,"/data/sim_data/2D_border_points"), borderPts2DList)
+
+    if _scene.viscosity_type == "bulk_viscosity" && ANIMATE
+        time = collect(Float64, range(scene.t_steps, stop=scene.sim_time, step=scene.t_steps))
+        plt = set_plot(22)
+        Plots.plot!(plt, time, model.η, lw=3, label="Shear Viscosity", color=:red)
+        Plots.xlabel!(plt, L"\mathrm{Time\;(s)}")
+        Plots.ylabel!(plt, L"\eta(\mathrm{t})\;\mathrm{(KPa\cdot s)}")
+        savefig(plt, string(filepath,"/Results/images/shear_viscosity_time.pdf"))
+    end
+
+    @info "Data written to $filepath"
+
+end

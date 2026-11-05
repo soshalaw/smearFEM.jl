@@ -11,4 +11,5 @@ using Aqua
     include("linear_elasticity_test.jl")
     include("mesh_observed_test.jl")
     include("squeeze_system_test.jl")
+    include("stokes_test.jl")
 end
