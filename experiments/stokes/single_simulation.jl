@@ -3,6 +3,8 @@ using Dates
 using Plots, Plots.PlotMeasures
 using LaTeXStrings
 using StatsPlots
+using JSON
+using HDF5: h5open, attributes
 
 
 """
@@ -93,6 +95,47 @@ function const_vel(lx::Float64, ly::Float64, lz::Float64,
 end
 
 """
+    observed(field_h5, elem_size, sim_dir, camera_matrix, obj_pose, z_angle_list)
+
+[not decided] A synthetic squeeze run (force control, bulk viscosity: η(t), β, the force and the
+time grid of `sim_dir/sim_params.json`, e.g. Carreau/5) on the mesh built from perception's fused
+field at t = 0 (`ObservedCylinder`, step 0 of a `reconstruct_bag.py --save-field` file). The mesh
+is centred on its axis first, since the camera looks at (0, 0, h/2).
+
+# Arguments
+- `field_h5::String`: Perception's field file.
+- `elem_size::Float64`: Target element size, in mm.
+- `sim_dir::String`: The run's sim data dir.
+- `camera_matrix`, `obj_pose`, `z_angle_list`: As the cylinder method.
+
+# Returns
+- `nothing`: Results are written under `sim_experiments/single_simulation/`.
+"""
+function observed(field_h5::String, elem_size::Float64, sim_dir::String,
+                  camera_matrix::AbstractMatrix{Float64}, obj_pose::Vector{Float64},
+                  z_angle_list::Vector{Float64})
+    sp = JSON.parsefile(joinpath(sim_dir, "sim_params.json"))
+    data = read_perception_steps(field_h5)
+    table_z = h5open(f -> 1e3 * read(attributes(f)["table_z"]), field_h5)   # m -> mm
+    geom = ObservedCylinder(data.steps[1].phi, data.grid, table_z)
+    model = set_model(geom, elem_size, Float64.(sp["η"]), :Tet, 2, 3, :Tet, 1, 1, :Tet, 2)
+    X = model.mesh_x.NodeList
+    centre = [(minimum(X[k, :]) + maximum(X[k, :])) / 2 for k in 1:2]
+    for mesh in (model.mesh_x, model.mesh_u, model.mesh_p)
+        mesh.NodeList[1:2, :] .-= centre
+        update_initial_state!(mesh, mesh.NodeList)
+    end
+    q_tp, q_side, q_btm, C_uc = smearFEM.set_boundary_cond(model)
+    scene = SqueezeFlow([Float64(sp["β"][1])], [q_tp, q_btm, q_side], C_uc, "force",
+                        Float64(sp["simulation_time"]), Float64(sp["time_steps"]), "bulk_viscosity",
+                        Float64.(sp["cParam"]))
+
+    label = "observed_$(splitext(basename(field_h5))[1])_e$(elem_size)"
+    filepath = resolve_data_path("sim_experiments/single_simulation/FEM/Stokes/force/bulk_viscosity/$label")
+    write_sim_data(model, scene, camera_matrix, obj_pose, z_angle_list, filepath)
+end
+
+"""
     main()
 
 Run the single-simulation example — currently the cuboid case; the cylinder call is kept
@@ -129,6 +172,12 @@ function main()
               nDof_p, element_shape_x, basis_order_x, ne, camera_matrix, obj_pose, z_angle_list)
 end
 
+# `julia ... single_simulation.jl` runs `main`;
+# `julia ... single_simulation.jl observed <field.h5> <elem_size mm> <sim data dir>` runs `observed`.
 if abspath(PROGRAM_FILE) == @__FILE__
-    main()
+    if get(ARGS, 1, "") == "observed"
+        observed(ARGS[2], parse(Float64, ARGS[3]), ARGS[4], get_camera_matrix(), [150.0, 0.0, 20.0], [0.0])
+    else
+        main()
+    end
 end
