@@ -6,7 +6,7 @@ the dimensions; it exists so that `def_problem` and `set_model` dispatch on it. 
 means adding a subtype plus a `def_problem`/`set_model` method pair, not branching inside the
 existing methods.
 
-Concrete subtypes: `Cylinder`, `Cuboid` (3D), `Disk`, `Square` (2D), `Segment` (1D).
+Concrete subtypes: `Cylinder`, `Cuboid`, `ObservedCylinder` (3D), `Disk`, `Square` (2D), `Segment` (1D).
 """
 abstract type AbstractGeometry end
 
@@ -24,6 +24,29 @@ mutable struct Cylinder{R<:Number,H<:Number} <: AbstractGeometry
     h::H
 
     Cylinder(r::R=1.0, h::H=1.0) where {R<:Number,H<:Number} = new{R,H}(r, h)
+end
+
+"""
+    ObservedCylinder(phi, grid, table_z=0.0, out_dir=mktempdir())
+
+[not decided] A specimen as perception observed it at t = 0, under a flat top plate (synthetic
+squeeze runs such as Carreau/5): its fused field φ_s and grid. `set_model` meshes it with
+`observed_cylinder_meshes`. There is no default field or grid: an observation has no neutral value.
+
+# Arguments
+- `phi::AbstractArray{<:Real,3}`: φ_s (nx, ny, nz) [mm], NaN where unobserved.
+- `grid::PerceptionGrid`: Its grid.
+- `table_z::Real`: Height of the table top [mm] in perception's frame.
+- `out_dir::String`: Folder for the mesher's files.
+"""
+mutable struct ObservedCylinder <: AbstractGeometry
+    phi::Array{Float64,3}
+    grid::PerceptionGrid
+    table_z::Float64
+    out_dir::String
+
+    ObservedCylinder(phi::AbstractArray{<:Real,3}, grid::PerceptionGrid, table_z::Real=0.0,
+                     out_dir::String=mktempdir()) = new(Float64.(phi), grid, Float64(table_z), out_dir)
 end
 
 """
@@ -103,6 +126,6 @@ Spatial dimension of a geometry: 3 for `Cylinder` and `Cuboid`, 2 for `Disk` and
 # Returns
 - `::Int`: Number of spatial dimensions.
 """
-ndim(::Union{Cylinder,Cuboid}) = 3
+ndim(::Union{Cylinder,Cuboid,ObservedCylinder}) = 3
 ndim(::Union{Disk,Square})     = 2
 ndim(::Segment)                = 1

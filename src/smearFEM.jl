@@ -18,7 +18,7 @@ abstract type AbstractMeshgrid end
 export AbstractMeshgrid, MeshgridLine, MeshgridDisk, MeshgridSquare, MeshgridCuboid, MeshgridCylinder,
        MeshgridObserved
 export LinearElasticity, lame_parameters, Stokes # models.jl
-export AbstractGeometry, Cylinder, Cuboid, Disk, Square, Segment, ndim # geometries.jl
+export AbstractGeometry, Cylinder, Cuboid, Disk, Square, Segment, ObservedCylinder, ndim # geometries.jl
 export SqueezeFlow # scenarios.jl
 export EnvConditions, Conditions # types.jl
 
@@ -44,7 +44,7 @@ export rearrange, read_csv, sorted_csv_files, write_vtk, write_scene, write_csv,
 # io/perception_link.jl
 export PerceptionGrid, PerceptionStep, PerceptionLink, read_perception_steps, open_perception_link,
        next_step!, close_link, sample_field
-export mesh_from_field # fem/meshes/mesh_observed.jl
+export mesh_from_field, observed_cylinder_meshes # fem/meshes/mesh_observed.jl
 export plot_mesh, animate_fields, set_plot, set_subplot, set_plot_from_config # plotting.jl
 
 export mat_nan_inf_check, write_time_log, dataframe_2_vec, get_c_mat, get_camera_matrix # utils.jl
@@ -63,7 +63,6 @@ include("fem/meshes/Meshes.jl")
 include("fem/PostProcess.jl")
 include("fem/types.jl")
 include("fem/scenarios.jl")
-include("fem/geometries.jl")
 
 include("io/plotting.jl")
 include("io/io.jl")
@@ -75,6 +74,7 @@ include("solver/sparse_lu.jl")
 include("solver/elastic_system.jl")
 include("solver/elastic_squeeze.jl")
 include("solver/volume_update.jl")
+include("fem/geometries.jl")   # after io/perception_link.jl: ObservedCylinder holds a PerceptionGrid
 include("solver/stokes_solver.jl")
 include("solver/squeeze_system.jl")
 include("solver/stokes_setup.jl")

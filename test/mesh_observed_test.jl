@@ -178,4 +178,32 @@ end
         @test all(abs(dot(u[:, a], normals[:, i]) - 0.5) < 1e-8 for (i, a) in enumerate(nodes))
         @test maximum(abs.(u[3, m.bottom_nodes])) < 1e-10
     end
+
+    # [not decided] observed meshes for squeeze runs under a flat plate (Carreau/5)
+    @testset "observed cylinder under a plate" begin
+        phi, grid = tsdf_cylinder()
+        mesh_u, mesh_p, mesh_x = observed_cylinder_meshes(phi, grid; table_z=4.685, elem_size=6.0)
+        X, h = mesh_u.NodeList, mesh_u.h
+        @test h ≈ 40 atol=0.05
+        @test extrema(X[3, :]) == (0.0, h)
+        # the groups are exactly the nodes `set_boundary_cond` finds by z == 0 and z == max z
+        @test mesh_u.bottom_nodes == findall(==(0.0), X[3, :])
+        @test mesh_u.top_nodes == findall(==(h), X[3, :])
+        @test all(==(h), X[3, vec(mesh_u.IEN_top)]) && all(==(0.0), X[3, vec(mesh_u.IEN_bottom)])
+        @test !isempty(mesh_u.IEN_sides)
+        vols = [det([X[:, e[2]] - X[:, e[1]] X[:, e[3]] - X[:, e[1]] X[:, e[4]] - X[:, e[1]]]) / 6
+                for e in eachcol(mesh_u.IEN)]
+        @test all(>(0), vols)
+        @test sum(vols) ≈ π * 30^2 * 40 rtol=0.02
+        # velocity and geometry share nodes and tets; pressure is on their corners
+        @test mesh_x.NodeList == X && mesh_x.IEN == mesh_u.IEN
+        @test size(mesh_u.ID, 1) == 3 && size(mesh_x.ID, 1) == 1 && size(mesh_p.ID, 1) == 1
+        @test mesh_p.NodeList[:, mesh_p.IEN] == X[:, mesh_u.IEN[1:4, :]]
+        @test mesh_p.top_nodes == findall(==(h), mesh_p.NodeList[3, :])
+
+        mdl = set_model(ObservedCylinder(phi, grid, 4.685), 6.0, [1.0], :Tet, 2, 3, :Tet, 1, 1, :Tet, 2)
+        @test mdl isa Stokes && mdl.mesh_u.nNodes == mesh_u.nNodes
+        @test_throws ArgumentError set_model(ObservedCylinder(phi, grid, 4.685), 6.0, [1.0],
+                                             :Hex, 2, 3, :Hex, 1, 1, :Hex, 2)
+    end
 end

@@ -1,4 +1,5 @@
 using LinearAlgebra: norm
+using Statistics: median
 using ImageMorphology: label_components, component_lengths
 using MarchingCubes: MC, march
 
@@ -154,7 +155,10 @@ end
 
 # The closed surface for Gmsh as MSH 2.2 with shared nodes, so the cap (entity 1) and the free
 # surface (entity 2) meet along one curve; STL repeats the vertices of every triangle.
-function _write_surface_msh(path::String, V::Matrix{Float64}, T::Matrix{Int}, on_cap::BitVector)
+_write_surface_msh(path::String, V::Matrix{Float64}, T::Matrix{Int}, on_cap::BitVector) =
+    _write_surface_msh(path, V, T, ifelse.(on_cap, 1, 2))
+
+function _write_surface_msh(path::String, V::Matrix{Float64}, T::Matrix{Int}, entity_of::Vector{Int})
     open(path, "w") do io
         println(io, "\$MeshFormat\n2.2 0 8\n\$EndMeshFormat\n\$Nodes\n", size(V, 2))
         for a in axes(V, 2)
@@ -162,7 +166,7 @@ function _write_surface_msh(path::String, V::Matrix{Float64}, T::Matrix{Int}, on
         end
         println(io, "\$EndNodes\n\$Elements\n", size(T, 2))
         for t in axes(T, 2)
-            entity = on_cap[t] ? 1 : 2
+            entity = entity_of[t]
             println(io, t, " 2 2 ", entity, " ", entity, " ", T[1, t], " ", T[2, t], " ", T[3, t])
         end
         println(io, "\$EndElements")
@@ -186,4 +190,103 @@ function _ringed_slices(F::Array{Float64,3}, filled_outside::BitArray{3}, pz::Ve
         any(in(inner), labels[view(filled_outside, :, :, k)]) && push!(ringed, pz[k])
     end
     return ringed
+end
+
+"""
+    observed_cylinder_meshes(phi, grid; table_z=0.0, elem_size, out_dir=mktempdir())
+        -> (mesh_u, mesh_p, mesh_x)
+
+[not decided] Squeeze-flow meshes of a specimen perception observed at t = 0 under a flat top plate
+(synthetic squeeze runs such as Carreau/5; paper 2 itself has a probe, not a plate): `mesh_from_field`'s
+surface with the top face on the plate's plane as its own surface, so the three groups are those of a
+Gmsh cylinder (`Top`, `Bottom`, `Lateral`) and `set_boundary_cond` finds the plates. The plate's height
+is the median over the grid columns of the highest upward zero crossing (the top face; the rim's lip is
+a minority); the field is cut at it like at the table, so nothing stands above the plate.
+
+Coordinates as the Stokes model expects: the table at z = 0 (x, y stay in perception's world frame),
+the table nodes exactly at 0 and the plate nodes exactly at the plate's height `h`.
+
+# Arguments
+- `phi::AbstractArray{<:Real,3}`: φ_s (nx, ny, nz) [mm], NaN where unobserved.
+- `grid::PerceptionGrid`: Its grid.
+- `table_z::Real`: Height of the table top [mm] in perception's frame.
+- `elem_size::Real`: Target element size [mm].
+- `out_dir::String`: Folder for `surface.msh`, `observed_cylinder.geo` and `.msh`.
+
+# Returns
+- `mesh_u`: Tet2, 3 DOF per node (velocity).
+- `mesh_p`: Tet1 on the corner nodes of the same tets, 1 DOF (pressure).
+- `mesh_x`: Tet2, 1 DOF (geometry).
+"""
+function observed_cylinder_meshes(phi::AbstractArray{<:Real,3}, grid::PerceptionGrid;
+                                  table_z::Real=0.0, elem_size::Real, out_dir::String=mktempdir())
+    elem_size > 0 || throw(ArgumentError("elem_size must be positive, got $elem_size"))
+    Δ = grid.delta
+    field, coords = _close_field(phi, grid, table_z)
+    z_top = _plate_height(field, coords[3])
+    # the plate as a plane like the table: max with the distance below it
+    field .= max.(field, reshape(coords[3] .- z_top, 1, 1, :))
+    ε = 1e-3 * Δ   # as `_close_field`: no voxel centre on the surface (marching-cubes needles)
+    field .= ifelse.(abs.(field) .< ε, ifelse.(field .< 0, -ε, ε), field)
+    V, T, on_cap = _field_surface(field, coords, table_z, Δ)
+    on_plate = abs.(V[3, :] .- z_top) .< 1e-2 * Δ
+    V[3, on_plate] .= z_top
+    on_top = vec(all(on_plate[T], dims=1)) .& .!on_cap
+    any(on_top) || error("no top face on the plate's plane z = $z_top mm")
+    @info "plate at z = $(round(z_top, digits=4)) mm ($(round(z_top - table_z, digits=4)) mm above the table)"
+
+    mkpath(out_dir)
+    entity_of = [c ? 1 : t ? 3 : 2 for (c, t) in zip(on_cap, on_top)]   # 1 table, 2 lateral, 3 plate
+    _write_surface_msh(joinpath(out_dir, "surface.msh"), V, T, entity_of)
+    msh = joinpath(out_dir, "observed_cylinder.msh")
+    rm(msh; force=true)   # _get_mesh_data meshes only when the file is missing
+    NodeList, IEN, faces, nNodes, sets, ne = _get_mesh_data(msh;
+        params=Dict{String,Any}("elem_size" => Float64(elem_size)),
+        template_path=_template_path("observed_cylinder_tet.geo"), mesh_order=2, mesh_dim=3,
+        body_group="Volume", body_dim=3, face_groups=["Top", "Bottom", "Lateral"],
+        node_set_groups=["Lateral", "Bottom", "Top"])
+    side, bottom, top = sets
+    h = z_top - table_z
+    NodeList[3, :] .-= table_z
+    # Gmsh's nodes on the planes are within rounding of them; the Stokes BCs test z == 0 and z == max z
+    NodeList[3, :] .= clamp.(NodeList[3, :], 0.0, h)
+    NodeList[3, bottom] .= 0.0
+    NodeList[3, top] .= h
+    # the rim curves' Gmsh point nodes are in no surface group but on the planes, as the BCs see them
+    top = sort(union(top, findall(==(h), NodeList[3, :])))
+    bottom = sort(union(bottom, findall(==(0.0), NodeList[3, :])))
+    r = (maximum(NodeList[1, :]) - minimum(NodeList[1, :])) / 2
+
+    tet2_mesh(ndof) = MeshgridCylinder(r=r, h=h, NodeList=copy(NodeList), IEN=IEN, IEN_top=faces[1],
+        IEN_bottom=faces[2], IEN_sides=faces[3], ID=_dof_ids(ndof, nNodes), volume_element_shape=:Tet,
+        basis_order=2, nNodes=nNodes, ne=ne, top_nodes=top, bottom_nodes=bottom, side_nodes=side,
+        effect_elem_sze=Float64(elem_size))
+    # P1 on the corners of the same tets: no second Gmsh run that could place the nodes differently
+    corners = sort(unique(vec(IEN[1:4, :])))
+    index = zeros(Int, nNodes)
+    index[corners] = 1:length(corners)
+    on_corners(nodes) = index[filter(a -> index[a] > 0, nodes)]
+    mesh_p = MeshgridCylinder(r=r, h=h, NodeList=NodeList[:, corners], IEN=index[IEN[1:4, :]],
+        IEN_top=index[faces[1][1:3, :]], IEN_bottom=index[faces[2][1:3, :]],
+        IEN_sides=index[faces[3][1:3, :]],
+        ID=_dof_ids(1, length(corners)), volume_element_shape=:Tet, basis_order=1, nNodes=length(corners),
+        ne=ne, top_nodes=on_corners(top), bottom_nodes=on_corners(bottom), side_nodes=on_corners(side),
+        effect_elem_sze=Float64(elem_size))
+    @info "observed cylinder: h = $(round(h, digits=4)) mm, $nNodes nodes (P2), $(length(corners)) (P1), " *
+          "$ne tets, $(length(top)) plate nodes"
+    return tet2_mesh(3), mesh_p, tet2_mesh(1)
+end
+
+# The plate's height: the median over the grid columns of the highest upward zero crossing of the
+# closed field (most columns cross at the top face; the rim's lip is a few columns).
+function _plate_height(field::Array{Float64,3}, pz::Vector{Float64})
+    tops = Float64[]
+    for i in axes(field, 1), j in axes(field, 2)
+        col = view(field, i, j, :)
+        k = findlast(k -> col[k] < 0 <= col[k+1], 1:length(col)-1)
+        isnothing(k) && continue
+        push!(tops, pz[k] + (pz[k+1] - pz[k]) * col[k] / (col[k] - col[k+1]))
+    end
+    isempty(tops) && throw(ArgumentError("no material in the field"))
+    return median(tops)
 end

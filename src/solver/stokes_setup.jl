@@ -53,6 +53,32 @@ function set_model(geom::Cylinder, ne::Float64, η::Vector{Float64},
 end
 
 """
+    set_model(geom::ObservedCylinder, ne, η, element_shape_u, basis_order_u, nDof_u,
+              element_shape_p, basis_order_p, nDof_p, element_shape_x, basis_order_x;
+              GMESH_MESH=true, filepath_mesh="")
+
+[not decided] Observed variant of `set_model`; see the `Cylinder` method for the shared arguments.
+`ne` is the target element size [mm] here (not a count). Only Tet2 velocity and geometry with Tet1
+pressure on the same tets: `observed_cylinder_meshes` makes one Tet2 mesh and takes its corners;
+anything else throws. `GMESH_MESH` and `filepath_mesh` are ignored (the mesh is always Gmsh's, in
+`geom.out_dir`). No `def_problem` method: it derives η from the cylinder's power law, while observed
+runs pass their η directly.
+"""
+function set_model(geom::ObservedCylinder, ne::Float64, η::Vector{Float64},
+                   element_shape_u::Symbol, basis_order_u::Int, nDof_u::Int64,
+                   element_shape_p::Symbol, basis_order_p::Int, nDof_p::Int64,
+                   element_shape_x::Symbol, basis_order_x::Int;
+                   GMESH_MESH::Bool=true, filepath_mesh::String="")::Stokes
+    (element_shape_u, basis_order_u, element_shape_p, basis_order_p, element_shape_x, basis_order_x) ==
+        (:Tet, 2, :Tet, 1, :Tet, 2) ||
+        throw(ArgumentError("ObservedCylinder supports Tet2 velocity/geometry with Tet1 pressure only"))
+    (nDof_u, nDof_p) == (3, 1) || throw(ArgumentError("ObservedCylinder is 3D: nDof_u = 3, nDof_p = 1"))
+    mesh_u, mesh_p, mesh_x = observed_cylinder_meshes(geom.phi, geom.grid; table_z=geom.table_z,
+                                                      elem_size=ne, out_dir=geom.out_dir)
+    return Stokes(ndim=3, mesh_x=mesh_x, mesh_u=mesh_u, nDof_u=nDof_u, mesh_p=mesh_p, nDof_p=nDof_p, η=η)
+end
+
+"""
     set_model(geom::Cuboid, ne, η, ...; GMESH_MESH=true, filepath_mesh="", edge_radius=nothing)
 
 Cuboid variant of `set_model`; see the `Cylinder` method for the shared arguments. Meshes from
