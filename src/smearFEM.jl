@@ -25,6 +25,8 @@ export reset_mesh!, update_initial_state! # Meshes.jl
 export gaussian_quadrature, basis_function, get_quadrature, BasisFunctionCache,
        get_volume_basis_functions, get_surface_basis_functions
 export reset_model!, update_model! # models.jl
+# fem/PostProcess.jl
+export fit_curve, extract_borders, project_to, back_project, ∇π, get_height, project_to_camera_frame
 
 export simulate # solver/elastic_squeeze.jl
 export volume_update! # solver/volume_update.jl
@@ -51,6 +53,7 @@ export hausdorff_distance_kdtree, directed_hausdorff_kdtree, chamfer_distance_kd
 include("fem/models.jl")
 include("fem/fem.jl")
 include("fem/meshes/Meshes.jl")
+include("fem/PostProcess.jl")
 
 include("io/plotting.jl")
 include("io/io.jl")
