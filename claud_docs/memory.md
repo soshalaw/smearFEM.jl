@@ -2132,3 +2132,33 @@ code does (set_boundary_cond: z == max z plate, z == 0 table); runs at 6.7 mm (�
   radius by about a voxel (d1 below d0.5 at both sizes). d1 e6.67's −0.25 % is cancellation (coarse
   stiffness + vs faster squeeze −). Next to separate them: a Tet2 template at 3 mm (nz ≈ 13), contact radii.
 - Gotcha: `@elapsed (x = f())` keeps x local; use time() differences (twice today).
+
+## 2026-11-05 (evening) — forward Stokes ported back to `features/volume_update`; observed run via single_simulation.jl
+
+Owner: "use the single_simulation.jl file in the stokes experiment for this. Before that add the stokes model
+to the volume update branch and do all development there." Asked scope/commits: forward Stokes only
+(no optimization); one commit per area. Commits (local, not pushed): d8a13e8, f18d28f, da16f87, 9567d33 (port),
+104badf (cherry-pick of observed_forward cade90a; conflicts in smearFEM.jl exports and the test file's last
+testset, both kept), 69bd3f0 (tet 3D GIF), 60f33d4 (observed case). Details: CLAUDE.md, the new top section.
+- Porting findings: realtime's `BasisFunctionCache(mdl::Stokes)` was replaced on volume_update by a one-mesh
+  cache, hence `StokesBasisCache`; elastic_system.jl had copied five helpers from squeeze_system.jl verbatim
+  (precompile refuses method overwrites: "Method overwriting is not permitted during Module precompilation");
+  `SPARSE_LU_LOCK` was defined in both stokes_solver.jl and sparse_lu.jl; `_solve_pair!`/`F2` were archived
+  with the cleanup but Stokes `simulate` defaults to sensitivities=true and needs them; realtime's
+  `write_sim_data` docstring described a long-gone signature (rewritten).
+- Verification: squeeze_system 75/75 and stokes 3770/3770 (realtime's baselines); `Pkg.test()` 4136/4136; smoke
+  run of def_problem → write_sim_data (Hex2, 20 steps, two views) wrote h, histories, VTK and all GIFs.
+- Observed run (Carreau/5, carreau5_drop_nocut_d0.5.h5, 6.667 mm, 535 steps, sensitivities on): 4128 nodes,
+  h(end) 20.1587 vs 19.9993 (+0.80 %, same as forward_observed.jl on the 4128-node mesh); write_sim_data
+  total 294 s (GIFs/VTK dominate; the solve is ~30 ms/step).
+- Gmsh gives one of two meshes for the same `surface.msh` + `.geo` (identical md5): 4128 nodes (twice) or 4008
+  (twice), end error +0.80 % vs +0.87 % (inferred: nondeterminism in Gmsh 4.12's reparametrized surface
+  meshing; not investigated). Compare runs by their node count.
+- A free node on the bevelled top rim (z0 38.3 mm, r 24.7 mm) ends 0.06 mm ABOVE the plate in the observed
+  run: Stokes has no contact constraint for lateral nodes; the template's sharp rim has no such node.
+  h from max z is therefore wrong on observed meshes; read h from a plate node (smearPerception
+  `output/mesh_init/gif_squeeze.py` does).
+- smearPerception `output/mesh_init/gif_squeeze.py` (template Tet2 vs observed side by side, from
+  forward_observed.jl `--nodes`) was made before the owner asked for single_simulation.jl; observed_forward's
+  uncommitted `--nodes` change stays in its worktree.
+

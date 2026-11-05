@@ -32,6 +32,33 @@ share one `config.toml` (`../config.toml`) and mirror each other's path-resoluti
 - **Local, implementation view:** this `claud_docs/` (CLAUDE.md, memory.md, plans).
 - At the end of each session update both: the details here, the concepts there.
 
+## Forward Stokes back on `features/volume_update` (2026-11-05, owner) — read this first
+
+Owner, 2026-11-05: add the Stokes model to `features/volume_update` and do ALL development there
+(`features/observed_forward` was a detour; its code is now here). Scope chosen: forward Stokes only
+(no optimization, cost functions, window estimation, replicate stats), one commit per area: d8a13e8
+PostProcess (trimmed), f18d28f solver, da16f87 write_sim_data/io, 9567d33 single_simulation.jl; then
+104badf observed cylinder, 69bd3f0 tet 3D GIF, 60f33d4 single_simulation observed case. So the
+"Stokes deleted" statements below are history for this branch; sections on the Stokes line apply again
+for the forward parts. Differences from `features/realtime_solver`:
+- `StokesBasisCache(mdl)` (stokes_solver.jl) wraps three one-mesh `BasisFunctionCache(mesh)`s into the
+  old `bf_volume`/`bf_surface` 7-tuples; meshes must share an element shape (quadrature depends on it only).
+- Helpers shared by `ElasticSystem` and `SqueezeSystem` live once, in elastic_system.jl (`_gather_lists`
+  = squeeze's superset with `src_of`, `_nz_index`, `_inverse_jacobian`, `_slip_faces!`, `_extrapolate!`,
+  `_push_history!`): duplicate method definitions break precompilation.
+- `_solve_pair!` is back in sparse_lu.jl as two solves in a row (UMFPACK no longer pairs on a `copy(F)`).
+- PostProcess.jl keeps only the contour projection chain, `fit_curve`, `get_height`, `project_to_camera_frame`,
+  `_rotate_round_z` and the matrix `_set_cam_frame` (the vector one stays in plotting.jl); deps ConvexHulls2d,
+  DataInterpolations back. run_example.jl keeps `simulate_single_tstep_stokes`, `stokes_single_step_force`,
+  `write_sim_data`; io.jl `write_stokes_scene` + `_extract_p_from_u_nodes`.
+- `geometries.jl` is included after `io/perception_link.jl` (`ObservedCylinder` holds a `PerceptionGrid`).
+- `_animate_3d` draws tet meshes as the boundary's corner edges in one NaN-separated series.
+- Copied files keep realtime's long lines (not wrapped to 110, to keep them diffable against realtime).
+Tests: `Pkg.test()` 4136/4136 (~1.5 min; stokes 3770, squeeze_system 75 as on realtime).
+Run the observed squeeze: `julia -O3 --threads=auto --project experiments/stokes/single_simulation.jl
+observed <field.h5> <elem_size mm> <sim data dir>` → `SMEAR-Data/sim_experiments/single_simulation/
+FEM/Stokes/force/bulk_viscosity/observed_<file>_e<elem>/` (3D_grid.gif etc.; the 2D GIF of 536 frames is ~100 MB).
+
 ## Branch `features/linear_elasticity` (2026-10-15) — read this first when on it
 
 This `claud_docs/` is untracked and shared by every branch in the working copy. On
