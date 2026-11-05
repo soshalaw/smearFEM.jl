@@ -191,19 +191,43 @@ function _animate_2d(; border_nodes_2d=nothing, sim_pts_2d=nothing, obs_border_n
     end
 end
 
-# Corner edges of a tet mesh's boundary faces (faces of one tet only), each once. Drawing every
-# element's edges, as for hexes, would bury the surface under the interior ones.
-function _boundary_edges(IEN::Matrix{Int})
+# Every edge of a tet mesh, each once, as its node path: corner, mid-edge node (Tet2, smearFEM's = VTK's
+# order), corner. Drawn as one series with NaN breaks: one series per element, as for hexes, is slow at
+# thousands of tets.
+const _TET_EDGES = ((1, 5, 2), (2, 6, 3), (1, 7, 3), (1, 8, 4), (2, 9, 4), (3, 10, 4))
+
+function _tet_edge_paths(IEN::Matrix{Int})
+    paths = Dict{NTuple{2,Int},Vector{Int}}()
+    for e in axes(IEN, 2), (a, m, b) in _TET_EDGES
+        path = size(IEN, 1) == 10 ? IEN[[a, m, b], e] : IEN[[a, b], e]
+        get!(paths, minmax(IEN[a, e], IEN[b, e]), path)
+    end
+    return collect(values(paths))
+end
+
+const _TET_FACES = ((1, 2, 3), (1, 2, 4), (1, 3, 4), (2, 3, 4))
+
+# The boundary of a tet mesh (faces of one tet only): its edge paths, as `_tet_edge_paths`, and its nodes.
+function _tet_boundary_paths(IEN::Matrix{Int})
     count = Dict{NTuple{3,Int},Int}()
-    for e in axes(IEN, 2), f in ((1, 2, 3), (1, 2, 4), (1, 3, 4), (2, 3, 4))
-        key = Tuple(sort([IEN[f[1], e], IEN[f[2], e], IEN[f[3], e]]))
+    owner = Dict{NTuple{3,Int},Tuple{Int,NTuple{3,Int}}}()
+    for e in axes(IEN, 2), f in _TET_FACES
+        key = Tuple(sort(IEN[collect(f), e]))
         count[key] = get(count, key, 0) + 1
+        owner[key] = (e, f)
     end
-    edges = Set{NTuple{2,Int}}()
-    for ((a, b, c), n) in count
-        n == 1 && push!(edges, (a, b), (a, c), (b, c))
+    paths = Dict{NTuple{2,Int},Vector{Int}}()
+    for (key, n) in count
+        n == 1 || continue
+        e, f = owner[key]
+        for (a, m, b) in _TET_EDGES
+            (a in f && b in f) || continue
+            path = size(IEN, 1) == 10 ? IEN[[a, m, b], e] : IEN[[a, b], e]
+            get!(paths, minmax(IEN[a, e], IEN[b, e]), path)
+        end
     end
-    return collect(edges)
+    paths = collect(values(paths))
+    return paths, unique(reduce(vcat, paths))
 end
 
 """
@@ -249,91 +273,102 @@ function _animate_3d(; fields=nothing, surface_pts=nothing, IEN=nothing, filepat
     fz = 12
     iter = 1:sz
     fac = 0.2 # factor to extend the limits of the plot
-    tet_edges = !isnothing(IEN) && size(IEN, 1) in (4, 10) ? _boundary_edges(IEN) : nothing
-    pr = Progress(sz; desc="Animating 3D fields...",showspeed=true)
-    animation = @animate for i in iter
-
-        plt = Plots.plot(1, 
-                            xlims=(xmin-fac*(xmax-xmin), xmax+fac*(xmax-xmin)),
-                            ylims=(ymin-fac*(ymax-ymin), ymax+fac*(ymax-ymin)),
-                            zlims=(zmin, zmax+fac*(zmax-zmin)*0.1),
-
-                            xlabel=L"x\;[\mathrm{mm}]",ylabel=L"y\;[\mathrm{mm}]",zlabel=L"z\;[\mathrm{mm}]",
-
-                            tickfontsize = fz-2,
-                            guidefontsize = fz,
-                            legendfontsize = fz-2, 
-
-                            aspect_ratio = :equal, 
-
-                            size = (500,500), 
-
-                            fontfamily = "computer modern",
-                            framestyle = :semi, 
-                            margin = 0mm, 
-
-                            grid = :true, 
-                            minorgrid = :false, 
-                            camera = (45, 20),
-                            label="")
-        if !isnothing(fields)
-            if isnothing(IEN)
-                Plots.scatter3d!(plt,fields[i][1,:], fields[i][2,:], fields[i][3,:],
-                                 mc=:indianred2, markersize=3, label=:"", dpi=:400)
-            elseif !isnothing(tet_edges)
-                # tets: the boundary's corner edges as one series, NaN between edges (P2 edges straight)
-                X = fields[i]
-                line(k) = [v for (a, b) in tet_edges for v in (X[k, a], X[k, b], NaN)]
-                Plots.plot!(plt, line(1), line(2), line(3), color=:black, label="", lw=0.5)
-            else
-                ien_iter = 1:size(IEN,2)
-                Plots.scatter3d!(plt,fields[i][1,:], fields[i][2,:], fields[i][3,:],
-                                 mc=:royalblue, markersize=3, label=:"", dpi=:400)
-                seq = []
-                if size(IEN,1) == 27
-                    seq = [1,9,2,10,3,11,4,12,1,17,5,13,6,14,7,15,8,16,5,13,6,18,2,10,3,19,7,15,8,20,4]
-                elseif size(IEN,1) == 8
-                    seq = [1,2,3,4,1,5,6,8,5,6,2,3,7,8,4]
-                end
-                for e in ien_iter
-                    IEN_e = IEN[:,e]
-                    x = fields[i][1,IEN_e[seq]]
-                    y = fields[i][2,IEN_e[seq]]
-                    z = fields[i][3,IEN_e[seq]]
-                    Plots.plot!(x,y,z,color=:black,label="",lw=1.5)
-                end
-            end
-        end
-
-        if !isnothing(cam_pose)
-            cam_frame = _set_cam_frame(cam_pose, height/2)
-
-            frame_x = cam_frame[1:3,1] + cam_pose
-            frame_y = cam_frame[1:3,2] + cam_pose
-            frame_z = cam_frame[1:3,3] + cam_pose
-
-            cam_x, cam_y, cam_z = cam_pose
-            len = 1.0 # length of the camera frame axes
-            for (frame_axis, colour) in ((frame_x, :red), (frame_y, :green), (frame_z, :blue))
-                Plots.plot!(plt, [cam_pose[1], frame_axis[1]*len], [cam_pose[2], frame_axis[2]*len],
-                            [cam_pose[3], frame_axis[3]*len], color=colour, label="", lw=2)
-            end
-
-        end
-        
-        if !isnothing(surface_pts)
-            Plots.scatter3d!(plt, surface_pts[i][1,:], surface_pts[i][2,:], surface_pts[i][3,:],
-                             mc=:indianred2, markersize=3, label=:"", dpi=:400)
-        end
-        next!(pr)
-        try
-            yield()
-        catch e
-            @debug "Animation yield interrupted (safe to continue): $(e.msg)"
-        end
+    # (name, edge paths, nodes): tet meshes get a second GIF of their boundary alone
+    variants = Any[("3D_grid.gif", nothing, nothing)]
+    if !isnothing(IEN) && size(IEN, 1) in (4, 10)
+        nodes_all = 1:size(fields[1], 2)
+        variants = Any[("3D_grid.gif", _tet_edge_paths(IEN), nodes_all),
+                       ("3D_surface.gif", _tet_boundary_paths(IEN)...)]
     end
+    for (name, tet_edges, tet_nodes) in variants
+        pr = Progress(sz; desc="Animating 3D fields...",showspeed=true)
+        animation = @animate for i in iter
 
-    gif(animation, string(filepath,"3D_grid.gif"), fps=10)
+            plt = Plots.plot(1, 
+                                xlims=(xmin-fac*(xmax-xmin), xmax+fac*(xmax-xmin)),
+                                ylims=(ymin-fac*(ymax-ymin), ymax+fac*(ymax-ymin)),
+                                zlims=(zmin, zmax+fac*(zmax-zmin)*0.1),
+
+                                xlabel=L"x\;[\mathrm{mm}]", ylabel=L"y\;[\mathrm{mm}]",
+                                zlabel=L"z\;[\mathrm{mm}]",
+
+                                tickfontsize = fz-2,
+                                guidefontsize = fz,
+                                legendfontsize = fz-2, 
+
+                                aspect_ratio = :equal, 
+
+                                size = (500,500), 
+
+                                fontfamily = "computer modern",
+                                framestyle = :semi, 
+                                margin = 0mm, 
+
+                                grid = :true, 
+                                minorgrid = :false, 
+                                camera = (45, 20),
+                                label="")
+            if !isnothing(fields)
+                if isnothing(IEN)
+                    Plots.scatter3d!(plt,fields[i][1,:], fields[i][2,:], fields[i][3,:],
+                                     mc=:indianred2, markersize=3, label=:"", dpi=:400)
+                elseif !isnothing(tet_edges)
+                    # tets: the nodes and edges of every element (3D_grid) or of the boundary (3D_surface)
+                    X = fields[i]
+                    Plots.scatter3d!(plt, X[1, tet_nodes], X[2, tet_nodes], X[3, tet_nodes], mc=:royalblue,
+                                     markersize=3, label=:"", dpi=:400)
+                    line(k) = [v for path in tet_edges for v in (X[k, path]..., NaN)]
+                    Plots.plot!(plt, line(1), line(2), line(3), color=:black, label="", lw=1.5)
+                else
+                    ien_iter = 1:size(IEN,2)
+                    Plots.scatter3d!(plt,fields[i][1,:], fields[i][2,:], fields[i][3,:],
+                                     mc=:royalblue, markersize=3, label=:"", dpi=:400)
+                    seq = []
+                    if size(IEN,1) == 27
+                        seq = [1,9,2,10,3,11,4,12,1,17,5,13,6,14,7,15,8,16,5,13,6,18,2,10,3,19,7,15,8,20,4]
+                    elseif size(IEN,1) == 8
+                        seq = [1,2,3,4,1,5,6,8,5,6,2,3,7,8,4]
+                    end
+                    for e in ien_iter
+                        IEN_e = IEN[:,e]
+                        x = fields[i][1,IEN_e[seq]]
+                        y = fields[i][2,IEN_e[seq]]
+                        z = fields[i][3,IEN_e[seq]]
+                        Plots.plot!(x,y,z,color=:black,label="",lw=1.5)
+                    end
+                end
+            end
+
+            if !isnothing(cam_pose)
+                cam_frame = _set_cam_frame(cam_pose, height/2)
+
+                frame_x = cam_frame[1:3,1] + cam_pose
+                frame_y = cam_frame[1:3,2] + cam_pose
+                frame_z = cam_frame[1:3,3] + cam_pose
+
+                cam_x, cam_y, cam_z = cam_pose
+                len = 1.0 # length of the camera frame axes
+                for (frame_axis, colour) in ((frame_x, :red), (frame_y, :green), (frame_z, :blue))
+                    Plots.plot!(plt, [cam_pose[1], frame_axis[1]*len], [cam_pose[2], frame_axis[2]*len],
+                                [cam_pose[3], frame_axis[3]*len], color=colour, label="", lw=2)
+                end
+
+            end
+        
+            if !isnothing(surface_pts)
+                Plots.scatter3d!(plt, surface_pts[i][1,:], surface_pts[i][2,:], surface_pts[i][3,:],
+                                 mc=:indianred2, markersize=3, label=:"", dpi=:400)
+            end
+            next!(pr)
+            try
+                yield()
+            catch e
+                @debug "Animation yield interrupted (safe to continue): $(e.msg)"
+            end
+        end
+
+        gif(animation, string(filepath, name), fps=10)
+    end
 end
 
 # Object-to-camera transform of a camera at `cam_pose` whose optical axis points at (0, 0, height/2).
