@@ -477,6 +477,74 @@ function stokes_single_step_force(mdl::Stokes, scene::SqueezeFlow, conditions::C
 end
 
 """
+    write_gt_data(exp_params)
+
+Run a ground-truth simulation from a parameter dictionary and write its results to disk.
+
+# Arguments
+- `exp_params::Dict`: Experiment parameters — mesh shapes and basis orders, geometry, control
+  and viscosity type, camera model and viewing angles, output paths, and the ground-truth
+  `η_gt`, `β_gt`, `ne_gt` and time grid.
+
+# Returns
+- `nothing`: Results are written under `exp_params["filepath_gt"]`.
+"""
+function write_gt_data(exp_params::Dict)
+
+    element_shape_u::Symbol = exp_params["element_shape_u"]
+    basis_order_u::Int = exp_params["basis_order_u"]
+    element_shape_p::Symbol = exp_params["element_shape_p"]
+    basis_order_p::Int = exp_params["basis_order_p"]
+    element_shape_x::Symbol = exp_params["element_shape_x"]
+    basis_order_x::Int = exp_params["basis_order_x"]
+    nDof_u::Int = 3
+    nDof_p::Int = 1
+
+    r::Float64 = exp_params["r"]
+    h::Float64 = exp_params["h"]
+
+    control::String = exp_params["control"]
+    viscosity_type::String = exp_params["viscosity_type"]
+    filepath_gt::String = exp_params["filepath_gt"]
+    obj_pose::AbstractArray = exp_params["obj_pose_gt"]
+    camera_matrix::AbstractArray = exp_params["camera_matrix"]
+    z_angle_list::Vector{Float64} = get(exp_params, "z_angle_list", [0.0])
+
+    sim_time_gt::Float64 = exp_params["sim_time_gt"]
+    steps_gt::Float64 = exp_params["steps_gt"]
+    t_steps_gt::Float64 = sim_time_gt/steps_gt
+
+    β_gt::Float64 = exp_params["β_gt"]
+    η_gt::Float64 = exp_params["η_gt"]
+    ne_gt::Float64 = exp_params["ne_gt"]
+
+    F_ext::Float64 = exp_params["F_ext"]
+
+    F = -F_ext*ones(Float64, round(Int, (sim_time_gt/t_steps_gt)))
+
+    ANIMATE = exp_params["animate"]
+    geometry::Symbol = get(exp_params, "geometry", :cylinder)
+    edge_radius::Union{Float64,Nothing} = get(exp_params, "edge_radius", nothing)
+
+    _mesh_path_kw(d) = haskey(d, "mesh_path") ? (mesh_path=d["mesh_path"],) : (;)
+
+    @info "Ground truth η: $(η_gt), ground truth β: $(β_gt)"
+    _shared = (η_gt, element_shape_u, basis_order_u, nDof_u, element_shape_p, basis_order_p, nDof_p, element_shape_x, basis_order_x, β_gt, F, control, viscosity_type, sim_time_gt, t_steps_gt)
+    model_gt, scene_gt = if geometry === :cylinder
+        def_problem(Cylinder(r, h), ne_gt, _shared...; _mesh_path_kw(exp_params)...)
+    else
+        lx = Float64(get(exp_params, "lx", r))
+        ly = Float64(get(exp_params, "ly", r))
+        lz = Float64(get(exp_params, "lz", h))
+        def_problem(Cuboid(lx, ly, lz, edge_radius), ne_gt, _shared...; _mesh_path_kw(exp_params)...)
+    end
+
+    @info "Writing ground truth gt data to with $ne_gt elements to $filepath_gt"
+    write_sim_data(model_gt, scene_gt, camera_matrix, obj_pose, z_angle_list, filepath_gt, ANIMATE=ANIMATE)
+
+  end
+
+"""
     write_sim_data(model, scene, camera_matrix, obj_pose, z_angle_list=[0.0], filepath="nothing";
                    ANIMATE=true, WRITECONTOUR=true, RENDER=true, WRITEVTK=true)
 
