@@ -191,6 +191,20 @@ function _animate_2d(; border_nodes_2d=nothing, sim_pts_2d=nothing, obs_border_n
     end
 end
 
+# Corner edges of a tet mesh's boundary faces (faces of one tet only), each once. Drawing every
+# element's edges, as for hexes, would bury the surface under the interior ones.
+function _boundary_edges(IEN::Matrix{Int})
+    count = Dict{NTuple{3,Int},Int}()
+    for e in axes(IEN, 2), f in ((1, 2, 3), (1, 2, 4), (1, 3, 4), (2, 3, 4))
+        key = Tuple(sort([IEN[f[1], e], IEN[f[2], e], IEN[f[3], e]]))
+        count[key] = get(count, key, 0) + 1
+    end
+    edges = Set{NTuple{2,Int}}()
+    for ((a, b, c), n) in count
+        n == 1 && push!(edges, (a, b), (a, c), (b, c))
+    end
+    return collect(edges)
+end
 
 """
     _animate_3d(fields)
@@ -235,6 +249,7 @@ function _animate_3d(; fields=nothing, surface_pts=nothing, IEN=nothing, filepat
     fz = 12
     iter = 1:sz
     fac = 0.2 # factor to extend the limits of the plot
+    tet_edges = !isnothing(IEN) && size(IEN, 1) in (4, 10) ? _boundary_edges(IEN) : nothing
     pr = Progress(sz; desc="Animating 3D fields...",showspeed=true)
     animation = @animate for i in iter
 
@@ -265,6 +280,11 @@ function _animate_3d(; fields=nothing, surface_pts=nothing, IEN=nothing, filepat
             if isnothing(IEN)
                 Plots.scatter3d!(plt,fields[i][1,:], fields[i][2,:], fields[i][3,:],
                                  mc=:indianred2, markersize=3, label=:"", dpi=:400)
+            elseif !isnothing(tet_edges)
+                # tets: the boundary's corner edges as one series, NaN between edges (P2 edges straight)
+                X = fields[i]
+                line(k) = [v for (a, b) in tet_edges for v in (X[k, a], X[k, b], NaN)]
+                Plots.plot!(plt, line(1), line(2), line(3), color=:black, label="", lw=0.5)
             else
                 ien_iter = 1:size(IEN,2)
                 Plots.scatter3d!(plt,fields[i][1,:], fields[i][2,:], fields[i][3,:],
