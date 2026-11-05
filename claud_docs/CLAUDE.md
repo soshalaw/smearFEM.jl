@@ -35,7 +35,7 @@ share one `config.toml` (`../config.toml`) and mirror each other's path-resoluti
 ## Forward Stokes back on `features/volume_update` (2026-11-05, owner) — read this first
 
 Owner, 2026-11-05: add the Stokes model to `features/volume_update` and do ALL development there
-(`features/observed_forward` was a detour; its code is now here). Scope chosen: forward Stokes only
+(`features/observed_forward` was a detour; its code is now here, and its worktree and local branch were deleted 2026-11-05 on the owner's "merge … developments should be done in volume update"; its only unique commit was e957614 `forward_observed.jl`, superseded by single_simulation.jl `observed`). Scope chosen: forward Stokes only
 (no optimization, cost functions, window estimation, replicate stats), one commit per area: d8a13e8
 PostProcess (trimmed), f18d28f solver, da16f87 write_sim_data/io, 9567d33 single_simulation.jl; then
 104badf observed cylinder, 69bd3f0 tet 3D GIF, 60f33d4 single_simulation observed case. So the
@@ -52,12 +52,18 @@ for the forward parts. Differences from `features/realtime_solver`:
   DataInterpolations back. run_example.jl keeps `simulate_single_tstep_stokes`, `stokes_single_step_force`,
   `write_sim_data`; io.jl `write_stokes_scene` + `_extract_p_from_u_nodes`.
 - `geometries.jl` is included after `io/perception_link.jl` (`ObservedCylinder` holds a `PerceptionGrid`).
-- `_animate_3d` draws tet meshes as the boundary's corner edges in one NaN-separated series.
+- `_animate_3d` on tet meshes writes `3D_grid.gif` (every node and element edge through the P2 mid-nodes,
+  as paper 1's hex GIFs) and `3D_surface.gif` (faces of one tet only); edges are one NaN-separated series.
 - Copied files keep realtime's long lines (not wrapped to 110, to keep them diffable against realtime).
 Tests: `Pkg.test()` 4136/4136 (~1.5 min; stokes 3770, squeeze_system 75 as on realtime).
 Run the observed squeeze: `julia -O3 --threads=auto --project experiments/stokes/single_simulation.jl
 observed <field.h5> <elem_size mm> <sim data dir>` → `SMEAR-Data/sim_experiments/single_simulation/
 FEM/Stokes/force/bulk_viscosity/observed_<file>_e<elem>/` (3D_grid.gif etc.; the 2D GIF of 536 frames is ~100 MB).
+Observed mesh on the paper-1 convergence case (owner: "use the same one to verify the new mesh"):
+`experiments/mesh_init/observed_convergence.jl <field.h5> [elem sizes]` (owner: it stays in mesh_init, not
+single_simulation.jl). Needs `SMEAR_DATA_DIR=/home/soshala/SMEAR-PhD/SMEAR-DataFiles/Data` (no config.toml
+exists, so smearFEM otherwise falls back to ~/SMEAR-Data). The TFEM reference and the full Appendix E data
+come from `/media/soshala/Shared Vol/SMEAR-PhD/SMEAR-DataFiles/published_4TU_2026-10-16/SMEAR_appendices.zip`.
 
 ## Branch `features/linear_elasticity` (2026-10-15) — read this first when on it
 

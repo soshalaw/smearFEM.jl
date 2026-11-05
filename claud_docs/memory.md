@@ -2162,3 +2162,27 @@ testset, both kept), 69bd3f0 (tet 3D GIF), 60f33d4 (observed case). Details: CLA
   forward_observed.jl `--nodes`) was made before the owner asked for single_simulation.jl; observed_forward's
   uncommitted `--nodes` change stays in its worktree.
 
+
+## 2026-11-05 (night) — surface GIF; convergence dataset; observed-mesh convergence check; worktree removed
+
+- d03b42a: tet meshes get `3D_surface.gif` (boundary faces' edges and nodes) next to `3D_grid.gif` (all
+  elements). Checked frames 0 and 535 of the observed Carreau/5 run (4128 nodes): both render.
+- The convergence experiment is realtime's `experiments/convergence_analysis/forward_convergence.jl`:
+  cylinder r 25 h 40, constant η 100, β 100, F 9518.61, 5 s at dt 2.5e-3 (2000 steps); δh = |h_end − h_ref|/h_ref,
+  δr = relative RMS of the final radius profile (first surface node at each new integer z) against
+  free_curve2000.csv; reference `ground_truth/sim_data/Stokes/force/constant/Hex_2/convergence_analysis/
+  mesh_convergence_analysis/mesh_convergence_tfem_data/data` (TFEM, h_ref = 37.51466982753849).
+  Paper-1 Hex2 series (experiments/.../stokes_convergence/mesh_convergence_analysis/*.csv): h_eff 21.4 → 3.03,
+  δh 1.04e-3 → 6.5e-5, δr 2.1e-3 → 6.4e-5.
+- The local SMEAR-DataFiles copy had only 7 TFEM VTKs and empty/partial mesh_sz_* runs. Copied (unzip -n, no
+  overwrite) all of Appendix E from the Shared Vol's SMEAR_appendices.zip into SMEAR-DataFiles/Data:
+  Hex_2/ 95,879 files (19 GB), experiments/sim_data/convergence_analysis/ 8,627 files; counts match the zip.
+- Carreau/5 is the same cylinder (sim_params r 25, h 40) and step 0 is undeformed, so its step-0 field
+  (carreau5_drop_nocut_d0.5.h5) gives the observed mesh for the convergence case; no new render (owner agreed).
+- `experiments/mesh_init/observed_convergence.jl` [not decided]: observed vs Tet2 template at 10, 8, 6.667, 5 mm,
+  no GIFs/VTK; writes runs and summary.csv to `experiments/sim_data/convergence_analysis/stokes_convergence/
+  mesh_convergence_analysis/observed/`. Printf is not a dep on volume_update (it was realtime's).
+- Removed the `smearFEM.jl-observed` worktree and deleted local branch `features/observed_forward` (was e957614,
+  never pushed; recover with `git branch features/observed_forward e957614` until git gc). Checked first that
+  its other files equal or are older than volume_update's; a plain merge would have brought realtime's
+  optimization code (out of scope). Its uncommitted `--nodes` edit to forward_observed.jl was discarded.
