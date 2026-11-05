@@ -2186,3 +2186,30 @@ testset, both kept), 69bd3f0 (tet 3D GIF), 60f33d4 (observed case). Details: CLA
   never pushed; recover with `git branch features/observed_forward e957614` until git gc). Checked first that
   its other files equal or are older than volume_update's; a plain merge would have brought realtime's
   optimization code (out of scope). Its uncommitted `--nodes` edit to forward_observed.jl was discarded.
+
+## 2026-11-05 (late) — paper-1 convergence analysis on volume_update, accepting the observed mesh
+
+- cfd0664: experiments/convergence_analysis/ copied unchanged (paper-1 smear-fem 6ab3553 = realtime ed36680;
+  a cross-repo cherry-pick is not possible, took it from realtime). 57c0810: write_gt_data copied unchanged.
+  39ecbfd: CurveFit (imported, unused) and Dierckx (one k=1 spline) — owner added them to Project.toml.
+- 71d4c96 [not decided]. Owner: "DO not change how the script is made it should just accept the mesh. The
+  aspects to the mesh should be adapted to fit the analysis ... This would ensure the mesh fits the rest of
+  the code." So: `ObservedCylinder(field_h5)` (step 0 + `table_z`), `set_model(::ObservedCylinder)` centres
+  on the xy bounding-box midpoint (was inline in single_simulation `observed`, now a no-op second time),
+  `def_problem(::ObservedCylinder)` (constant viscosity only), write_gt_data `geometry = :observed` at
+  element size `h / ne_gt`. forward_convergence.jl only gained `field_h5` (→ `*_observed` folders) and a
+  plot style. single_simulation.jl / observed_convergence.jl refactors were reverted at the owner's word.
+- Template convention: Gmsh cylinders take `ne` = nz, elements along the height (cylinder_tet.geo
+  `elem_size = height / nz`; cylinder_hex.geo nz layers). The analysis compares by h_eff = (πr²h/ne)^(1/3)
+  from the real element count. My stopped mesh_init sweep had passed mm to the template (wrong pairing).
+- Observed mesher size cap: above ≈8 mm the mesh no longer coarsens (409 P1 nodes at 8, 10, 15, 20 mm)
+  because Gmsh's MeshSizeExtendFromBoundary/MeshSizeFromPoints (both default 1) take the rim curves' size;
+  with both 0 it scales (20 mm → 50 nodes). Owner: ignore nz = 2. Fine end works: Tet2 nodes 14k (4 mm),
+  34k (3), 52k (2.5), 107k (2), 229k (1.5), meshing ≤ 11 s. Gmsh warns "Poor input mesh quality (min gamma
+  8e-6) for computing parametrization": marching-cubes slivers in surface.msh; meshes still fine.
+- Gmsh nondeterminism again: nz 6 observed gave 4183 nodes this time (4128/4008 before).
+- Started: observed then template Tet2 at nz 4..16 (step 2), 2000 steps each, then
+  compare_tet_hex_mesh_convergence(["Tet2", "Tet2_observed"]); SMEAR_DATA_DIR=SMEAR-DataFiles/Data. Paper-1
+  Hex2 CSVs sit at the mesh_convergence_analysis root, not in Hex2/, so the comparison skips Hex2.
+- Early mesh_init sweep numbers (before it was stopped): observed 2548-node mesh δh 1.54e-3, δr 7.46e-3 —
+  δr is likely the observed geometry (r ≈ 24.7 vs 25, ≈1.2 %), which mesh refinement cannot remove.
