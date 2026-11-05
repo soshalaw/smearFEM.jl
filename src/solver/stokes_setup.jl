@@ -61,8 +61,8 @@ end
 `ne` is the target element size [mm] here (not a count). Only Tet2 velocity and geometry with Tet1
 pressure on the same tets: `observed_cylinder_meshes` makes one Tet2 mesh and takes its corners;
 anything else throws. `GMESH_MESH` and `filepath_mesh` are ignored (the mesh is always Gmsh's, in
-`geom.out_dir`). No `def_problem` method: it derives η from the cylinder's power law, while observed
-runs pass their η directly.
+`geom.out_dir`). The mesh is centred on its axis in xy (the camera looks at (0, 0, h/2) and radii are
+measured from the z axis).
 """
 function set_model(geom::ObservedCylinder, ne::Float64, η::Vector{Float64},
                    element_shape_u::Symbol, basis_order_u::Int, nDof_u::Int64,
@@ -75,6 +75,12 @@ function set_model(geom::ObservedCylinder, ne::Float64, η::Vector{Float64},
     (nDof_u, nDof_p) == (3, 1) || throw(ArgumentError("ObservedCylinder is 3D: nDof_u = 3, nDof_p = 1"))
     mesh_u, mesh_p, mesh_x = observed_cylinder_meshes(geom.phi, geom.grid; table_z=geom.table_z,
                                                       elem_size=ne, out_dir=geom.out_dir)
+    X = mesh_x.NodeList
+    centre = [(minimum(X[k, :]) + maximum(X[k, :])) / 2 for k in 1:2]
+    for mesh in (mesh_x, mesh_u, mesh_p)
+        mesh.NodeList[1:2, :] .-= centre
+        update_initial_state!(mesh, mesh.NodeList)
+    end
     return Stokes(ndim=3, mesh_x=mesh_x, mesh_u=mesh_u, nDof_u=nDof_u, mesh_p=mesh_p, nDof_p=nDof_p, η=η)
 end
 
@@ -241,6 +247,30 @@ function def_problem(geom::Cylinder, ne::Z, η_0::V,
                        filepath_mesh=mesh_path, GMESH_MESH=GMESH_MESH)
     q_tp, q_side, q_btm, C_uc = set_boundary_cond(stokes)
     squeeze = SqueezeFlow([β], [q_tp, q_btm, q_side], C_uc, control, sim_time, t_steps, viscosity_type, cParam)
+    return stokes, squeeze
+end
+
+"""
+    def_problem(geom::ObservedCylinder, elem_size, η_0, ..., β, cParam, control, viscosity_type,
+                sim_time, t_steps; mesh_path="")
+
+[not decided] Observed counterpart of the `Cylinder` method, at constant viscosity only (bulk
+viscosity derives η from the template cylinder's r and h). `elem_size` is the target element size
+[mm]; `mesh_path` is accepted for the callers' sake and ignored (see `set_model`).
+"""
+function def_problem(geom::ObservedCylinder, elem_size::Number, η_0::Number,
+                     element_shape_u::Symbol, basis_order_u::Int, nDof_u::Int64,
+                     element_shape_p::Symbol, basis_order_p::Int, nDof_p::Int64,
+                     element_shape_x::Symbol, basis_order_x::Int,
+                     β::Number, cParam::Vector{Float64}, control::String, viscosity_type::String,
+                     sim_time::Number, t_steps::Number; mesh_path::String="")
+    viscosity_type == "constant" ||
+        throw(ArgumentError("ObservedCylinder runs at constant viscosity only, got $viscosity_type"))
+    stokes = set_model(geom, float(elem_size), [Float64(η_0)], element_shape_u, basis_order_u, nDof_u,
+                       element_shape_p, basis_order_p, nDof_p, element_shape_x, basis_order_x)
+    q_tp, q_side, q_btm, C_uc = set_boundary_cond(stokes)
+    squeeze = SqueezeFlow([Float64(β)], [q_tp, q_btm, q_side], C_uc, control, Float64(sim_time),
+                          Float64(t_steps), viscosity_type, cParam)
     return stokes, squeeze
 end
 

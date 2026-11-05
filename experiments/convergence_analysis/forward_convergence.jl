@@ -197,6 +197,8 @@ the finest-mesh reference, writing the series to CSV for `plot_convergence_mesh`
 - `template_mesh_geo_path::String`: `.geo` template the meshes are generated from.
 - `nz_list::Vector`: Elements along the height, one forward solve each.
 - `force::Bool`: Re-run sizes that already have a complete result on disk.
+- `field_h5`: [not decided] Perception's field file of the same cylinder: the meshes are built from
+  its observation (`ObservedCylinder`) instead of the template; results go to `*_observed` folders.
 
 # Returns
 - `::String`: Output directory the series were written to, one per element shape.
@@ -204,7 +206,7 @@ the finest-mesh reference, writing the series to CSV for `plot_convergence_mesh`
 function mesh_convergence_analysis(;radius::Float64=25.0, height::Float64=40.0, elem_sizes::Vector=[10, 8, 6, 4], 
                                   template_mesh_geo_path::String=joinpath(@__DIR__, "mesh.geo"),
                                   nz_list::Vector=Union{Int,Float64}[2, 4, 6, 8],
-                                  force::Bool=false)
+                                  force::Bool=false, field_h5::Union{Nothing,String}=nothing)
 
     height_list = AbstractArray[]
     height_error_list = Float64[]
@@ -225,9 +227,10 @@ function mesh_convergence_analysis(;radius::Float64=25.0, height::Float64=40.0, 
     basis_order_p::Int = 1
     control::String = "force" # "force" or "velocity"
 
-    geometry::Symbol = :cylinder # geometry type for the mesh generation
+    geometry::Symbol = isnothing(field_h5) ? :cylinder : :observed # geometry type for the mesh generation
+    tag = isnothing(field_h5) ? "" : "_observed"
 
-    out_dir = conv_path("mesh_convergence_analysis", "$(element_shape_x)$(basis_order_x)")
+    out_dir = conv_path("mesh_convergence_analysis", "$(element_shape_x)$(basis_order_x)$tag")
 
     gt_path = resolve_data_path(joinpath("ground_truth", "sim_data", "Stokes", "force", "constant", "Hex_2", "convergence_analysis", "mesh_convergence_analysis", "mesh_convergence_tfem_data"))
 
@@ -244,7 +247,7 @@ function mesh_convergence_analysis(;radius::Float64=25.0, height::Float64=40.0, 
     r_ref = get_r_curves(joinpath(gt_path, "data"))[end]
 
     for (iter_index,nz) in enumerate(nz_list)
-        filepath = resolve_data_path(joinpath("ground_truth", "sim_data", "Stokes", control, viscosity_type, "$(element_shape_x)_$(basis_order_x)", "convergence_analysis", "mesh_convergence_analysis", "mesh_sz_$nz"))
+        filepath = resolve_data_path(joinpath("ground_truth", "sim_data", "Stokes", control, viscosity_type, "$(element_shape_x)_$(basis_order_x)$tag", "convergence_analysis", "mesh_convergence_analysis", "mesh_sz_$nz"))
 
         # Extract element size from directory name
         @info "Running for element size = $nz"
@@ -270,7 +273,8 @@ function mesh_convergence_analysis(;radius::Float64=25.0, height::Float64=40.0, 
                 "h" => height,
                 "camera_matrix" => camera_matrix,
                 "animate" => false,
-                "geometry" => geometry
+                "geometry" => geometry,
+                "field_h5" => field_h5
             )
         
         if !force && _run_complete(filepath, steps)
@@ -579,6 +583,8 @@ end
 const SHAPE_STYLE = Dict(
     "Hex2" => (name="Hex", label="Hex (Q2/Q1)", color="#0072B2", marker=:circle, line=:solid),
     "Tet2" => (name="Tet", label="Tet (P2/P1)", color="#D55E00", marker=:rect,   line=:dash),
+    "Tet2_observed" => (name="Tet observed", label="Tet observed (P2/P1)", color="#009E73", marker=:diamond,
+                        line=:dot),
 )
 
 # One element shape's mesh-convergence series, or `nothing` when the sweep has

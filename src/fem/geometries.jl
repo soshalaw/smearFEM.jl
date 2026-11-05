@@ -50,6 +50,18 @@ mutable struct ObservedCylinder <: AbstractGeometry
 end
 
 """
+    ObservedCylinder(field_h5; out_dir=mktempdir())
+
+[not decided] The specimen at t = 0 from perception's field file (step 0 of a
+`reconstruct_bag.py --save-field` file), with the file's `table_z` attribute [m].
+"""
+function ObservedCylinder(field_h5::AbstractString; out_dir::String=mktempdir())
+    data = read_perception_steps(field_h5)
+    table_z = h5open(f -> 1e3 * read(attributes(f)["table_z"]), field_h5)   # m -> mm
+    return ObservedCylinder(data.steps[1].phi, data.grid, table_z, out_dir)
+end
+
+"""
     Cuboid(lx=1.0, ly=1.0, lz=1.0, edge_radius=nothing)
 
 3D box, compressed along `lz`.

@@ -485,6 +485,8 @@ Run a ground-truth simulation from a parameter dictionary and write its results 
 - `exp_params::Dict`: Experiment parameters — mesh shapes and basis orders, geometry, control
   and viscosity type, camera model and viewing angles, output paths, and the ground-truth
   `η_gt`, `β_gt`, `ne_gt` and time grid.
+  `geometry = :observed` [not decided] meshes `exp_params["field_h5"]` (`ObservedCylinder`) at element
+  size `h / ne_gt`, so `ne_gt` counts elements along the height as for the Gmsh template cylinders.
 
 # Returns
 - `nothing`: Results are written under `exp_params["filepath_gt"]`.
@@ -532,6 +534,8 @@ function write_gt_data(exp_params::Dict)
     _shared = (η_gt, element_shape_u, basis_order_u, nDof_u, element_shape_p, basis_order_p, nDof_p, element_shape_x, basis_order_x, β_gt, F, control, viscosity_type, sim_time_gt, t_steps_gt)
     model_gt, scene_gt = if geometry === :cylinder
         def_problem(Cylinder(r, h), ne_gt, _shared...; _mesh_path_kw(exp_params)...)
+    elseif geometry === :observed   # [not decided] ne_gt elements along h, as the Gmsh cylinders
+        def_problem(ObservedCylinder(exp_params["field_h5"]), h / ne_gt, _shared...)
     else
         lx = Float64(get(exp_params, "lx", r))
         ly = Float64(get(exp_params, "ly", r))
