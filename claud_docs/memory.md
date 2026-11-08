@@ -2213,3 +2213,22 @@ testset, both kept), 69bd3f0 (tet 3D GIF), 60f33d4 (observed case). Details: CLA
   Hex2 CSVs sit at the mesh_convergence_analysis root, not in Hex2/, so the comparison skips Hex2.
 - Early mesh_init sweep numbers (before it was stopped): observed 2548-node mesh δh 1.54e-3, δr 7.46e-3 —
   δr is likely the observed geometry (r ≈ 24.7 vs 25, ≈1.2 %), which mesh refinement cannot remove.
+
+## 2026-11-08 — Tet2 template series found; volumes of the observed meshes (corrects "r ≈ 24.7")
+
+- Tet2 template series (forward_convergence.jl, 21 Sep, nz 2–8) was only in the Shared Vol's
+  archive_2026-10-22/SMEAR-DataFiles_unpublished.tar.zst; extracted its experiments/.../Tet2/ CSVs+plots.
+- observed_convergence.jl (aa1eac8) now reuses forward_convergence.jl and overlays Hex2/Tet2/observed
+  (comparison_hex_tet_observed/). Timings in that overlay span three solver generations (not comparable).
+- CORRECTION: the observed marching-cubes surface (carreau5_drop_nocut_d0.5, step 0) is accurate: volume
+  78488 mm³ (−0.07 % vs π·25²·40), height 40.000, side radius 24.994 ± 0.010 mm away from the rims. The
+  earlier "r ≈ 24.7" was a single node on the bevelled top rim.
+- The observed VOLUME meshes lose volume: P1 volume 77422 (8 mm, −1.4 %), 77677 (6.667, −1.1 %), 78117
+  (4 mm, −0.5 %), and P2 adds nothing because observed_cylinder_tet.geo has Mesh.SecondOrderLinear = 1
+  (straight mid-nodes; curved ones folded tets on the reparametrized surface). The template's
+  cylinder_tet.geo has curved mid-nodes on the CAD cylinder. Same element quality (vol/edge³ ≈ 0.094);
+  at the same target h/nz the observed mesh has ~1.65× more tets (MeshSizeMax caps the interior; the
+  template only sizes its 10 points and the interior grows to ~8.3 mm edges).
+- Inferred: under constant force a smaller volume squeezes faster (Stefan: ḣ ∝ F h⁵/(η V²)), so faceting
+  volume loss lowers the observed h_end (observed 37.457 vs TFEM 37.515 at nz 4) and is likely a large part
+  of the δh plateau, with the rim bevels; not separated yet.
