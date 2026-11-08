@@ -64,6 +64,12 @@ Observed mesh on the paper-1 convergence case (owner: "use the same one to verif
 single_simulation.jl). Needs `SMEAR_DATA_DIR=/home/soshala/SMEAR-PhD/SMEAR-DataFiles/Data` (no config.toml
 exists, so smearFEM otherwise falls back to ~/SMEAR-Data). The TFEM reference and the full Appendix E data
 come from `/media/soshala/Shared Vol/SMEAR-PhD/SMEAR-DataFiles/published_4TU_2026-10-16/SMEAR_appendices.zip`.
+Volume (2026-11-08): `simulate` returns an 8th output `volume` (`mesh_volume`, Σ w|det J| over mesh_x, before
+step 1 and after each step); `write_sim_data` writes `data/volume.csv`. The straight observed mesh is
+−1.4 … −0.4 % short of πr²h (faceted P2 boundary); `curved_boundary=true` ([not decided], default off;
+`_curve_boundary!` in mesh_observed.jl, both observed meshers) puts boundary mid-nodes on the
+marching-cubes surface: −0.28 … −0.13 %. Volume plots: observed_convergence.jl `plot_volumes()`.
+`--curved` runs the series into `*_observed_curved`. Details: memory.md 2026-11-08 (later).
 
 ## Branch `features/linear_elasticity` (2026-10-15) — read this first when on it
 

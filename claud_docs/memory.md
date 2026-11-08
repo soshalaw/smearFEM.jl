@@ -2232,3 +2232,43 @@ testset, both kept), 69bd3f0 (tet 3D GIF), 60f33d4 (observed case). Details: CLA
 - Inferred: under constant force a smaller volume squeezes faster (Stefan: ḣ ∝ F h⁵/(η V²)), so faceting
   volume loss lowers the observed h_end (observed 37.457 vs TFEM 37.515 at nz 4) and is likely a large part
   of the δh plateau, with the rim bevels; not separated yet.
+
+## 2026-11-08 (later) — volume logging; curved observed boundary ([not decided], default off)
+
+Owner: "log the volumes of the meshes at each effective mesh size ... from vol in assemble_system_A. Log
+the volume for [the current] approach then make the change, log the volume and get the results ... plots
+of the volumes as well."
+- `mesh_volume(mdl, cache)` / `mesh_volume(X, IEN, ΔN_x_gp, wpoints)` (stokes_solver.jl, exported): Σ w|det J|
+  over the geometry mesh, the `vol` of `assemble_system_A`. That `vol` was accumulated TWICE per Gauss point
+  (an extra `vol += w` after the loop) and never returned; the extra line is gone (no result used it).
+  `simulate` now returns an 8th output `volume` (before step 1 and after each step, 2001 entries for 2000
+  steps); `write_sim_data` writes `data/volume.csv`. Every caller destructures ≤ 7 outputs: unaffected.
+- Volumes, current approach (verified): observed straight −1.424 % (h 3.82) … −0.425 % (h 1.69); Tet2
+  template −2.6e-4 (nz 2) → −3e-7 (nz 12); Hex2 −7.8e-4 (nz 2) → −6e-7. Over the 5 s run every mesh loses
+  the same 1.4e-6 relative (time integration, not mesh), so the observed gap is all initial geometry.
+  Straight-run histories came from their geometry VTUs (WriteVTK raw-appended zlib; Tet2 IEN not reordered,
+  geometry_i = pos3D[i], i = 1 initial); written into each run as data/volume.csv like new runs.
+  Paper Hex2 runs at nz 8/10/16 do NOT match today's rebuilt cylinder_hex meshes (node counts differ;
+  paper ne 624/784/2832); nz 2/4/6/12/14 match. The volume plot's Hex2/Tet2 points are today's meshes
+  (`template_volumes`, t = 0 only: those runs predate the logging).
+- Plots/CSV: observed_convergence.jl `plot_volumes()` → mesh_convergence_analysis/volume/
+  (volume_vs_elem_size.pdf, volume_vs_time_<series>.pdf, volume_comparison.csv, template_volumes.csv).
+  Labels need LaTeXStrings: the plot font has no "₀".
+- `_curve_boundary!` (mesh_observed.jl), shared by `mesh_from_field` (Free faces) and
+  `observed_cylinder_meshes` (Lateral faces) behind `curved_boundary=false`: each boundary-face mid-node
+  moves to the closest point of the marching-cubes surface part (KDTree on triangle centroids, k = 16,
+  Ericson's point–triangle); mid-nodes within 1e-3Δ of the table/plate plane stay (rims, plates flat);
+  elements whose det J changes sign at nodes/edge mids/Gauss points get their mid-nodes back. The .geo
+  templates are unchanged (still SecondOrderLinear). Plumbed: ObservedCylinder 5th positional /
+  `curved_boundary` kw, set_model, write_gt_data `exp_params["curved_boundary"]`, forward_convergence kw
+  (→ `*_observed_curved` folders), SHAPE_STYLE "Tet2_observed_curved", observed_convergence.jl `--curved`.
+- Curved volumes (Carreau/5 d0.5 field, verified): −0.281 % (nz 4), −0.233, −0.178, −0.151, −0.129 % (nz 12);
+  0–5 mid-nodes reverted per mesh, max shift ~0.5–0.6 mm (rim bevels). Floor = marching-cubes surface −0.066 %.
+- Disk: the straight observed series is 35 GB (nz 12 alone 16 GB, ~1/3 VTK); 40 GB free, so the curved
+  series ran nz 4–10 first. `Pkg.test()`: everything passes except Aqua stale deps = CurveFit/Dierckx (owner
+  added them for the experiments; src never loads them) — pre-existing, left to the owner.
+- Curved series results (nz 4/6/8/10; verified): δh 8.03e-4, 8.55e-4, 7.85e-4, 7.81e-4 (straight 1.54e-3 …
+  1.18e-3); δr 4.60e-3, 4.85e-3, 3.65e-3, 4.45e-3 (straight 7.46e-3 … 5.38e-3); ms/step as straight. Height
+  error roughly halves but still plateaus (~8e-4 vs Tet2 template 4.3e-4 at h 3.8), δr ~0.6× and not monotone.
+  Inferred: the rest is the geometry itself (rim bevels ~1 voxel, remaining −0.13…−0.28 % volume), not
+  discretization. nz 12 curved not run (disk: 21 GB free after nz 4–10; nz 12 needs ~16 GB).
