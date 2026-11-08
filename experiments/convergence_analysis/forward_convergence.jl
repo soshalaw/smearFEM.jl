@@ -583,7 +583,7 @@ end
 const SHAPE_STYLE = Dict(
     "Hex2" => (name="Hex", label="Hex (Q2/Q1)", color="#0072B2", marker=:circle, line=:solid),
     "Tet2" => (name="Tet", label="Tet (P2/P1)", color="#D55E00", marker=:rect,   line=:dash),
-    "Tet2_observed" => (name="Tet observed", label="Tet observed (P2/P1)", color="#009E73", marker=:diamond,
+    "Tet2_observed" => (name="Observed", label="Observed Tet (P2/P1)", color="#009E73", marker=:diamond,
                         line=:dot),
 )
 
