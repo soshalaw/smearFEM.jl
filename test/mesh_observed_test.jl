@@ -206,4 +206,26 @@ end
         @test_throws ArgumentError set_model(ObservedCylinder(phi, grid, 4.685), 6.0, [1.0],
                                              :Hex, 2, 3, :Hex, 1, 1, :Hex, 2)
     end
+
+    # [not decided] P2 mid-nodes on the observed surface: straight chords lose volume
+    @testset "curved boundary" begin
+        phi, grid = tsdf_cylinder()
+        V_nom = π * 30^2 * 40
+        err = Dict{Bool,Float64}()
+        for curved in (false, true)
+            mdl = set_model(ObservedCylinder(phi, grid, 4.685, mktempdir(), curved), 6.0, [1.0],
+                            :Tet, 2, 3, :Tet, 1, 1, :Tet, 2)
+            cache = smearFEM.StokesBasisCache(mdl)
+            X, IEN = mdl.mesh_x.NodeList, mdl.mesh_x.IEN
+            dets = [det(X[:, IEN[:, e]] * ΔN) for e in axes(IEN, 2) for ΔN in cache.bf_volume[6]]
+            @test all(>(0), dets) || all(<(0), dets)
+            # the plates stay flat: their nodes are exactly on z = 0 and z = h
+            h = mdl.mesh_x.h
+            @test all(==(h), X[3, vec(mdl.mesh_x.IEN_top)]) && all(==(0.0), X[3, vec(mdl.mesh_x.IEN_bottom)])
+            err[curved] = abs(mesh_volume(mdl, cache) / V_nom - 1)
+        end
+        @test err[true] < err[false] / 2
+        @test_throws ArgumentError mesh_from_field(phi, grid; table_z=4.685, elem_size=6.0, basis_order=1,
+                                                   curved_boundary=true)
+    end
 end

@@ -2,13 +2,15 @@ using LinearAlgebra: norm
 using Statistics: median
 using ImageMorphology: label_components, component_lengths
 using MarchingCubes: MC, march
+using NearestNeighbors: KDTree, knn
 
 # Paper-2 initial mesh: the FE mesh at t = 0, built from perception's fused field φ_s (a truncated
 # signed distance, NaN where no camera saw the voxel). The table closes the unobserved bottom; any
 # other unobserved patch is an error, not a guess.
 
 """
-    mesh_from_field(phi, grid; table_z=0.0, elem_size, basis_order=2, out_dir=mktempdir()) -> MeshgridObserved
+    mesh_from_field(phi, grid; table_z=0.0, elem_size, basis_order=2, out_dir=mktempdir(),
+                    curved_boundary=false) -> MeshgridObserved
     mesh_from_field(step::PerceptionStep, grid; kwargs...) -> MeshgridObserved
 
 Paper-2 initial mesh: tet mesh of the specimen perception observed, from its fused field φ_s. The
@@ -26,6 +28,8 @@ edge, and the bevel belongs to the free surface.
 - `basis_order::Int`: 1 or 2 (quadratic tets keep straight edges).
 - `out_dir::String`: Folder for `surface.msh` (the closed surface, to inspect), `observed.geo` and
   `observed.msh`.
+- `curved_boundary::Bool`: [not decided] Tet2 only: free-surface mid-nodes on the observed surface
+  (`_curve_boundary!`) instead of on the straight edges.
 
 # Returns
 - `MeshgridObserved`: Boundary groups `IEN_bottom` (on the table) and `IEN_free`.
@@ -34,9 +38,11 @@ Throws an `ArgumentError` for `table_z` outside the grid, no material, or materi
 reach the table, and an error when the observed surface is not closed (an unobserved patch).
 """
 function mesh_from_field(phi::AbstractArray{<:Real,3}, grid::PerceptionGrid; table_z::Real=0.0,
-                         elem_size::Real, basis_order::Int=2, out_dir::String=mktempdir())
+                         elem_size::Real, basis_order::Int=2, out_dir::String=mktempdir(),
+                         curved_boundary::Bool=false)
     elem_size > 0 || throw(ArgumentError("elem_size must be positive, got $elem_size"))
     basis_order in (1, 2) || throw(ArgumentError("basis_order must be 1 or 2, got $basis_order"))
+    curved_boundary && basis_order == 1 && throw(ArgumentError("curved_boundary needs basis_order 2"))
     field, coords = _close_field(phi, grid, table_z)
     V, T, on_cap = _field_surface(field, coords, table_z, grid.delta)
     mkpath(out_dir)
@@ -48,6 +54,8 @@ function mesh_from_field(phi::AbstractArray{<:Real,3}, grid::PerceptionGrid; tab
         params=Dict{String,Any}("elem_size" => Float64(elem_size)), template_path=template,
         mesh_order=basis_order, mesh_dim=3, body_group="Volume", body_dim=3,
         face_groups=["Bottom", "Free"], node_set_groups=["Bottom", "Free"])
+    curved_boundary && _curve_boundary!(NodeList, IEN, face_IENs[2], V, T[:, .!on_cap];
+                                        planes=(table_z,), tol=1e-3 * grid.delta)
     return MeshgridObserved(NodeList=NodeList, IEN=IEN, IEN_bottom=face_IENs[1], IEN_free=face_IENs[2],
         ID=_dof_ids(3, nNodes), basis_order=basis_order, nNodes=nNodes, ne=ne,
         bottom_nodes=node_sets[1], free_nodes=node_sets[2], effect_elem_sze=Float64(elem_size))
@@ -193,8 +201,8 @@ function _ringed_slices(F::Array{Float64,3}, filled_outside::BitArray{3}, pz::Ve
 end
 
 """
-    observed_cylinder_meshes(phi, grid; table_z=0.0, elem_size, out_dir=mktempdir())
-        -> (mesh_u, mesh_p, mesh_x)
+    observed_cylinder_meshes(phi, grid; table_z=0.0, elem_size, out_dir=mktempdir(),
+                             curved_boundary=false) -> (mesh_u, mesh_p, mesh_x)
 
 [not decided] Squeeze-flow meshes of a specimen perception observed at t = 0 under a flat top plate
 (synthetic squeeze runs such as Carreau/5; paper 2 itself has a probe, not a plate): `mesh_from_field`'s
@@ -212,6 +220,8 @@ the table nodes exactly at 0 and the plate nodes exactly at the plate's height `
 - `table_z::Real`: Height of the table top [mm] in perception's frame.
 - `elem_size::Real`: Target element size [mm].
 - `out_dir::String`: Folder for `surface.msh`, `observed_cylinder.geo` and `.msh`.
+- `curved_boundary::Bool`: [not decided] Lateral mid-nodes on the observed surface
+  (`_curve_boundary!`) instead of on the straight edges.
 
 # Returns
 - `mesh_u`: Tet2, 3 DOF per node (velocity).
@@ -219,7 +229,8 @@ the table nodes exactly at 0 and the plate nodes exactly at the plate's height `
 - `mesh_x`: Tet2, 1 DOF (geometry).
 """
 function observed_cylinder_meshes(phi::AbstractArray{<:Real,3}, grid::PerceptionGrid;
-                                  table_z::Real=0.0, elem_size::Real, out_dir::String=mktempdir())
+                                  table_z::Real=0.0, elem_size::Real, out_dir::String=mktempdir(),
+                                  curved_boundary::Bool=false)
     elem_size > 0 || throw(ArgumentError("elem_size must be positive, got $elem_size"))
     Δ = grid.delta
     field, coords = _close_field(phi, grid, table_z)
@@ -246,6 +257,8 @@ function observed_cylinder_meshes(phi::AbstractArray{<:Real,3}, grid::Perception
         body_group="Volume", body_dim=3, face_groups=["Top", "Bottom", "Lateral"],
         node_set_groups=["Lateral", "Bottom", "Top"])
     side, bottom, top = sets
+    curved_boundary && _curve_boundary!(NodeList, IEN, faces[3], V, T[:, entity_of .== 2];
+                                        planes=(table_z, z_top), tol=1e-3 * Δ)
     h = z_top - table_z
     NodeList[3, :] .-= table_z
     # Gmsh's nodes on the planes are within rounding of them; the Stokes BCs test z == 0 and z == max z
@@ -289,4 +302,90 @@ function _plate_height(field::Array{Float64,3}, pz::Vector{Float64})
     end
     isempty(tops) && throw(ArgumentError("no material in the field"))
     return median(tops)
+end
+
+"""
+    _curve_boundary!(NodeList, IEN, faces, V, T; planes, tol) -> Int
+
+[not decided] Curved Tet2 boundary: each mid-node of the boundary faces `faces` (Tri6, mid-nodes in
+rows 4–6) moves to the closest point of the observed surface (vertices `V`, triangles `T` of the same
+part of it), so the quadratic faces follow the surface instead of its chords, which lose volume. Gmsh
+keeps the edges straight (`SecondOrderLinear`): its curving on the reparametrized surface folds tets.
+Mid-nodes within `tol` of a plane z ∈ `planes` (table, plate) stay. An element whose Jacobian changes
+sign at its nodes or Gauss points gets its mid-nodes back. Returns the number of mid-nodes moved.
+"""
+function _curve_boundary!(NodeList::Matrix{Float64}, IEN::AbstractMatrix{Int}, faces::AbstractMatrix{Int},
+                          V::Matrix{Float64}, T::AbstractMatrix{Int}; planes, tol::Real)
+    mids = unique(vec(faces[4:6, :]))
+    filter!(a -> all(abs(NodeList[3, a] - z) > tol for z in planes), mids)
+    straight = NodeList[:, mids]
+    moved = falses(size(NodeList, 2))
+    moved[mids] .= true
+    slot = zeros(Int, size(NodeList, 2))
+    slot[mids] = eachindex(mids)
+
+    # the element's Jacobian (a cubic) at its nodes, edge midpoints and Gauss points; its sign before
+    # the move (straight edges: constant) is the reference
+    λs = [ntuple(i -> i == j ? 1.0 : 0.0, 4) for j in 1:4]
+    append!(λs, [ntuple(i -> i in (j, k) ? 0.5 : 0.0, 4) for j in 1:4 for k in j+1:4])
+    g = get_quadrature(:Tet, 4)[1]
+    append!(λs, g)
+    ΔNs = [basis_function(λ..., :Tet, 2)[2] for λ in λs]
+    detJ(e, ΔN) = det(NodeList[:, view(IEN, :, e)] * ΔN)
+    elems = filter(e -> any(moved[view(IEN, :, e)]), collect(axes(IEN, 2)))
+    sign0 = Dict(e => sign(detJ(e, ΔNs[end])) for e in elems)
+
+    centroids = (V[:, T[1, :]] .+ V[:, T[2, :]] .+ V[:, T[3, :]]) ./ 3
+    tree = KDTree(centroids)
+    k = min(16, size(T, 2))
+    shift = 0.0
+    for a in mids
+        p = NodeList[:, a]
+        best, d_best = p, Inf
+        for t in knn(tree, p, k)[1]
+            q = _closest_on_triangle(p, V[:, T[1, t]], V[:, T[2, t]], V[:, T[3, t]])
+            d = norm(q - p)
+            d < d_best && ((best, d_best) = (q, d))
+        end
+        NodeList[:, a] = best
+        shift = max(shift, d_best)
+    end
+
+    inverted(e) = any(sign(detJ(e, ΔN)) != sign0[e] for ΔN in ΔNs)
+    n_reverted = 0
+    bad = filter(inverted, elems)
+    while !isempty(bad)
+        for e in bad, a in view(IEN, :, e)
+            moved[a] || continue
+            NodeList[:, a] = straight[:, slot[a]]
+            moved[a] = false
+            n_reverted += 1
+        end
+        bad = filter(e -> inverted(e) && any(moved[view(IEN, :, e)]), elems)
+    end
+    n_moved = length(mids) - n_reverted
+    @info "curved boundary: $n_moved mid-nodes on the observed surface (max shift " *
+          "$(round(shift, digits=3)) mm), $n_reverted back on their edges (inverted elements)"
+    return n_moved
+end
+
+# Closest point to `p` on the triangle (a, b, c): Ericson, Real-Time Collision Detection, §5.1.5.
+function _closest_on_triangle(p, a, b, c)
+    ab, ac, ap = b - a, c - a, p - a
+    d1, d2 = dot(ab, ap), dot(ac, ap)
+    d1 <= 0 && d2 <= 0 && return a
+    bp = p - b
+    d3, d4 = dot(ab, bp), dot(ac, bp)
+    d3 >= 0 && d4 <= d3 && return b
+    vc = d1 * d4 - d3 * d2
+    vc <= 0 && d1 >= 0 && d3 <= 0 && return a + d1 / (d1 - d3) * ab
+    cp = p - c
+    d5, d6 = dot(ab, cp), dot(ac, cp)
+    d6 >= 0 && d5 <= d6 && return c
+    vb = d5 * d2 - d1 * d6
+    vb <= 0 && d2 >= 0 && d6 <= 0 && return a + d2 / (d2 - d6) * ac
+    va = d3 * d6 - d5 * d4
+    va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0 && return b + (d4 - d3) / ((d4 - d3) + (d5 - d6)) * (c - b)
+    w = 1 / (va + vb + vc)
+    return a + vb * w * ab + vc * w * ac
 end

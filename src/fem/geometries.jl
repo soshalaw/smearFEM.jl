@@ -27,7 +27,7 @@ mutable struct Cylinder{R<:Number,H<:Number} <: AbstractGeometry
 end
 
 """
-    ObservedCylinder(phi, grid, table_z=0.0, out_dir=mktempdir())
+    ObservedCylinder(phi, grid, table_z=0.0, out_dir=mktempdir(), curved_boundary=false)
 
 [not decided] A specimen as perception observed it at t = 0, under a flat top plate (synthetic
 squeeze runs such as Carreau/5): its fused field φ_s and grid. `set_model` meshes it with
@@ -38,27 +38,32 @@ squeeze runs such as Carreau/5): its fused field φ_s and grid. `set_model` mesh
 - `grid::PerceptionGrid`: Its grid.
 - `table_z::Real`: Height of the table top [mm] in perception's frame.
 - `out_dir::String`: Folder for the mesher's files.
+- `curved_boundary::Bool`: [not decided] Lateral P2 mid-nodes on the observed surface
+  (`observed_cylinder_meshes`).
 """
 mutable struct ObservedCylinder <: AbstractGeometry
     phi::Array{Float64,3}
     grid::PerceptionGrid
     table_z::Float64
     out_dir::String
+    curved_boundary::Bool
 
     ObservedCylinder(phi::AbstractArray{<:Real,3}, grid::PerceptionGrid, table_z::Real=0.0,
-                     out_dir::String=mktempdir()) = new(Float64.(phi), grid, Float64(table_z), out_dir)
+                     out_dir::String=mktempdir(), curved_boundary::Bool=false) =
+        new(Float64.(phi), grid, Float64(table_z), out_dir, curved_boundary)
 end
 
 """
-    ObservedCylinder(field_h5; out_dir=mktempdir())
+    ObservedCylinder(field_h5; out_dir=mktempdir(), curved_boundary=false)
 
 [not decided] The specimen at t = 0 from perception's field file (step 0 of a
 `reconstruct_bag.py --save-field` file), with the file's `table_z` attribute [m].
 """
-function ObservedCylinder(field_h5::AbstractString; out_dir::String=mktempdir())
+function ObservedCylinder(field_h5::AbstractString; out_dir::String=mktempdir(),
+                          curved_boundary::Bool=false)
     data = read_perception_steps(field_h5)
     table_z = h5open(f -> 1e3 * read(attributes(f)["table_z"]), field_h5)   # m -> mm
-    return ObservedCylinder(data.steps[1].phi, data.grid, table_z, out_dir)
+    return ObservedCylinder(data.steps[1].phi, data.grid, table_z, out_dir, curved_boundary)
 end
 
 """

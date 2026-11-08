@@ -535,7 +535,9 @@ function write_gt_data(exp_params::Dict)
     model_gt, scene_gt = if geometry === :cylinder
         def_problem(Cylinder(r, h), ne_gt, _shared...; _mesh_path_kw(exp_params)...)
     elseif geometry === :observed   # [not decided] ne_gt elements along h, as the Gmsh cylinders
-        def_problem(ObservedCylinder(exp_params["field_h5"]), h / ne_gt, _shared...)
+        geom = ObservedCylinder(exp_params["field_h5"];
+                                curved_boundary=get(exp_params, "curved_boundary", false))
+        def_problem(geom, h / ne_gt, _shared...)
     else
         lx = Float64(get(exp_params, "lx", r))
         ly = Float64(get(exp_params, "ly", r))
@@ -582,7 +584,7 @@ function write_sim_data(_model::AbstractModel, _scene::AbstractScenario, camera_
         rm(string(filepath), recursive=true, force=true) # remove the previous results folder if it exists
     end
     t_start = Dates.now()
-    h_, displacement, surface_pts_3D, pos3D, velocity, pressure, _ = simulate(model, scene, conditions)
+    h_, displacement, surface_pts_3D, pos3D, velocity, pressure, _, volume = simulate(model, scene, conditions)
     borderPts2DList, _, pos2D = project_contours(model, pos3D, conditions)
     t_end = Dates.now()
     elapsed_time = t_end - t_start
@@ -601,6 +603,7 @@ function write_sim_data(_model::AbstractModel, _scene::AbstractScenario, camera_
     # write results to files
     write_csv(string(filepath,"/data/avg_time"), t_per_step)
     write_csv(string(filepath,"/data/h"), h)
+    write_csv(string(filepath,"/data/volume"), volume)   # geometry-mesh volume per entry of h
 
     write_data(string(filepath,"/data/sim_data/node_points"), pos3D)
     write_data(string(filepath,"/data/sim_data/displacement_fields"), displacement)

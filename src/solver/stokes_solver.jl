@@ -27,6 +27,37 @@ function StokesBasisCache(mdl::Stokes)
 end
 
 """
+    mesh_volume(mdl::Stokes, cache::StokesBasisCache) -> Float64
+
+Volume of the geometry mesh at its current nodes: Σ w |det J| over the volume quadrature, the `vol`
+that `assemble_system_A` accumulates (so curved P2 elements count as curved).
+"""
+mesh_volume(mdl::Stokes, cache::StokesBasisCache)::Float64 =
+    mesh_volume(mdl.mesh_x.NodeList, mdl.mesh_x.IEN, cache.bf_volume[6], cache.bf_volume[7])
+
+"""
+    mesh_volume(X, IEN, ΔN_x_gp, wpoints) -> Float64
+
+The same sum for nodes `X` (ndim × nNodes) and connectivity `IEN`, with the geometry basis
+gradients and weights of a volume quadrature (e.g. a saved VTU mesh).
+"""
+function mesh_volume(X::AbstractMatrix, IEN::AbstractMatrix, ΔN_x_gp, wpoints)::Float64
+    coords = zeros(Float64, size(X, 1), size(IEN, 1))
+    Jac = zeros(Float64, size(X, 1), size(X, 1))
+    vol = 0.0
+    for e in axes(IEN, 2)
+        for (a, n) in enumerate(view(IEN, :, e)), i in axes(X, 1)
+            coords[i, a] = X[i, n]
+        end
+        for gp in eachindex(wpoints)
+            mul!(Jac, coords, ΔN_x_gp[gp])
+            vol += wpoints[gp] * abs(det(Jac))
+        end
+    end
+    return vol
+end
+
+"""
     assemble_system_A(mdl::Stokes, cache::StokesBasisCache)
 
 Assembles the finite element system matrix for the velocity field using pre-computed basis functions.
@@ -695,6 +726,8 @@ for ParaView scenes, `ANIMATE` for GIFs of the deforming mesh.
 - `velocity`: Nodal velocities per time step.
 - `pressure`: Nodal pressures per time step.
 - `gradList_3d`: Nodal sensitivities `∂x/∂η`, `∂x/∂β` per time step.
+- `volume::Vector{Float64}`: Geometry-mesh volume (`mesh_volume`) before the first step and
+  after each step.
 """
 function simulate(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
                   μu_btm::Real=0.0, μu_side::Real=0.0, sensitivities::Bool=true)
@@ -772,6 +805,7 @@ function simulate(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
     # lower. The history is kept at unit viscosity, where it varies only with the geometry and
     # β/η — bulk viscosity changes η every step.
     a = velocity_control ? 1 : 0
+    volume = [mesh_volume(mdl, cache)]   # geometry-mesh volume, before each step and after the last
 
     for t in time
         η_t = viscosity_type_cached == "bulk_viscosity" ? η_cached[iter] : η_cached[1]
@@ -822,6 +856,7 @@ function simulate(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
             push!(gradList_3d, cat(dNodeList_dη, dNodeList_dβ, dims=3))
         end
         mdl.mesh_x.NodeList = nodeList_cached
+        push!(volume, mesh_volume(mdl, cache))
 
         push!(output, μ_tp*t_steps_cached)
         push!(velocity, velocity_field)
@@ -846,7 +881,7 @@ function simulate(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
         animate_fields(filepath = string(conditions.filepath,"/Results/images/surface"), Nodes=surface_pts_3D)
     end
 
-    return output, displacement, surface_pts_3D, pos3D, velocity, pressure, gradList_3d
+    return output, displacement, surface_pts_3D, pos3D, velocity, pressure, gradList_3d, volume
 end
 
 """

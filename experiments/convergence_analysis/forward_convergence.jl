@@ -199,6 +199,8 @@ the finest-mesh reference, writing the series to CSV for `plot_convergence_mesh`
 - `force::Bool`: Re-run sizes that already have a complete result on disk.
 - `field_h5`: [not decided] Perception's field file of the same cylinder: the meshes are built from
   its observation (`ObservedCylinder`) instead of the template; results go to `*_observed` folders.
+- `curved_boundary::Bool`: [not decided] With `field_h5`: P2 mid-nodes on the observed surface;
+  results go to `*_observed_curved` folders.
 
 # Returns
 - `::String`: Output directory the series were written to, one per element shape.
@@ -206,7 +208,8 @@ the finest-mesh reference, writing the series to CSV for `plot_convergence_mesh`
 function mesh_convergence_analysis(;radius::Float64=25.0, height::Float64=40.0, elem_sizes::Vector=[10, 8, 6, 4], 
                                   template_mesh_geo_path::String=joinpath(@__DIR__, "mesh.geo"),
                                   nz_list::Vector=Union{Int,Float64}[2, 4, 6, 8],
-                                  force::Bool=false, field_h5::Union{Nothing,String}=nothing)
+                                  force::Bool=false, field_h5::Union{Nothing,String}=nothing,
+                                  curved_boundary::Bool=false)
 
     height_list = AbstractArray[]
     height_error_list = Float64[]
@@ -228,7 +231,7 @@ function mesh_convergence_analysis(;radius::Float64=25.0, height::Float64=40.0, 
     control::String = "force" # "force" or "velocity"
 
     geometry::Symbol = isnothing(field_h5) ? :cylinder : :observed # geometry type for the mesh generation
-    tag = isnothing(field_h5) ? "" : "_observed"
+    tag = isnothing(field_h5) ? "" : curved_boundary ? "_observed_curved" : "_observed"
 
     out_dir = conv_path("mesh_convergence_analysis", "$(element_shape_x)$(basis_order_x)$tag")
 
@@ -274,7 +277,8 @@ function mesh_convergence_analysis(;radius::Float64=25.0, height::Float64=40.0, 
                 "camera_matrix" => camera_matrix,
                 "animate" => false,
                 "geometry" => geometry,
-                "field_h5" => field_h5
+                "field_h5" => field_h5,
+                "curved_boundary" => curved_boundary
             )
         
         if !force && _run_complete(filepath, steps)
@@ -585,6 +589,8 @@ const SHAPE_STYLE = Dict(
     "Tet2" => (name="Tet", label="Tet (P2/P1)", color="#D55E00", marker=:rect,   line=:dash),
     "Tet2_observed" => (name="Observed", label="Observed Tet (P2/P1)", color="#009E73", marker=:diamond,
                         line=:dot),
+    "Tet2_observed_curved" => (name="Obs. curved", label="Observed Tet, curved boundary (P2/P1)",
+                               color="#CC79A7", marker=:utriangle, line=:dashdot),
 )
 
 # One element shape's mesh-convergence series, or `nothing` when the sweep has
