@@ -37,15 +37,18 @@ end
 _h_eff(run::String) = (V_NOMINAL / read_json(joinpath(run, "data", "sim_params.jld2"))["ne"])^(1 / 3)
 
 """
-    plot_hex_tet_observed(; root, max_nz=Inf, observed=OBSERVED_SERIES, plot_path)
+    plot_hex_tet_observed(; root, max_nz=Inf, observed=OBSERVED_SERIES, style_as=Dict(), plot_path)
 
 Overlay the Hex2, Tet2 and observed Tet2 (`observed`: straight/curved boundary, surface/uniform
 sizing) mesh-convergence series: the four comparison figures of `compare_tet_hex_mesh_convergence`
 and `convergence_comparison.csv`. A missing series is skipped. Series with run folders (Hex2, the
 observed ones) keep their runs with nz ≤ `max_nz` (nz sets the whole mesh's resolution).
+`style_as` draws a series under another's name and style, e.g.
+`Dict("Tet2_observed_curved_uniform" => "Tet2_observed")` labels it "Observed".
 """
 function plot_hex_tet_observed(; root::String=conv_path("mesh_convergence_analysis"), max_nz::Real=Inf,
                                observed::Vector{String}=OBSERVED_SERIES,
+                               style_as::Dict{String,String}=Dict{String,String}(),
                                plot_path::String=joinpath(root, "comparison_hex_tet_observed"))
     dirs = ["Hex2" => root, "Tet2" => joinpath(root, "Tet2")]
     append!(dirs, [name => joinpath(root, name) for name in observed])
@@ -58,7 +61,7 @@ function plot_hex_tet_observed(; root::String=conv_path("mesh_convergence_analys
             keep = [any(isapprox(h; rtol=1e-6), hs) for h in data.h]
             data = map(v -> v[keep], data)
         end
-        push!(series, name => data)
+        push!(series, get(style_as, name, name) => data)
     end
     set_file(plot_path)
     h_label = "Effective element size (h)"
@@ -119,15 +122,17 @@ function _read_run_volumes(name::String, max_nz)
 end
 
 """
-    plot_volumes(; root, max_nz=Inf, observed=OBSERVED_SERIES, plot_path)
+    plot_volumes(; root, max_nz=Inf, observed=OBSERVED_SERIES, style_as=Dict(), plot_path)
 
 Mesh volume against effective element size for Hex2, Tet2 and the observed series (initial
 volume relative to πr²h, log-log) and the observed runs' volume over time (relative to their
 initial volume), plus `volume_comparison.csv`. Every series up to nz = `max_nz` (the whole mesh's
-resolution).
+resolution). `style_as` as in `plot_hex_tet_observed`.
 """
 function plot_volumes(; root::String=conv_path("mesh_convergence_analysis"), max_nz::Real=Inf,
-                      observed::Vector{String}=OBSERVED_SERIES, plot_path::String=joinpath(root, "volume"))
+                      observed::Vector{String}=OBSERVED_SERIES,
+                      style_as::Dict{String,String}=Dict{String,String}(),
+                      plot_path::String=joinpath(root, "volume"))
     ref_file = joinpath(root, "volume", "template_volumes.csv")
     isfile(ref_file) || template_volumes(; path=ref_file)
     ref = readdlm(ref_file, ',', Any; header=true)[1]
@@ -140,7 +145,8 @@ function plot_volumes(; root::String=conv_path("mesh_convergence_analysis"), max
     for name in observed
         runs = _read_run_volumes(name, max_nz)
         isempty(runs) && continue
-        push!(series, name => (h=[r.h for r in runs], V0=[r.V[1] for r in runs], runs=runs))
+        push!(series, get(style_as, name, name) => (h=[r.h for r in runs], V0=[r.V[1] for r in runs],
+                                                    runs=runs))
     end
 
     set_file(plot_path)
