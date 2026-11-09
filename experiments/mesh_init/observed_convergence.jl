@@ -14,14 +14,30 @@ include(joinpath(@__DIR__, "..", "convergence_analysis", "forward_convergence.jl
 # `_overlay_panel` puts every series in one legend row: four do not fit the figure's width
 _panel(args...) = Plots.plot!(_overlay_panel(args...); legend_column=2)
 
+const V_NOMINAL = π * 25.0^2 * 40.0   # the convergence case's cylinder, r 25, h 40
+const GT_ROOT = joinpath("ground_truth", "sim_data", "Stokes", "force", "constant")
+
+# Ground-truth run folders of an observed series, `mesh_sz_<nz>` with nz ≤ `max_nz`.
+function _observed_runs(name::String, max_nz)
+    dir = resolve_data_path(joinpath(GT_ROOT, replace(name, "Tet2" => "Tet_2"), "convergence_analysis",
+                                     "mesh_convergence_analysis"))
+    isdir(dir) || return String[]
+    nz(run) = (m = match(r"^mesh_sz_(\d+)$", basename(run)); isnothing(m) ? nothing : parse(Int, m[1]))
+    return filter(run -> !isnothing(nz(run)) && nz(run) <= max_nz, readdir(dir; join=true))
+end
+
+# The runs' h_eff, from their element counts
+_h_eff(run::String) = (V_NOMINAL / read_json(joinpath(run, "data", "sim_params.jld2"))["ne"])^(1 / 3)
+
 """
-    plot_hex_tet_observed(; root, plot_path)
+    plot_hex_tet_observed(; root, max_nz=Inf, plot_path)
 
 Overlay the Hex2, Tet2 and observed Tet2 (straight and curved boundary) mesh-convergence series:
 the four comparison figures of `compare_tet_hex_mesh_convergence` and `convergence_comparison.csv`.
-A missing series is skipped.
+A missing series is skipped. The observed series keep their sizes with at most `max_nz` elements
+along the height.
 """
-function plot_hex_tet_observed(; root::String=conv_path("mesh_convergence_analysis"),
+function plot_hex_tet_observed(; root::String=conv_path("mesh_convergence_analysis"), max_nz::Real=Inf,
                                plot_path::String=joinpath(root, "comparison_hex_tet_observed"))
     dirs = ["Hex2" => root, "Tet2" => joinpath(root, "Tet2"),
             "Tet2_observed" => joinpath(root, "Tet2_observed"),
@@ -29,8 +45,13 @@ function plot_hex_tet_observed(; root::String=conv_path("mesh_convergence_analys
     series = Pair{String,NamedTuple}[]
     for (name, dir) in dirs
         data = _read_convergence_series(dir)
-        isnothing(data) ? (@warn "No convergence series for $name in $dir, skipping") :
-                          push!(series, name => data)
+        isnothing(data) && (@warn "No convergence series for $name in $dir, skipping"; continue)
+        if startswith(name, "Tet2_observed")
+            hs = _h_eff.(_observed_runs(name, max_nz))
+            keep = [any(isapprox(h; rtol=1e-9), hs) for h in data.h]
+            data = map(v -> v[keep], data)
+        end
+        push!(series, name => data)
     end
     set_file(plot_path)
     h_label = "Effective element size (h)"
@@ -56,8 +77,6 @@ function plot_hex_tet_observed(; root::String=conv_path("mesh_convergence_analys
     return plot_path
 end
 
-const V_NOMINAL = π * 25.0^2 * 40.0   # the convergence case's cylinder, r 25, h 40
-
 """
     template_volumes(; nz_tet, nz_hex, path) -> String
 
@@ -79,32 +98,29 @@ function template_volumes(; nz_tet=[2, 3, 4, 5, 6, 8, 10, 12], nz_hex=[2, 4, 6, 
     return path
 end
 
-# Volume history (`data/volume.csv`) of each run of one ground-truth convergence tree, by h_eff.
-function _read_run_volumes(gt_dir::String)
+# Volume history (`data/volume.csv`) of each run of an observed series up to `max_nz`, by h_eff.
+function _read_run_volumes(name::String, max_nz)
     runs = NamedTuple[]
-    isdir(gt_dir) || return runs
-    for run in readdir(gt_dir; join=true)
+    for run in _observed_runs(name, max_nz)
         file = joinpath(run, "data", "volume.csv")
         isfile(file) || continue
-        params = read_json(joinpath(run, "data", "sim_params.jld2"))
-        push!(runs, (h=(V_NOMINAL / params["ne"])^(1 / 3), dt=params["time_steps"],
-                     V=vec(readdlm(file, ',', Float64))))
+        dt = read_json(joinpath(run, "data", "sim_params.jld2"))["time_steps"]
+        push!(runs, (h=_h_eff(run), dt=dt, V=vec(readdlm(file, ',', Float64))))
     end
     return sort(runs; by=r -> r.h)
 end
 
 """
-    plot_volumes(; root, gt_root, plot_path)
+    plot_volumes(; root, max_nz=Inf, plot_path)
 
 Mesh volume against effective element size for Hex2, Tet2 and the observed series (initial
 volume relative to πr²h, log-log) and the observed runs' volume over time (relative to their
-initial volume), plus `volume_comparison.csv`.
+initial volume), plus `volume_comparison.csv`. The observed series up to `max_nz` elements along
+the height.
 """
-function plot_volumes(; root::String=conv_path("mesh_convergence_analysis"),
-                      gt_root::String=resolve_data_path(joinpath("ground_truth", "sim_data", "Stokes",
-                                                                 "force", "constant")),
+function plot_volumes(; root::String=conv_path("mesh_convergence_analysis"), max_nz::Real=Inf,
                       plot_path::String=joinpath(root, "volume"))
-    ref_file = joinpath(plot_path, "template_volumes.csv")
+    ref_file = joinpath(root, "volume", "template_volumes.csv")
     isfile(ref_file) || template_volumes(; path=ref_file)
     ref = readdlm(ref_file, ',', Any; header=true)[1]
     series = Pair{String,NamedTuple}[]
@@ -114,8 +130,7 @@ function plot_volumes(; root::String=conv_path("mesh_convergence_analysis"),
         push!(series, name => (h=Float64.(rows[p, 4]), V0=Float64.(rows[p, 5]), runs=NamedTuple[]))
     end
     for name in ("Tet2_observed", "Tet2_observed_curved")
-        runs = _read_run_volumes(joinpath(gt_root, replace(name, "Tet2" => "Tet_2"), "convergence_analysis",
-                                          "mesh_convergence_analysis"))
+        runs = _read_run_volumes(name, max_nz)
         isempty(runs) && (@warn "No volume logs for $name, skipping"; continue)
         push!(series, name => (h=[r.h for r in runs], V0=[r.V[1] for r in runs], runs=runs))
     end
@@ -123,7 +138,7 @@ function plot_volumes(; root::String=conv_path("mesh_convergence_analysis"),
     set_file(plot_path)
     rel_err(d) = abs.(d.V0 ./ V_NOMINAL .- 1)
     plt = _panel(series, d -> d.h, rel_err, "Effective element size (h)",
-                         L"Initial volume error $|V_0/\pi r^2 h - 1|$")
+                 L"Initial volume error $|V_0/\pi r^2 h - 1|$")
     Plots.savefig(plt, joinpath(plot_path, "volume_vs_elem_size.pdf"))
 
     for (name, d) in series   # one figure per series with runs, one line per h_eff
