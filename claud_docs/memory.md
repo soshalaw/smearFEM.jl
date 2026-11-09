@@ -2305,3 +2305,15 @@ of the volumes as well."
   (nz ≤ 10, the aligned series as "Observed", green diamonds).
 - 2026-11-09: owner: no timing ("the pipeline was optimized at a later point"); only radius and height.
   `timing=false` (no cost figures, no ms_per_step column); comparison_hex_tet_observed_final/ regenerated.
+- 2026-11-09: owner: "why is there no difference in the radius?" Verified: the observed δr floor is the two RIM
+  points of get_r's profile (first surface node per integer z: the table rim and the plate rim), 0.4–0.75 mm short
+  at every size (marching-cubes bevel ≈ 1 voxel, field d0.5 → 0.5 mm). Without them δr converges: 1.41e-3,
+  6.3e-4, 4.7e-4, 3.9e-4, 3.6e-4 (nz 2–10). Mesh refinement cannot remove the bevel: a geometry/perception error.
+- `plot_radius_profiles` (observed_convergence.jl): final r(z) per size over free_curve2000 (TFEM), one figure per
+  series (radius_profiles/). Tet2 template runs are NOT on disk (only Tet2/plots PDFs), so no Tet2 figure.
+- Owner moved the Hex2 CSVs from the mesh_convergence_analysis root into Hex2/ (2026-11-09); code reads Hex2/.
+- Cleanup (owner: "too many observed mesh folders"): mesh_convergence_analysis/ now holds Hex2/, Tet2/,
+  Tet2_observed_curved_uniform/, comparison_hex_tet_observed/ (height+radius, "Observed"), volume/,
+  radius_profiles/. Deleted: the stale observed/ sweep (7.8 GB), Tet2_observed/, Tet2_observed_curved/ (CSVs; their
+  ground_truth runs remain and regenerate them), and all intermediate comparison/volume folders. The CLI with no
+  args now writes exactly these figures. Disk 17 GB free.
