@@ -34,8 +34,8 @@ _h_eff(run::String) = (V_NOMINAL / read_json(joinpath(run, "data", "sim_params.j
 
 Overlay the Hex2, Tet2 and observed Tet2 (straight and curved boundary) mesh-convergence series:
 the four comparison figures of `compare_tet_hex_mesh_convergence` and `convergence_comparison.csv`.
-A missing series is skipped. The observed series keep their sizes with at most `max_nz` elements
-along the height.
+A missing series is skipped. The observed series keep their runs with nz ≤ `max_nz` (nz sets the
+whole mesh's resolution: element size h/nz everywhere).
 """
 function plot_hex_tet_observed(; root::String=conv_path("mesh_convergence_analysis"), max_nz::Real=Inf,
                                plot_path::String=joinpath(root, "comparison_hex_tet_observed"))
@@ -115,8 +115,8 @@ end
 
 Mesh volume against effective element size for Hex2, Tet2 and the observed series (initial
 volume relative to πr²h, log-log) and the observed runs' volume over time (relative to their
-initial volume), plus `volume_comparison.csv`. The observed series up to `max_nz` elements along
-the height.
+initial volume), plus `volume_comparison.csv`. The observed series up to nz = `max_nz` (the whole
+mesh's resolution, element size h/nz).
 """
 function plot_volumes(; root::String=conv_path("mesh_convergence_analysis"), max_nz::Real=Inf,
                       plot_path::String=joinpath(root, "volume"))
