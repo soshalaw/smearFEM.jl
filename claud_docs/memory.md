@@ -2275,3 +2275,14 @@ of the volumes as well."
 - 2026-11-09, owner: "first let's get the plots up to nz10". `plot_hex_tet_observed`/`plot_volumes` gained
   `max_nz` (caps the observed series only, by their mesh_sz_<nz> run folders; Hex2/Tet2 untouched).
   Written to comparison_hex_tet_observed_nz10/ and volume_nz10/ (full-range folders kept).
+- 2026-11-09, owner correction: nz is "not only number of elements in z direction but the number of elements
+  in the full mesh" — it sets the whole mesh's resolution (Tet: size h/nz at every point; Hex: nz layers ×
+  ~nz² per layer; observed: MeshSizeMax = h/nz). Entries above that say "elements along the height" mean this.
+  Reworded in observed_convergence.jl, run_example.jl, CLAUDE.md. The templates' own comments and ~15 other
+  docs (Meshes.jl, mesh_types.jl, mesh_gmsh.jl, coding_guide.md, mesh_files/USAGE.md, CHANGES.md, benchmark.jl,
+  forward_convergence.jl) still say "along the height": asked the owner.
+- Observed size cap measured (2026-11-09, Gmsh 4.12 CLI, Tet2): current mesher 9058/2388/1414 tets at 4/6.7/8 mm
+  and 1414 for every target ≥ 8 mm (h_eff stuck at 3.82). With MeshSizeExtendFromBoundary = MeshSizeFromPoints
+  = 0: 6213, 1612, 929, 580 (10 mm), 244 (13), 181 (16), 99 (20), 63 (26) → h_eff 2.33 … 10.76, covering the
+  Tet2 range and Hex2 except nz 2 (h 21.4, 8 hexes). Proposed (awaiting owner): that as a [not decided]
+  option in both observed .geo, observed runs at target sizes matched to Tet2/Hex2 h_eff.

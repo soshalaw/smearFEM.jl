@@ -208,8 +208,10 @@ volume_update!).
 - **`_meshgrid_cuboid`** (`mesh_structured.jl`) = `_cuboid_nodes` + `_cuboid_connectivity` +
   `_cuboid_faces` over `_HEX_LOCAL_NODES` / `_HEX_BOTTOM_FACE` / `_HEX_TOP_FACE` (order 1–3). Hex only:
   `element_shape` is ignored, so a structured `:Tet` request returns hexes labelled `:Tet`.
-- **`elem_size` of Gmsh cylinders and boxes is a COUNT** (the templates' `nz`, elements along the height),
-  not a length: 6.0 → ~6.7 mm on h = 40. Squares, disks, lines and `mesh_from_field` take a length.
+- **`elem_size` of Gmsh cylinders and boxes is a COUNT** (the templates' `nz`), not a length: 6.0 → ~6.7 mm
+  on h = 40. nz sets the WHOLE mesh's resolution (owner, 2026-11-09), not only the count along z: Tet
+  templates size every point h/nz; Hex has nz layers of ~nz² elements (2D size R√(2.65π)/nz), ~nz³ total;
+  the observed mesher caps the size at h/nz everywhere. Squares, disks, lines and `mesh_from_field` take a length.
   `effect_elem_sze` stores whatever was passed. The keyword keeps its name (public API).
 - **`reset_mesh!` copies `initial_state`** (it used to alias it). The solver still builds a new array for
   each geometry on purpose: `simulate`'s `pos3D` and callers hold the old ones.
