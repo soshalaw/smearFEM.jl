@@ -2317,3 +2317,6 @@ of the volumes as well."
   radius_profiles/. Deleted: the stale observed/ sweep (7.8 GB), Tet2_observed/, Tet2_observed_curved/ (CSVs; their
   ground_truth runs remain and regenerate them), and all intermediate comparison/volume folders. The CLI with no
   args now writes exactly these figures. Disk 17 GB free.
+- 2026-11-09: owner: "delete the superceded ones" → removed ground_truth/.../Tet_2_observed (35 GB) and
+  Tet_2_observed_curved (19 GB). Left: Hex_2, Tet_2_observed_curved_uniform, #12058633. Disk 70 GB free. The
+  straight/curved-surface-sized numbers survive only in these notes (2026-11-08 entries).
