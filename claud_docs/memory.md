@@ -2272,3 +2272,6 @@ of the volumes as well."
   error roughly halves but still plateaus (~8e-4 vs Tet2 template 4.3e-4 at h 3.8), δr ~0.6× and not monotone.
   Inferred: the rest is the geometry itself (rim bevels ~1 voxel, remaining −0.13…−0.28 % volume), not
   discretization. nz 12 curved not run (disk: 21 GB free after nz 4–10; nz 12 needs ~16 GB).
+- 2026-11-09, owner: "first let's get the plots up to nz10". `plot_hex_tet_observed`/`plot_volumes` gained
+  `max_nz` (caps the observed series only, by their mesh_sz_<nz> run folders; Hex2/Tet2 untouched).
+  Written to comparison_hex_tet_observed_nz10/ and volume_nz10/ (full-range folders kept).
