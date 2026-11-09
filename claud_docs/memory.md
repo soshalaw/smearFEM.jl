@@ -2320,3 +2320,8 @@ of the volumes as well."
 - 2026-11-09: owner: "delete the superceded ones" → removed ground_truth/.../Tet_2_observed (35 GB) and
   Tet_2_observed_curved (19 GB). Left: Hex_2, Tet_2_observed_curved_uniform, #12058633. Disk 70 GB free. The
   straight/curved-surface-sized numbers survive only in these notes (2026-11-08 entries).
+- 2026-11-09: ground_truth/.../constant/#12058633 (created 2026-10-23, the disk-recovery day) was a partial, damaged
+  recovery of paper 1's Hex2_16/cylinder/1–6: 512 of 8953 files, 439 = published content + zero padding to 4 KiB,
+  73 with foreign blocks mid-file. All present intact in Shared Vol published_4TU_2026-10-16/SMEAR_ground_truth.zip
+  (ground_truth/sim_data/Stokes/force/constant/Hex2_16/). Deleted on the owner's word. Shared Vol is nvme0n1p2,
+  not auto-mounted: `udisksctl mount -b /dev/nvme0n1p2`.
