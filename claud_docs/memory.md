@@ -2325,3 +2325,9 @@ of the volumes as well."
   73 with foreign blocks mid-file. All present intact in Shared Vol published_4TU_2026-10-16/SMEAR_ground_truth.zip
   (ground_truth/sim_data/Stokes/force/constant/Hex2_16/). Deleted on the owner's word. Shared Vol is nvme0n1p2,
   not auto-mounted: `udisksctl mount -b /dev/nvme0n1p2`.
+- 2026-11-09: owner needed the Tet2 template run at nz 6 for a ParaView snapshot (the template runs were not on
+  disk). Re-run with `write_gt_data` and mesh_convergence_analysis's exact parameters (not the sweep itself: with
+  nz_list=[6] it would rewrite the Tet2 CSVs with one size) → ground_truth/.../constant/Tet_2/convergence_analysis/
+  mesh_convergence_analysis/mesh_sz_6 (1.7 GB, vtkFiles/{geometry,velocity,pressure}.pvd + 2001 .vtu each). Final
+  h 37.5307164 vs the stored Tet2 sweep 37.5307159 mm (rel. 1.3e-8): same simulation. Script: session scratchpad
+  tet2_nz6.jl (not kept). The ground_truth Tet_2_observed folder is the curved+uniform run (renamed by the owner).
