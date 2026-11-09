@@ -1334,7 +1334,11 @@ README docs/API links point at GitHub Pages (`soshalaw.github.io/smearFEM.jl/dev
 view) + `7c93012` (reset Gmsh options per mesh). The other `features/realtime_solver` commits
 (`409421a` real-time simulate, `1e2938e`, `ed36680`, `d19ff68`) came later and belong to paper 2 —
 do NOT sync them to GitLab. There is no `paper1` branch on GitHub; `paper_2` is the paper-2 line.
-As of 2026-11-09 GitLab still lacked `07594e9` and `7c93012`; both apply cleanly to GitLab `main`.
+2026-11-09: committed in `../smear-fem` (NOT pushed; GitLab unreachable from the sandbox): `f49a9f8`
+paper_1 scripts read physical contours + `video_metadata` from `img_data/<view>/` (owner: paper 1;
+`optimize` already read `img_data/view_1/`, so the scoring code had been reading the wrong, flat
+path), then `223be28` = `07594e9`, `8b09991` = `7c93012` (via `git am`). The `img_data/<view>` fix
+exists only on GitLab — GitHub's `features/tet_mesh`/`realtime_solver` still read the flat path.
 
 ## 2026-10-12: GitLab CI OOM — measured test memory (Julia 1.12 local, Pkg.test)
 
