@@ -2286,3 +2286,17 @@ of the volumes as well."
   = 0: 6213, 1612, 929, 580 (10 mm), 244 (13), 181 (16), 99 (20), 63 (26) → h_eff 2.33 … 10.76, covering the
   Tet2 range and Hex2 except nz 2 (h 21.4, 8 hexes). Proposed (awaiting owner): that as a [not decided]
   option in both observed .geo, observed runs at target sizes matched to Tet2/Hex2 h_eff.
+- 2026-11-09: owner: "still nz 4 is not same as nz 4 in tet and hex meshes" → `uniform_size` ([not decided],
+  default off; f7d7fc2): `uniform_size = 0;` + MeshSizeExtendFromBoundary/MeshSizeFromPoints = 1 − uniform_size,
+  the same lines in both observed .geo. On, observed ne per nz ≈ Tet2's (99/100, 237/286, 580/523, 929/857,
+  1598/1430, 3376/3117, 6213/6037 for nz 2,3,4,5,6,8,10), curved boundary with 0 reverts. (The earlier 1.65×
+  excess came from these options, not MeshSizeMax.) Hex vs Tet at equal nz share edge length, not ne.
+- Owner: "run the convergence analysis only up to 10x10x10 elements" → `--curved --uniform`, nz 2,4,6,8,10
+  (Tet_2_observed_curved_uniform; 13 GB; disk left 8.6 GB). Verified results (h_eff: δh, δr, V err, ms/step):
+  9.26: 1.82e-3, 4.94e-3, −1.63 %, 4.4 | 5.14: 8.30e-4, 4.41e-3, −0.44 %, 10.1 | 3.66: 8.04e-4, 5.48e-3, −0.24 %,
+  32.4 | 2.85: 7.70e-4, 3.86e-3, −0.19 %, 81.5 | 2.33: 7.61e-4, 4.47e-3, −0.15 %, 169. Tet2 at matching h:
+  δh 1.18e-3/6.7e-4/4.3e-4/2.8e-4, δr 2.9e-3/1.0e-3/6.4e-4/5.0e-4. Inferred: δh follows Tet2 only at the
+  coarsest size, then a floor ~7.6e-4; δr is at a ~4–5e-3 floor at every size (the observed geometry: rims,
+  remaining volume), so mesh refinement past h ≈ 5 buys nothing for the observed mesh.
+  Figures: comparison_aligned_nz10/, volume_aligned_nz10/ (Hex2, Tet2, aligned observed only). ms/step of
+  Hex2/Tet2 are from older solver versions: not comparable. Hex2 volumes skip nz 8/10/16 (rebuilt ≠ paper).
