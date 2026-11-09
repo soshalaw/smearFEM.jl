@@ -2331,3 +2331,15 @@ of the volumes as well."
   mesh_convergence_analysis/mesh_sz_6 (1.7 GB, vtkFiles/{geometry,velocity,pressure}.pvd + 2001 .vtu each). Final
   h 37.5307164 vs the stored Tet2 sweep 37.5307159 mm (rel. 1.3e-8): same simulation. Script: session scratchpad
   tet2_nz6.jl (not kept). ground_truth now has Tet_2_observed and no Tet_2_observed_curved_uniform: presumably the owner renamed it (inferred, not checked).
+- 2026-11-09: owner: the radius error "should be relative RMSE" = sqrt(mean((r−r_ref)²))/sqrt(mean(r_ref²)) (the
+  equation in the paper text). The code had sqrt(mean(((r−r_ref)/r_ref)²)) (RMS of relative errors) since paper 1.
+  forward_convergence.jl line ~316 changed; new kw `element_shape=:Tet|:Hex` (was hardcoded :Tet, so Hex2 could not
+  be recomputed). Both definitions on every stored run: ratio 0.978–1.008 (observed 0.978, Tet2 nz6 0.980, Hex2
+  0.989–1.008). Recomputed Hex2 (nz 2–16, stored runs), Tet2 (nz 6 reused, nz 2/4/8 re-run: h_eff and δh identical
+  to the stored sweep; 220 MB/715 MB/3.4 GB with VTK) and the observed curved+uniform series (nz 2–10, reused);
+  regenerated comparison_hex_tet_observed/, volume/, radius_profiles/ (observed_convergence.jl, no args).
+  New δr: Hex2 2.13e-3 → 6.37e-5; Tet2 2.87e-3, 1.02e-3, 6.29e-4, 4.94e-4; observed 4.83e-3, 4.31e-3, 5.36e-3,
+  3.77e-3, 4.37e-3. The ground-truth folder is now Tet_2_observed (renamed outside the code); code and plots still
+  expect Tet_2_observed_curved_uniform, so the run used a temporary symlink (removed). Not resolved: ask the owner.
+- Paper text (2026-11-09): n_s in the rRMSE is the number of 1 mm height levels holding a free-surface node (lowest
+  node per level, get_r), not the number of free-surface nodes (n_s = 4 for Hex2 nz 2, 38 for observed).
