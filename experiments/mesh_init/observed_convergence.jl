@@ -2,7 +2,7 @@
 #
 # Reuses experiments/convergence_analysis/forward_convergence.jl: `mesh_convergence_analysis(; field_h5)`
 # runs the observed series (finished sizes are reused), and its plotting helpers overlay three series:
-# Hex2 (paper 1; its CSVs sit at the mesh_convergence_analysis root), the Tet2 template cylinder
+# Hex2 (paper 1, `Hex2/`), the Tet2 template cylinder
 # (`Tet2/`) and the observed Tet2 mesh, with straight (`Tet2_observed/`) and [not decided] curved
 # (`Tet2_observed_curved/`) boundary mid-nodes. Also the meshes' volumes (`plot_volumes`). The field
 # must be of the same cylinder (r 25, h 40; e.g. Carreau/5, whose step 0 is undeformed).
@@ -52,8 +52,7 @@ function plot_hex_tet_observed(; root::String=conv_path("mesh_convergence_analys
                                observed::Vector{String}=OBSERVED_SERIES,
                                style_as::Dict{String,String}=Dict{String,String}(), timing::Bool=true,
                                plot_path::String=joinpath(root, "comparison_hex_tet_observed"))
-    dirs = ["Hex2" => root, "Tet2" => joinpath(root, "Tet2")]
-    append!(dirs, [name => joinpath(root, name) for name in observed])
+    dirs = [name => joinpath(root, name) for name in ["Hex2"; "Tet2"; observed]]
     series = Pair{String,NamedTuple}[]
     for (name, dir) in dirs
         data = _read_convergence_series(dir)
@@ -89,6 +88,39 @@ function plot_hex_tet_observed(; root::String=conv_path("mesh_convergence_analys
     timing || (table = table[:, 1:4])
     open(io -> writedlm(io, table, ','), joinpath(plot_path, "convergence_comparison.csv"), "w")
     @info "Wrote the Hex2 / Tet2 / observed comparison to $plot_path"
+    return plot_path
+end
+
+"""
+    plot_radius_profiles(; root, series, max_nz=Inf, style_as=Dict(), plot_path)
+
+Final radius profile r(z) of every run of each series with run folders (Hex2 and the observed ones;
+the Tet2 template's runs are not on disk) over the reference, the TFEM `free_curve2000.csv`: one
+figure per series, `radius_profiles_<name>.pdf`, one line per size (as forward_convergence.jl's
+`radius_vs_height_mesh_sz_<nz>.pdf`, all sizes at once). `style_as` as in `plot_hex_tet_observed`.
+"""
+function plot_radius_profiles(; root::String=conv_path("mesh_convergence_analysis"),
+                              series::Vector{String}=["Hex2"; OBSERVED_SERIES], max_nz::Real=Inf,
+                              style_as::Dict{String,String}=Dict{String,String}(),
+                              plot_path::String=joinpath(root, "radius_profiles"))
+    tfem = joinpath(GT_ROOT, "Hex_2", "convergence_analysis", "mesh_convergence_analysis",
+                    "mesh_convergence_tfem_data", "data")
+    ref = get_r_curves(resolve_data_path(tfem))[end]
+    set_file(plot_path)
+    for name in series
+        runs = sort(_gt_runs(name, max_nz); by=_h_eff, rev=true)
+        isempty(runs) && continue
+        plt = set_plot_from_config(PLOT_CONFIG)
+        Plots.plot!(plt, ref.z, ref.r; label="TFEM", color=:black, linestyle=:dash)
+        for (i, run) in enumerate(runs)
+            r, z = get_r(joinpath(run, "data", "sim_data", "surface_nodes"))
+            Plots.plot!(plt, z[end], r[end]; label="h = $(round(_h_eff(run), digits=2))", marker=:circle,
+                        markersize=2, xlabel="z (mm)", ylabel="r (mm)", legend_column=2)
+        end
+        label = SHAPE_STYLE[get(style_as, name, name)].name
+        Plots.savefig(plt, joinpath(plot_path, "radius_profiles_$label.pdf"))
+    end
+    @info "Wrote the radius profiles to $plot_path"
     return plot_path
 end
 
@@ -190,6 +222,9 @@ if abspath(PROGRAM_FILE) == @__FILE__
         plot_convergence_mesh(mesh_convergence_analysis(; nz_list=nz, field_h5=args[1], curved_boundary,
                                                          uniform_size))
     end
-    plot_hex_tet_observed()
-    plot_volumes()
+    # the figures as presented: up to nz 10, the curved uniform-size series named "Observed"
+    final = (max_nz=10, style_as=Dict("Tet2_observed_curved_uniform" => "Tet2_observed"))
+    plot_hex_tet_observed(; final..., observed=["Tet2_observed_curved_uniform"], timing=false)
+    plot_volumes(; final..., observed=["Tet2_observed_curved_uniform"])
+    plot_radius_profiles(; final..., series=["Hex2", "Tet2_observed_curved_uniform"])
 end
