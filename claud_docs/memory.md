@@ -1329,6 +1329,13 @@ Sync method that worked: `git archive HEAD` (tracked files only — a raw `cp` l
 `CLAUDE.md`, mesh caches, because GitLab's `.gitignore` lacked those rules) into a fresh clone.
 README docs/API links point at GitHub Pages (`soshalaw.github.io/smearFEM.jl/dev/`) on the user's instruction (`c67aaea`) — unsure gitlab.tue.nl can host Pages. Everything else links to GitLab.
 
+**GitLab `smear-fem` = paper 1 only (owner, 2026-11-09).** Paper-1 code = `features/tet_mesh`
+@ `4578f67` (what GitLab `main` mirrors) + `07594e9` (contour sensitivities rotated with camera
+view) + `7c93012` (reset Gmsh options per mesh). The other `features/realtime_solver` commits
+(`409421a` real-time simulate, `1e2938e`, `ed36680`, `d19ff68`) came later and belong to paper 2 —
+do NOT sync them to GitLab. There is no `paper1` branch on GitHub; `paper_2` is the paper-2 line.
+As of 2026-11-09 GitLab still lacked `07594e9` and `7c93012`; both apply cleanly to GitLab `main`.
+
 ## 2026-10-12: GitLab CI OOM — measured test memory (Julia 1.12 local, Pkg.test)
 
 GitLab runner is a Kubernetes executor ("Error in container build ... OOMKilled", exit 137).
