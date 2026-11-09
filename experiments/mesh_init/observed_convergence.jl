@@ -20,37 +20,42 @@ const GT_ROOT = joinpath("ground_truth", "sim_data", "Stokes", "force", "constan
 const OBSERVED_SERIES = ["Tet2_observed", "Tet2_observed_curved", "Tet2_observed_uniform",
                          "Tet2_observed_curved_uniform"]
 
-# Ground-truth run folders of an observed series, `mesh_sz_<nz>` with nz ≤ `max_nz`.
-function _observed_runs(name::String, max_nz)
-    dir = resolve_data_path(joinpath(GT_ROOT, replace(name, "Tet2" => "Tet_2"), "convergence_analysis",
-                                     "mesh_convergence_analysis"))
+# Ground-truth folder of a series ("Hex2" → Hex_2, "Tet2_observed" → Tet_2_observed, ...).
+_gt_dir(name::String) = resolve_data_path(joinpath(GT_ROOT, replace(name, r"^(Hex|Tet)2" => s"\1_2"),
+                                                   "convergence_analysis", "mesh_convergence_analysis"))
+
+# Its finished run folders, `mesh_sz_<nz>` with nz ≤ `max_nz`.
+function _gt_runs(name::String, max_nz)
+    dir = _gt_dir(name)
     isdir(dir) || return String[]
     nz(run) = (m = match(r"^mesh_sz_(\d+)$", basename(run)); isnothing(m) ? nothing : parse(Int, m[1]))
-    return filter(run -> !isnothing(nz(run)) && nz(run) <= max_nz, readdir(dir; join=true))
+    done(run) = isfile(joinpath(run, "data", "sim_params.jld2"))
+    return filter(run -> !isnothing(nz(run)) && nz(run) <= max_nz && done(run), readdir(dir; join=true))
 end
 
 # The runs' h_eff, from their element counts
 _h_eff(run::String) = (V_NOMINAL / read_json(joinpath(run, "data", "sim_params.jld2"))["ne"])^(1 / 3)
 
 """
-    plot_hex_tet_observed(; root, max_nz=Inf, plot_path)
+    plot_hex_tet_observed(; root, max_nz=Inf, observed=OBSERVED_SERIES, plot_path)
 
-Overlay the Hex2, Tet2 and observed Tet2 (straight and curved boundary) mesh-convergence series:
-the four comparison figures of `compare_tet_hex_mesh_convergence` and `convergence_comparison.csv`.
-A missing series is skipped. The observed series keep their runs with nz ≤ `max_nz` (nz sets the
-whole mesh's resolution: element size h/nz everywhere).
+Overlay the Hex2, Tet2 and observed Tet2 (`observed`: straight/curved boundary, surface/uniform
+sizing) mesh-convergence series: the four comparison figures of `compare_tet_hex_mesh_convergence`
+and `convergence_comparison.csv`. A missing series is skipped. Series with run folders (Hex2, the
+observed ones) keep their runs with nz ≤ `max_nz` (nz sets the whole mesh's resolution).
 """
 function plot_hex_tet_observed(; root::String=conv_path("mesh_convergence_analysis"), max_nz::Real=Inf,
+                               observed::Vector{String}=OBSERVED_SERIES,
                                plot_path::String=joinpath(root, "comparison_hex_tet_observed"))
     dirs = ["Hex2" => root, "Tet2" => joinpath(root, "Tet2")]
-    append!(dirs, [name => joinpath(root, name) for name in OBSERVED_SERIES])
+    append!(dirs, [name => joinpath(root, name) for name in observed])
     series = Pair{String,NamedTuple}[]
     for (name, dir) in dirs
         data = _read_convergence_series(dir)
         isnothing(data) && (@warn "No convergence series for $name in $dir, skipping"; continue)
-        if startswith(name, "Tet2_observed")
-            hs = _h_eff.(_observed_runs(name, max_nz))
-            keep = [any(isapprox(h; rtol=1e-9), hs) for h in data.h]
+        if isdir(_gt_dir(name))   # the Tet2 template's runs are not on disk (its nz ≤ 8 anyway)
+            hs = _h_eff.(_gt_runs(name, max_nz))
+            keep = [any(isapprox(h; rtol=1e-6), hs) for h in data.h]
             data = map(v -> v[keep], data)
         end
         push!(series, name => data)
@@ -84,8 +89,9 @@ end
 
 Initial volume (`mesh_volume`) of the Tet2 and Hex2 template cylinders, built as the convergence
 runs build them, written to `path` (shape, nz, ne, h_eff, V0). Their runs predate volume logging.
+Hex2 skips nz 8, 10 and 16: today's cylinder_hex.geo meshes differ from paper 1's there.
 """
-function template_volumes(; nz_tet=[2, 3, 4, 5, 6, 8, 10, 12], nz_hex=[2, 4, 6, 8, 10, 12, 14, 16],
+function template_volumes(; nz_tet=[2, 3, 4, 5, 6, 8, 10, 12], nz_hex=[2, 4, 6, 12, 14],
                           path=conv_path("mesh_convergence_analysis", "volume", "template_volumes.csv"))
     table = Any["shape" "nz" "ne" "h_eff" "V0"]
     for (shape, nzs) in ((:Tet, nz_tet), (:Hex, nz_hex)), nz in nzs
@@ -103,7 +109,7 @@ end
 # Volume history (`data/volume.csv`) of each run of an observed series up to `max_nz`, by h_eff.
 function _read_run_volumes(name::String, max_nz)
     runs = NamedTuple[]
-    for run in _observed_runs(name, max_nz)
+    for run in _gt_runs(name, max_nz)
         file = joinpath(run, "data", "volume.csv")
         isfile(file) || continue
         dt = read_json(joinpath(run, "data", "sim_params.jld2"))["time_steps"]
@@ -113,25 +119,25 @@ function _read_run_volumes(name::String, max_nz)
 end
 
 """
-    plot_volumes(; root, max_nz=Inf, plot_path)
+    plot_volumes(; root, max_nz=Inf, observed=OBSERVED_SERIES, plot_path)
 
 Mesh volume against effective element size for Hex2, Tet2 and the observed series (initial
 volume relative to πr²h, log-log) and the observed runs' volume over time (relative to their
-initial volume), plus `volume_comparison.csv`. The observed series up to nz = `max_nz` (the whole
-mesh's resolution, element size h/nz).
+initial volume), plus `volume_comparison.csv`. Every series up to nz = `max_nz` (the whole mesh's
+resolution).
 """
 function plot_volumes(; root::String=conv_path("mesh_convergence_analysis"), max_nz::Real=Inf,
-                      plot_path::String=joinpath(root, "volume"))
+                      observed::Vector{String}=OBSERVED_SERIES, plot_path::String=joinpath(root, "volume"))
     ref_file = joinpath(root, "volume", "template_volumes.csv")
     isfile(ref_file) || template_volumes(; path=ref_file)
     ref = readdlm(ref_file, ',', Any; header=true)[1]
     series = Pair{String,NamedTuple}[]
     for name in ("Hex2", "Tet2")
-        rows = ref[ref[:, 1] .== name, :]
+        rows = ref[(ref[:, 1] .== name) .& (ref[:, 2] .<= max_nz), :]
         p = sortperm(Float64.(rows[:, 4]))
         push!(series, name => (h=Float64.(rows[p, 4]), V0=Float64.(rows[p, 5]), runs=NamedTuple[]))
     end
-    for name in OBSERVED_SERIES
+    for name in observed
         runs = _read_run_volumes(name, max_nz)
         isempty(runs) && continue
         push!(series, name => (h=[r.h for r in runs], V0=[r.V[1] for r in runs], runs=runs))
