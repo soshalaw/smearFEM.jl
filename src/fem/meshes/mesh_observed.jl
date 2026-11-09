@@ -10,7 +10,7 @@ using NearestNeighbors: KDTree, knn
 
 """
     mesh_from_field(phi, grid; table_z=0.0, elem_size, basis_order=2, out_dir=mktempdir(),
-                    curved_boundary=false) -> MeshgridObserved
+                    curved_boundary=false, uniform_size=false) -> MeshgridObserved
     mesh_from_field(step::PerceptionStep, grid; kwargs...) -> MeshgridObserved
 
 Paper-2 initial mesh: tet mesh of the specimen perception observed, from its fused field φ_s. The
@@ -30,6 +30,8 @@ edge, and the bevel belongs to the free surface.
   `observed.msh`.
 - `curved_boundary::Bool`: [not decided] Tet2 only: free-surface mid-nodes on the observed surface
   (`_curve_boundary!`) instead of on the straight edges.
+- `uniform_size::Bool`: [not decided] Element size from `elem_size` only. By default Gmsh also sizes
+  from the surface's fine triangles: a finer mesh than asked, that stops coarsening above ~8 mm.
 
 # Returns
 - `MeshgridObserved`: Boundary groups `IEN_bottom` (on the table) and `IEN_free`.
@@ -39,7 +41,7 @@ reach the table, and an error when the observed surface is not closed (an unobse
 """
 function mesh_from_field(phi::AbstractArray{<:Real,3}, grid::PerceptionGrid; table_z::Real=0.0,
                          elem_size::Real, basis_order::Int=2, out_dir::String=mktempdir(),
-                         curved_boundary::Bool=false)
+                         curved_boundary::Bool=false, uniform_size::Bool=false)
     elem_size > 0 || throw(ArgumentError("elem_size must be positive, got $elem_size"))
     basis_order in (1, 2) || throw(ArgumentError("basis_order must be 1 or 2, got $basis_order"))
     curved_boundary && basis_order == 1 && throw(ArgumentError("curved_boundary needs basis_order 2"))
@@ -51,7 +53,8 @@ function mesh_from_field(phi::AbstractArray{<:Real,3}, grid::PerceptionGrid; tab
     rm(mesh_path; force=true)   # _get_mesh_data meshes only when the file is missing
     template = _template_path("observed_tet.geo")
     NodeList, IEN, face_IENs, nNodes, node_sets, ne = _get_mesh_data(mesh_path;
-        params=Dict{String,Any}("elem_size" => Float64(elem_size)), template_path=template,
+        params=Dict{String,Any}("elem_size" => Float64(elem_size), "uniform_size" => Int(uniform_size)),
+        template_path=template,
         mesh_order=basis_order, mesh_dim=3, body_group="Volume", body_dim=3,
         face_groups=["Bottom", "Free"], node_set_groups=["Bottom", "Free"])
     curved_boundary && _curve_boundary!(NodeList, IEN, face_IENs[2], V, T[:, .!on_cap];
@@ -202,7 +205,7 @@ end
 
 """
     observed_cylinder_meshes(phi, grid; table_z=0.0, elem_size, out_dir=mktempdir(),
-                             curved_boundary=false) -> (mesh_u, mesh_p, mesh_x)
+                             curved_boundary=false, uniform_size=false) -> (mesh_u, mesh_p, mesh_x)
 
 [not decided] Squeeze-flow meshes of a specimen perception observed at t = 0 under a flat top plate
 (synthetic squeeze runs such as Carreau/5; paper 2 itself has a probe, not a plate): `mesh_from_field`'s
@@ -222,6 +225,7 @@ the table nodes exactly at 0 and the plate nodes exactly at the plate's height `
 - `out_dir::String`: Folder for `surface.msh`, `observed_cylinder.geo` and `.msh`.
 - `curved_boundary::Bool`: [not decided] Lateral mid-nodes on the observed surface
   (`_curve_boundary!`) instead of on the straight edges.
+- `uniform_size::Bool`: [not decided] Element size from `elem_size` only, as `mesh_from_field`.
 
 # Returns
 - `mesh_u`: Tet2, 3 DOF per node (velocity).
@@ -230,7 +234,7 @@ the table nodes exactly at 0 and the plate nodes exactly at the plate's height `
 """
 function observed_cylinder_meshes(phi::AbstractArray{<:Real,3}, grid::PerceptionGrid;
                                   table_z::Real=0.0, elem_size::Real, out_dir::String=mktempdir(),
-                                  curved_boundary::Bool=false)
+                                  curved_boundary::Bool=false, uniform_size::Bool=false)
     elem_size > 0 || throw(ArgumentError("elem_size must be positive, got $elem_size"))
     Δ = grid.delta
     field, coords = _close_field(phi, grid, table_z)
@@ -252,7 +256,7 @@ function observed_cylinder_meshes(phi::AbstractArray{<:Real,3}, grid::Perception
     msh = joinpath(out_dir, "observed_cylinder.msh")
     rm(msh; force=true)   # _get_mesh_data meshes only when the file is missing
     NodeList, IEN, faces, nNodes, sets, ne = _get_mesh_data(msh;
-        params=Dict{String,Any}("elem_size" => Float64(elem_size)),
+        params=Dict{String,Any}("elem_size" => Float64(elem_size), "uniform_size" => Int(uniform_size)),
         template_path=_template_path("observed_cylinder_tet.geo"), mesh_order=2, mesh_dim=3,
         body_group="Volume", body_dim=3, face_groups=["Top", "Bottom", "Lateral"],
         node_set_groups=["Lateral", "Bottom", "Top"])

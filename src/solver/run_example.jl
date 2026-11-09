@@ -537,7 +537,8 @@ function write_gt_data(exp_params::Dict)
         def_problem(Cylinder(r, h), ne_gt, _shared...; _mesh_path_kw(exp_params)...)
     elseif geometry === :observed   # [not decided] element size h / ne_gt, as the Gmsh cylinders
         geom = ObservedCylinder(exp_params["field_h5"];
-                                curved_boundary=get(exp_params, "curved_boundary", false))
+                                curved_boundary=get(exp_params, "curved_boundary", false),
+                                uniform_size=get(exp_params, "uniform_size", false))
         def_problem(geom, h / ne_gt, _shared...)
     else
         lx = Float64(get(exp_params, "lx", r))

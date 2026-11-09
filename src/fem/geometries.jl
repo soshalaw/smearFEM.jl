@@ -27,7 +27,8 @@ mutable struct Cylinder{R<:Number,H<:Number} <: AbstractGeometry
 end
 
 """
-    ObservedCylinder(phi, grid, table_z=0.0, out_dir=mktempdir(), curved_boundary=false)
+    ObservedCylinder(phi, grid, table_z=0.0, out_dir=mktempdir(), curved_boundary=false,
+                     uniform_size=false)
 
 [not decided] A specimen as perception observed it at t = 0, under a flat top plate (synthetic
 squeeze runs such as Carreau/5): its fused field φ_s and grid. `set_model` meshes it with
@@ -40,6 +41,7 @@ squeeze runs such as Carreau/5): its fused field φ_s and grid. `set_model` mesh
 - `out_dir::String`: Folder for the mesher's files.
 - `curved_boundary::Bool`: [not decided] Lateral P2 mid-nodes on the observed surface
   (`observed_cylinder_meshes`).
+- `uniform_size::Bool`: [not decided] Element size from the target size only (`observed_cylinder_meshes`).
 """
 mutable struct ObservedCylinder <: AbstractGeometry
     phi::Array{Float64,3}
@@ -47,23 +49,24 @@ mutable struct ObservedCylinder <: AbstractGeometry
     table_z::Float64
     out_dir::String
     curved_boundary::Bool
+    uniform_size::Bool
 
     ObservedCylinder(phi::AbstractArray{<:Real,3}, grid::PerceptionGrid, table_z::Real=0.0,
-                     out_dir::String=mktempdir(), curved_boundary::Bool=false) =
-        new(Float64.(phi), grid, Float64(table_z), out_dir, curved_boundary)
+                     out_dir::String=mktempdir(), curved_boundary::Bool=false, uniform_size::Bool=false) =
+        new(Float64.(phi), grid, Float64(table_z), out_dir, curved_boundary, uniform_size)
 end
 
 """
-    ObservedCylinder(field_h5; out_dir=mktempdir(), curved_boundary=false)
+    ObservedCylinder(field_h5; out_dir=mktempdir(), curved_boundary=false, uniform_size=false)
 
 [not decided] The specimen at t = 0 from perception's field file (step 0 of a
 `reconstruct_bag.py --save-field` file), with the file's `table_z` attribute [m].
 """
 function ObservedCylinder(field_h5::AbstractString; out_dir::String=mktempdir(),
-                          curved_boundary::Bool=false)
+                          curved_boundary::Bool=false, uniform_size::Bool=false)
     data = read_perception_steps(field_h5)
     table_z = h5open(f -> 1e3 * read(attributes(f)["table_z"]), field_h5)   # m -> mm
-    return ObservedCylinder(data.steps[1].phi, data.grid, table_z, out_dir, curved_boundary)
+    return ObservedCylinder(data.steps[1].phi, data.grid, table_z, out_dir, curved_boundary, uniform_size)
 end
 
 """

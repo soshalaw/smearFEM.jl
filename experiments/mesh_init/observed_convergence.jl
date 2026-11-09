@@ -8,7 +8,8 @@
 # must be of the same cylinder (r 25, h 40; e.g. Carreau/5, whose step 0 is undeformed).
 #
 # usage: SMEAR_DATA_DIR=<SMEAR-DataFiles/Data> julia -O3 --project=<repo> observed_convergence.jl \
-#        [--curved] [<field.h5> [nz ...]]    (no field: only plot the series already on disk)
+#        [--curved] [--uniform] [<field.h5> [nz ...]]    (no field: only plot the series on disk)
+# --uniform: [not decided] element size h/nz only, so observed nz matches Tet2 nz (`uniform_size`).
 include(joinpath(@__DIR__, "..", "convergence_analysis", "forward_convergence.jl"))
 
 # `_overlay_panel` puts every series in one legend row: four do not fit the figure's width
@@ -16,6 +17,8 @@ _panel(args...) = Plots.plot!(_overlay_panel(args...); legend_column=2)
 
 const V_NOMINAL = π * 25.0^2 * 40.0   # the convergence case's cylinder, r 25, h 40
 const GT_ROOT = joinpath("ground_truth", "sim_data", "Stokes", "force", "constant")
+const OBSERVED_SERIES = ["Tet2_observed", "Tet2_observed_curved", "Tet2_observed_uniform",
+                         "Tet2_observed_curved_uniform"]
 
 # Ground-truth run folders of an observed series, `mesh_sz_<nz>` with nz ≤ `max_nz`.
 function _observed_runs(name::String, max_nz)
@@ -39,9 +42,8 @@ whole mesh's resolution: element size h/nz everywhere).
 """
 function plot_hex_tet_observed(; root::String=conv_path("mesh_convergence_analysis"), max_nz::Real=Inf,
                                plot_path::String=joinpath(root, "comparison_hex_tet_observed"))
-    dirs = ["Hex2" => root, "Tet2" => joinpath(root, "Tet2"),
-            "Tet2_observed" => joinpath(root, "Tet2_observed"),
-            "Tet2_observed_curved" => joinpath(root, "Tet2_observed_curved")]
+    dirs = ["Hex2" => root, "Tet2" => joinpath(root, "Tet2")]
+    append!(dirs, [name => joinpath(root, name) for name in OBSERVED_SERIES])
     series = Pair{String,NamedTuple}[]
     for (name, dir) in dirs
         data = _read_convergence_series(dir)
@@ -129,9 +131,9 @@ function plot_volumes(; root::String=conv_path("mesh_convergence_analysis"), max
         p = sortperm(Float64.(rows[:, 4]))
         push!(series, name => (h=Float64.(rows[p, 4]), V0=Float64.(rows[p, 5]), runs=NamedTuple[]))
     end
-    for name in ("Tet2_observed", "Tet2_observed_curved")
+    for name in OBSERVED_SERIES
         runs = _read_run_volumes(name, max_nz)
-        isempty(runs) && (@warn "No volume logs for $name, skipping"; continue)
+        isempty(runs) && continue
         push!(series, name => (h=[r.h for r in runs], V0=[r.V[1] for r in runs], runs=runs))
     end
 
@@ -164,11 +166,12 @@ function plot_volumes(; root::String=conv_path("mesh_convergence_analysis"), max
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    curved_boundary = "--curved" in ARGS
-    args = filter(!=("--curved"), ARGS)
+    curved_boundary, uniform_size = "--curved" in ARGS, "--uniform" in ARGS
+    args = filter(a -> !startswith(a, "--"), ARGS)
     if !isempty(args)
         nz = Union{Int,Float64}[length(args) > 1 ? parse.(Int, args[2:end]) : [4, 6, 8, 10, 12];]
-        plot_convergence_mesh(mesh_convergence_analysis(; nz_list=nz, field_h5=args[1], curved_boundary))
+        plot_convergence_mesh(mesh_convergence_analysis(; nz_list=nz, field_h5=args[1], curved_boundary,
+                                                         uniform_size))
     end
     plot_hex_tet_observed()
     plot_volumes()

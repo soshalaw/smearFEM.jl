@@ -75,7 +75,8 @@ function set_model(geom::ObservedCylinder, ne::Float64, η::Vector{Float64},
     (nDof_u, nDof_p) == (3, 1) || throw(ArgumentError("ObservedCylinder is 3D: nDof_u = 3, nDof_p = 1"))
     mesh_u, mesh_p, mesh_x = observed_cylinder_meshes(geom.phi, geom.grid; table_z=geom.table_z,
                                                       elem_size=ne, out_dir=geom.out_dir,
-                                                      curved_boundary=geom.curved_boundary)
+                                                      curved_boundary=geom.curved_boundary,
+                                                      uniform_size=geom.uniform_size)
     X = mesh_x.NodeList
     centre = [(minimum(X[k, :]) + maximum(X[k, :])) / 2 for k in 1:2]
     for mesh in (mesh_x, mesh_u, mesh_p)
