@@ -2330,4 +2330,4 @@ of the volumes as well."
   nz_list=[6] it would rewrite the Tet2 CSVs with one size) → ground_truth/.../constant/Tet_2/convergence_analysis/
   mesh_convergence_analysis/mesh_sz_6 (1.7 GB, vtkFiles/{geometry,velocity,pressure}.pvd + 2001 .vtu each). Final
   h 37.5307164 vs the stored Tet2 sweep 37.5307159 mm (rel. 1.3e-8): same simulation. Script: session scratchpad
-  tet2_nz6.jl (not kept). The ground_truth Tet_2_observed folder is the curved+uniform run (renamed by the owner).
+  tet2_nz6.jl (not kept). ground_truth now has Tet_2_observed and no Tet_2_observed_curved_uniform: presumably the owner renamed it (inferred, not checked).
