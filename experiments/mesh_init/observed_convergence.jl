@@ -37,18 +37,20 @@ end
 _h_eff(run::String) = (V_NOMINAL / read_json(joinpath(run, "data", "sim_params.jld2"))["ne"])^(1 / 3)
 
 """
-    plot_hex_tet_observed(; root, max_nz=Inf, observed=OBSERVED_SERIES, style_as=Dict(), plot_path)
+    plot_hex_tet_observed(; root, max_nz=Inf, observed=OBSERVED_SERIES, style_as=Dict(), timing=true,
+                            plot_path)
 
 Overlay the Hex2, Tet2 and observed Tet2 (`observed`: straight/curved boundary, surface/uniform
 sizing) mesh-convergence series: the four comparison figures of `compare_tet_hex_mesh_convergence`
 and `convergence_comparison.csv`. A missing series is skipped. Series with run folders (Hex2, the
 observed ones) keep their runs with nz ≤ `max_nz` (nz sets the whole mesh's resolution).
 `style_as` draws a series under another's name and style, e.g.
-`Dict("Tet2_observed_curved_uniform" => "Tet2_observed")` labels it "Observed".
+`Dict("Tet2_observed_curved_uniform" => "Tet2_observed")` labels it "Observed". `timing=false`:
+height and radius only (the series' timings span solver versions and are not comparable).
 """
 function plot_hex_tet_observed(; root::String=conv_path("mesh_convergence_analysis"), max_nz::Real=Inf,
                                observed::Vector{String}=OBSERVED_SERIES,
-                               style_as::Dict{String,String}=Dict{String,String}(),
+                               style_as::Dict{String,String}=Dict{String,String}(), timing::Bool=true,
                                plot_path::String=joinpath(root, "comparison_hex_tet_observed"))
     dirs = ["Hex2" => root, "Tet2" => joinpath(root, "Tet2")]
     append!(dirs, [name => joinpath(root, name) for name in observed])
@@ -65,16 +67,18 @@ function plot_hex_tet_observed(; root::String=conv_path("mesh_convergence_analys
     end
     set_file(plot_path)
     h_label = "Effective element size (h)"
-    figures = (
+    figures = [
         ("radius_convergence_comparison.pdf",
          _panel(series, d->d.h, d->d.δr, h_label, "Relative RMSE")),
         ("height_convergence_comparison.pdf",
          _panel(series, d->d.h, d->d.δh, h_label, "Relative Absolute Error (RAE)")),
+    ]
+    timing && append!(figures, [
         ("cost_vs_elem_size_comparison.pdf",
          _panel(series, d->d.h, d->d.t, h_label, "Time per step (ms)")),
         ("radius_error_vs_cost_comparison.pdf",
          _panel(series, d->d.t, d->d.δr, "Time per step (ms)", "Relative RMSE")),
-    )
+    ])
     for (filename, plt) in figures
         Plots.savefig(plt, joinpath(plot_path, filename))
     end
@@ -82,6 +86,7 @@ function plot_hex_tet_observed(; root::String=conv_path("mesh_convergence_analys
     for (name, d) in series, i in eachindex(d.h)
         table = vcat(table, [SHAPE_STYLE[name].label d.h[i] d.δh[i] d.δr[i] d.t[i]])
     end
+    timing || (table = table[:, 1:4])
     open(io -> writedlm(io, table, ','), joinpath(plot_path, "convergence_comparison.csv"), "w")
     @info "Wrote the Hex2 / Tet2 / observed comparison to $plot_path"
     return plot_path
