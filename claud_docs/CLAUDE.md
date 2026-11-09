@@ -70,6 +70,9 @@ step 1 and after each step); `write_sim_data` writes `data/volume.csv`. The stra
 `_curve_boundary!` in mesh_observed.jl, both observed meshers) puts boundary mid-nodes on the
 marching-cubes surface: −0.28 … −0.13 %. Volume plots: observed_convergence.jl `plot_volumes()`.
 `--curved` runs the series into `*_observed_curved`. Details: memory.md 2026-11-08 (later).
+Mesh quality (2026-11-09): `mesh_quality` (mean ratio + scaled Jacobian per element, stokes_solver.jl); `simulate`
+returns a 9th output `quality` (worst/median per instant) and `write_sim_data` writes data/quality.csv. The radius
+error of forward_convergence.jl is the relative RMSE (owner, 2026-11-09), and the sweep takes `element_shape`.
 
 ## Branch `features/linear_elasticity` (2026-10-15) — read this first when on it
 

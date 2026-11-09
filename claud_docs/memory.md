@@ -2343,3 +2343,25 @@ of the volumes as well."
   expect Tet_2_observed_curved_uniform, so the run used a temporary symlink (removed). Not resolved: ask the owner.
 - Paper text (2026-11-09): n_s in the rRMSE is the number of 1 mm height levels holding a free-surface node (lowest
   node per level, get_r), not the number of free-surface nodes (n_s = 4 for Hex2 nz 2, 38 for observed).
+
+## 2026-11-09 (evening) — mesh quality over time (owner: "to see if they need to be regenerated mid experiment")
+
+- `mesh_quality(mdl, cache)` / `mesh_quality(X, IEN, ΔN_x_gp)` (stokes_solver.jl, exported), per element from J at the
+  volume Gauss points (worst point counts): `mean_ratio` = 3 det(J)^(2/3)/‖J‖²_F (Knupp 2001; J maps from the master
+  element, which is the REGULAR tet here (see the simplex-weight gotcha) and the cube, so 1 = ideal shape) and
+  `scaled_jacobian` = min det J / max det J (curved-element distortion). Owner chose both. Orientation: Gmsh meshes may
+  have det J < 0 throughout (mesh_observed_test allows it), so "inverted" = against the mesh's dominant orientation
+  (sign of Σ det J); then mean ratio < 0, scaled Jacobian ≤ 0. Gauss points only (no Bezier bounds).
+- `simulate` returns a 9th output `quality`: per instant (as `volume`) a named tuple min_mean_ratio, median_mean_ratio,
+  min_scaled_jacobian; `write_sim_data` writes data/quality.csv (header row). Callers destructuring ≤ 8: unaffected.
+  Cost ≈ 2 ms per call at nz 6 (≈ the volume's); avg_time.csv of new runs includes it.
+- Checks: regular P2 tet 1/1 (also mirrored, scaled), flattened ×0.05 → 0.20; t = 0 at nz 6: Tet2 (1430 tets) mean
+  ratio min 0.395 / median 0.817, scaled J min 0.893; observed curved+uniform (2093 tets, Gmsh again ≠ earlier counts)
+  0.374 / 0.801 / 0.775; Hex2 (192) 0.944 / 0.946 / 0.467 (curved side elements).
+- Carreau/5 (53.5 s, dt 0.1, h 40 → ~20), nz 6, sensitivities off, scratch script quality_carreau5.jl (not kept):
+  mean ratio min / median, scaled J min at t = 0 → 53.5 s: observed 0.374 → 0.149 / 0.801 → 0.547, 0.775 → 0.285;
+  Tet2 0.395 → 0.206 / 0.817 → 0.559, 0.893 → 0.655; Hex2 0.944 → 0.466 / 0.946 → 0.604, 0.467 → 0.381. Smooth,
+  monotone, no inversion. A homogeneous squeeze to h/h0 = 0.5 alone takes an ideal element to 3/4.25 = 0.71, so most
+  of the median's drop is the global flattening, not local distortion (inferred). h end: observed 20.30, Tet2 20.49,
+  Hex2 20.41 vs GT 19.999. ms/step 42.6 / 16.2 / 17.5 incl. quality.
+- No remeshing threshold decided. Proposed test (not done): regenerate mid-run and compare h(t) with the unremeshed run.
