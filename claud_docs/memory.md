@@ -2300,3 +2300,6 @@ of the volumes as well."
   remaining volume), so mesh refinement past h ≈ 5 buys nothing for the observed mesh.
   Figures: comparison_aligned_nz10/, volume_aligned_nz10/ (Hex2, Tet2, aligned observed only). ms/step of
   Hex2/Tet2 are from older solver versions: not comparable. Hex2 volumes skip nz 8/10/16 (rebuilt ≠ paper).
+- 2026-11-09: owner: plot only Hex, Tet and Tet2_observed_curved_uniform "but name it as observed" →
+  `style_as` kw (series drawn under another style key); comparison_hex_tet_observed_final/, volume_final/
+  (nz ≤ 10, the aligned series as "Observed", green diamonds).
