@@ -2303,3 +2303,5 @@ of the volumes as well."
 - 2026-11-09: owner: plot only Hex, Tet and Tet2_observed_curved_uniform "but name it as observed" →
   `style_as` kw (series drawn under another style key); comparison_hex_tet_observed_final/, volume_final/
   (nz ≤ 10, the aligned series as "Observed", green diamonds).
+- 2026-11-09: owner: no timing ("the pipeline was optimized at a later point"); only radius and height.
+  `timing=false` (no cost figures, no ms_per_step column); comparison_hex_tet_observed_final/ regenerated.
