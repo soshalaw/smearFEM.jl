@@ -37,6 +37,10 @@ export simulate_single_tstep_stokes, stokes_single_step_force, write_sim_data # 
 export write_gt_data # solver/run_example.jl
 export def_problem, set_model # solver/stokes_setup.jl
 export volume_update! # solver/volume_update.jl
+export fit_model # optimization/smearOptimize.jl
+export set_time_window, estimate_window, predict_window # optimization/window_estimation.jl
+export ContourCost, ClosestPointCost, ChamferCost, SignedDistanceCost, contour_cost, match_points,
+       closest_point # optimization/cost_functions.jl (closest_point: deprecated alias of contour_cost)
 
 # io.jl
 export rearrange, read_csv, sorted_csv_files, write_vtk, write_scene, write_csv, write_json, write_data,
@@ -80,6 +84,10 @@ include("solver/stokes_solver.jl")
 include("solver/squeeze_system.jl")
 include("solver/stokes_setup.jl")
 include("solver/run_example.jl")
+
+include("optimization/cost_functions.jl")
+include("optimization/smearOptimize.jl")
+include("optimization/window_estimation.jl")
 
 include("config.jl")
 include("utils.jl")
