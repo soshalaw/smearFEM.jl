@@ -84,8 +84,8 @@ and `normals` (`(; points, normals)`, a `PerceptionStep`). `fit_model` takes the
 3D: side-surface nodes (`mesh_u.side_nodes`) with outward normals from ∂V/∂x (`_side_normals`, volume elements
 only, any mesh type), no camera. Divisors unchanged, so a 2D contour at z = 0 costs the same in 3D. SignedDistanceCost
 removed (owner: never used). **Paper-2 estimation cost = `GatedClosestPointCost(; patch, max_angle_deg)`** (handoff
-§2.6): closest observed point inside a CUBE patch centred on the node (owner changed the handoff's radius L to a
-5×5×5 mm patch), kept only if normals agree within max_angle_deg (owner's start: 5 mm, 5°; tune by trial and error,
+§2.6): closest observed point inside a CUBE patch (`patch`, edge) or a BALL (`radius`) centred on the node, exactly
+one (owner: try a 5×5×5 mm patch and a 5 mm radius; the handoff had radius L; radius added the same day), kept only if normals agree within max_angle_deg (owner's start: 5 mm, 5°; tune by trial and error,
 both required); NaN observed normals never kept; unpaired nodes excluded (occlusions); paper-1 normalization over
 kept pairs; frame with no pair skipped + @warn; `@info` kept-pair count per GN iteration. Pairs re-made at every
 evaluation (owner accepted the risk that a trial step lowers the cost by losing pairs). Side nodes only for now

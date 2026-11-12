@@ -2421,3 +2421,6 @@ of the volumes as well."
   blocked (pkg.julialang.org), harmless.
 - Open: the observed side currently = φ_s crossings + normals; φ_m (combine_fields) is not in perception's per-step driver
   yet, so the contact boundary under the probe is not in the observations. Patch/angle on real data: trial and error.
+- Same day, owner: "we could do a radius of 5mm as well" → `GatedClosestPointCost(; radius, max_angle_deg)` beside
+  `(; patch, ...)`, exactly one (ArgumentError otherwise). A 5 mm radius reaches 5 mm; the 5 mm patch only ±2.5 mm per
+  axis. Tests: a point 4.9 mm away is kept by the ball and refused by the cube; 5.2 mm refused by both.
