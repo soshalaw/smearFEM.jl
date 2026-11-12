@@ -2391,5 +2391,5 @@ of the volumes as well."
   src/smearFEM.jl staged via `git apply --cached --unidiff-zero`).
 - `Pkg.test()` (sandbox depot): 98093, cost_functions 34, stokes_optimization 93868, tikhonov 41 (= the 2026-09-19
   baselines); 1 fail = Aqua stale deps CurveFit/Dierckx, pre-existing.
-- Not restored (would need asking): replicate statistics in src/analysis, experiments/paper_1 (the callers of
+- Not restored (owner, 2026-11-12: "we do not need them for now"): replicate statistics in src/analysis, experiments/paper_1 (the callers of
   fit_model/estimate_window), experiments/model_optimization, PostProcess's add_noise/outlier helpers.
