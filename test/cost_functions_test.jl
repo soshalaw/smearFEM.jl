@@ -214,6 +214,17 @@ using smearFEM, LinearAlgebra, Random, Test
             @test c2[1] ≈ 2.0^2 / 4
         end
 
+        @testset "radius gate: a ball instead of the cube" begin
+            ball = GatedClosestPointCost(; radius=5.0, max_angle_deg=5.0)
+            node = (; points=reshape([0.0, 0.0, 0.0], 3, 1), normals=up(1))
+            inside = (; points=reshape([4.9, 0.0, 0.0], 3, 1), normals=up(1))   # outside the 5 mm cube
+            c, _ = contour_cost([node], [inside]; cost=ball)
+            @test c[1] ≈ 4.9^2 / 4
+            @test_logs (:warn, r"no accepted pairs"i) contour_cost([node], [inside]; cost=gate)
+            outside = (; points=reshape([3.0, 3.0, 3.0], 3, 1), normals=up(1))  # 5.2 mm away
+            @test_logs (:warn, r"no accepted pairs"i) contour_cost([node], [outside]; cost=ball)
+        end
+
         @testset "normals must agree within max_angle_deg" begin
             tilt(deg) = [sind(deg), 0.0, cosd(deg)]
             for (deg, kept) in ((4.0, true), (6.0, false), (180.0, false))
@@ -257,6 +268,9 @@ using smearFEM, LinearAlgebra, Random, Test
 
         @testset "argument checks" begin
             @test_throws ArgumentError GatedClosestPointCost(; patch=0.0, max_angle_deg=5.0)
+            @test_throws ArgumentError GatedClosestPointCost(; radius=0.0, max_angle_deg=5.0)
+            @test_throws ArgumentError GatedClosestPointCost(; patch=5.0, radius=5.0, max_angle_deg=5.0)
+            @test_throws ArgumentError GatedClosestPointCost(; max_angle_deg=5.0)   # one of the two needed
             @test_throws ArgumentError GatedClosestPointCost(; patch=5.0, max_angle_deg=0.0)
             @test_throws ArgumentError GatedClosestPointCost(; patch=5.0, max_angle_deg=181.0)
             @test_throws ArgumentError contour_cost([q], [obs_f]; cost=gate)      # sim frame has no normals

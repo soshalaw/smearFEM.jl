@@ -53,10 +53,12 @@ struct ChamferCost <: ContourCost end
 
 """
     GatedClosestPointCost(; patch, max_angle_deg)
+    GatedClosestPointCost(; radius, max_angle_deg)
 
 Paper 2's estimation cost (handoff §2.6): each simulated surface node is paired with the closest
-observed point inside a cube of edge `patch` [mm] centred on the node, and the pair is kept only if
-the two normals agree within `max_angle_deg`. Nodes without a kept pair are left out, so surface
+observed point inside its search region, a cube of edge `patch` [mm] or a ball of `radius` [mm]
+centred on the node (give exactly one), and the pair is kept only if the two normals agree within
+`max_angle_deg`. Nodes without a kept pair are left out, so surface
 nobody saw (the probe's shadow, an occluder) does not pull the fit. Kept pairs are scored as
 [`ClosestPointCost`](@ref) scores its pairs (paper-1 normalization, over kept pairs only).
 
@@ -66,16 +68,22 @@ re-made at every evaluation, as in paper 1, so a trial step can lower the cost b
 number kept is logged at every Gauss-Newton iteration. A frame with no kept pair is skipped, with a
 warning.
 
-`patch` and `max_angle_deg` are tuned by trial and error (owner, 2026-11-12: start at 5 mm, 5°).
+The region and `max_angle_deg` are tuned by trial and error (owner, 2026-11-12: start at a 5 mm patch
+or a 5 mm radius, 5°).
 """
 struct GatedClosestPointCost <: ContourCost
-    patch::Float64
+    patch::Union{Float64,Nothing}
+    radius::Union{Float64,Nothing}
     max_angle_deg::Float64
-    function GatedClosestPointCost(; patch::Real, max_angle_deg::Real)
-        patch > 0 || throw(ArgumentError("patch must be positive, got $patch"))
+    function GatedClosestPointCost(; patch::Union{Real,Nothing}=nothing, radius::Union{Real,Nothing}=nothing,
+                                   max_angle_deg::Real)
+        isnothing(patch) == isnothing(radius) &&
+            throw(ArgumentError("give exactly one of patch (cube edge) and radius (ball)"))
+        size = something(patch, radius)
+        size > 0 || throw(ArgumentError("the search region must have a positive size, got $size"))
         0 < max_angle_deg <= 180 ||
             throw(ArgumentError("max_angle_deg must be in (0, 180], got $max_angle_deg"))
-        return new(patch, max_angle_deg)
+        return new(patch, radius, max_angle_deg)
     end
 end
 
@@ -170,22 +178,24 @@ end
     _gated_pairs(cost, sim_t, sim_n, obs_t, obs_n) -> Matrix{Int}
 
 [n_kept × 2] (simulated node, observed point) pairs of [`GatedClosestPointCost`](@ref): the closest
-observed point inside the node's patch, kept when both normals are defined and agree.
+observed point inside the node's search region, kept when both normals are defined and agree.
 """
 function _gated_pairs(cost::GatedClosestPointCost,
                       sim_t::AbstractMatrix{Float64}, sim_n::AbstractMatrix{Float64},
                       obs_t::AbstractMatrix{Float64}, obs_n::AbstractMatrix{Float64})
-    half = cost.patch / 2
+    cube = !isnothing(cost.patch)
+    half = cube ? cost.patch / 2 : 0.0
+    # the ball through the cube's corners holds every point of the cube
+    search_radius = cube ? half * sqrt(size(sim_t, 1)) : cost.radius
     min_cos = cosd(cost.max_angle_deg)
     tree = KDTree(obs_t; leafsize=10)
     s, o = Int[], Int[]
     for i in axes(sim_t, 2)
         x = sim_t[:, i]
         best, best_d2 = 0, Inf
-        # the ball through the cube's corners holds every point of the cube
-        for j in inrange(tree, x, half * sqrt(size(sim_t, 1)))
+        for j in inrange(tree, x, search_radius)
             Δ = obs_t[:, j] .- x
-            maximum(abs, Δ) <= half || continue
+            cube && maximum(abs, Δ) > half && continue
             d2 = sum(abs2, Δ)
             d2 < best_d2 && ((best, best_d2) = (j, d2))
         end
