@@ -134,8 +134,7 @@ AbstractScenario
 ```
 ContourCost
 ├── ClosestPointCost
-├── ChamferCost
-└── SignedDistanceCost
+└── ChamferCost
 ```
 
 Costs are residual-based: a new cost is a `_residuals` method, not a scalar metric, because the

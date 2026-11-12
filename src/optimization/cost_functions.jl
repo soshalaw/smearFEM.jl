@@ -52,73 +52,6 @@ Hessian conditioning differs from `ClosestPointCost` on the same data.
 struct ChamferCost <: ContourCost end
 
 """
-    SignedDistanceCost()
-
-Point-to-*curve* cost: every simulated point contributes its distance to the observed
-contour itself, not to the nearest observed sample.
-
-This is the signed-distance-function loss. `ClosestPointCost` measures to a vertex of the
-observed polyline, which overestimates the true distance by an amount set by the observed
-sampling — a bias that is positive by construction and never averages out. The two agree
-exactly in the limit of infinitely dense observations, so the gap between them *is* that
-bias.
-
-The residual is the scalar `n̂ᵀ(p_sim − foot)`, with the foot point and unit normal of the
-matched segment held fixed while differentiating, exactly as the nearest-neighbour
-correspondence already is (the standard point-to-plane ICP linearization). Its square is the
-squared point-to-curve distance whenever the foot lies inside the segment, so the cost is on
-the same scale as `ClosestPointCost` and the two are directly comparable; where the foot
-clamps to an endpoint — only at high curvature relative to the sampling — the normal
-component slightly understates the distance.
-
-In 3D the observed points are a surface sample, not an ordered polyline, so the segment is
-replaced by the tangent plane at the matched observed point `o`: the residual is
-`n̂ᵀ(p_sim − o)`, with `n̂` the normal of the least-squares plane through `o`'s
-`_PLANE_NEIGHBOURS` nearest observed points, held fixed while differentiating (point-to-plane
-ICP). The plane goes through `o`, not the neighbours' centroid, which lies off a curved
-surface and would leave a nonzero cost where the two surfaces coincide.
-
-# Limitations
-The sign is carried by the residual's direction and cancels under `uᵀu`, so the cost value
-matches an unsigned point-to-curve loss; it is the gradient that keeps the orientation. The
-fitted 3D normal has no orientation for the same reason: flipping it flips `u` and `J`
-together, which leaves `Jᵀu` and `JᵀJ` unchanged.
-"""
-struct SignedDistanceCost <: ContourCost end
-
-"""
-    _nearest_segment(obs_t, i, qx, qy) -> (foot_x, foot_y, n_x, n_y)
-
-Foot point and unit normal of the observed polyline segment nearest to `(qx, qy)`, searched
-among the two segments adjacent to vertex `i`.
-
-Restricting the search to the neighbours of the nearest *vertex* is exact for a polyline
-sampled finely relative to its curvature, which is the regime these contours are in (≈1.8 px
-samples on features of tens of px), and keeps the cost a KDTree lookup rather than a scan
-over every segment.
-"""
-function _nearest_segment(obs_t::AbstractMatrix{Float64}, i::Int, qx::Float64, qy::Float64)
-    n = size(obs_t, 2)
-    best = (0.0, 0.0, 0.0, 0.0, Inf)
-    for j in (i == 1 ? n : i - 1, i)
-        k = j == n ? 1 : j + 1
-        ax, ay = obs_t[1, j], obs_t[2, j]
-        bx, by = obs_t[1, k], obs_t[2, k]
-        vx, vy = bx - ax, by - ay
-        L2 = vx * vx + vy * vy
-        L2 == 0 && continue
-        t = clamp(((qx - ax) * vx + (qy - ay) * vy) / L2, 0.0, 1.0)
-        fx, fy = ax + t * vx, ay + t * vy
-        d2 = (qx - fx)^2 + (qy - fy)^2
-        if d2 < best[5]
-            L = sqrt(L2)
-            best = (fx, fy, -vy / L, vx / L, d2)   # unit normal of the segment
-        end
-    end
-    return best[1], best[2], best[3], best[4]
-end
-
-"""
     match_points(p_sim::AbstractMatrix{Float64}, p_obs::AbstractMatrix{Float64})
 
 Match each point of `p_sim` to its nearest point in `p_obs` using KDTree spatial indexing.
@@ -164,9 +97,6 @@ Coerce one frame of point sensitivities to a d × n_points × n_params array.
 """
 _as_dudθ(x) = Array{Float64}(x isa AbstractVector ? x[1] : x)
 
-# Observed neighbours per local plane in the 3D point-to-plane cost; PCL's usual k for normals.
-const _PLANE_NEIGHBOURS = 10
-
 # Residual layout: one coordinate after another (all x, then all y, then all z).
 _stack(Δ::AbstractMatrix) = vec(permutedims(Δ))
 _stack_jacobian(du_tdθ, idx) = reduce(vcat, [du_tdθ[k, idx, :] for k in axes(du_tdθ, 1)])
@@ -198,58 +128,6 @@ function _residuals(::ClosestPointCost, sim_t::AbstractMatrix{Float64}, obs_t::A
     u_ref = _stack(obs_t[:, o])
     J     = isnothing(du_tdθ) ? nothing : _stack_jacobian(du_tdθ, s)
 
-    return u, J, u_ref, length(pairs), pairs
-end
-
-function _residuals(::SignedDistanceCost, sim_t::AbstractMatrix{Float64}, obs_t::AbstractMatrix{Float64}, du_tdθ)
-    pairs = match_points(sim_t, obs_t)
-    size(sim_t, 1) == 3 && return _point_to_plane(sim_t, obs_t, du_tdθ, pairs)
-    s, o = pairs[:, 1], pairs[:, 2]
-
-    u     = Vector{Float64}(undef, length(s))
-    u_ref = Vector{Float64}(undef, length(s))
-    J     = isnothing(du_tdθ) ? nothing : Matrix{Float64}(undef, length(s), size(du_tdθ, 3))
-    for (row, (si, oi)) in enumerate(zip(s, o))
-        qx, qy = sim_t[1, si], sim_t[2, si]
-        fx, fy, nx, ny = _nearest_segment(obs_t, oi, qx, qy)
-        u[row]     = nx * (qx - fx) + ny * (qy - fy)
-        u_ref[row] = nx * fx + ny * fy
-        isnothing(J) || (J[row, :] = nx .* du_tdθ[1, si, :] .+ ny .* du_tdθ[2, si, :])
-    end
-
-    # `length(pairs)` == 2·n_pairs, the same divisor `ClosestPointCost` uses. One scalar
-    # residual per point here against its two components there, so `uᵀu/(2·ndiv)` lands on
-    # the identical scale and the two costs can be read against each other directly.
-    return u, J, u_ref, length(pairs), pairs
-end
-
-"""
-    _point_to_plane(sim_t, obs_t, du_tdθ, pairs) -> (u, J, u_ref, ndiv, pairs)
-
-The 3D [`SignedDistanceCost`](@ref): each simulated point against the tangent plane at its
-matched observed point, the normal fitted to that point's `_PLANE_NEIGHBOURS` nearest observed
-points.
-"""
-function _point_to_plane(sim_t::AbstractMatrix{Float64}, obs_t::AbstractMatrix{Float64}, du_tdθ,
-                         pairs::Matrix{Int})
-    @argcheck size(obs_t, 2) >= 3 "A plane needs at least 3 observed points"
-    k = min(_PLANE_NEIGHBOURS, size(obs_t, 2))
-    tree = KDTree(obs_t; leafsize=10)
-    s, o = pairs[:, 1], pairs[:, 2]
-
-    u     = Vector{Float64}(undef, length(s))
-    u_ref = Vector{Float64}(undef, length(s))
-    J     = isnothing(du_tdθ) ? nothing : Matrix{Float64}(undef, length(s), size(du_tdθ, 3))
-    for (row, (si, oi)) in enumerate(zip(s, o))
-        idx, _ = knn(tree, obs_t[:, oi], k)
-        nb = obs_t[:, idx]
-        c  = vec(sum(nb; dims=2)) ./ k
-        n  = eigen(Symmetric((nb .- c) * (nb .- c)')).vectors[:, 1]   # smallest eigenvalue
-        u[row]     = dot(n, sim_t[:, si] .- obs_t[:, oi])
-        u_ref[row] = dot(n, obs_t[:, oi])
-        isnothing(J) || (J[row, :] = du_tdθ[:, si, :]' * n)
-    end
-    # Same divisor as the 2D cost: see there.
     return u, J, u_ref, length(pairs), pairs
 end
 

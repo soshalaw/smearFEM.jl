@@ -30,10 +30,4 @@ fresh() = def_problem(geom, ne, θ0[1], fem..., θ0[2], F, control, visc, sim_ti
         @test isapprox(first(st["η"]), θ_gt[1]; rtol=1e-3)
         @test isapprox(first(st["β"]), θ_gt[2]; rtol=1e-3)
     end
-
-    # Point-to-plane on the observed surface (normals fitted from the observed points).
-    m, s = fresh()
-    st = fit_model(m, s, cond, obs, copy(θ0); cost=SignedDistanceCost())
-    @test isapprox(first(st["η"]), θ_gt[1]; rtol=1e-2)
-    @test isapprox(first(st["β"]), θ_gt[2]; rtol=1e-2)
 end
