@@ -73,6 +73,12 @@ marching-cubes surface: −0.28 … −0.13 %. Volume plots: observed_convergenc
 Mesh quality (2026-11-09): `mesh_quality` (mean ratio + scaled Jacobian per element, stokes_solver.jl); `simulate`
 returns a 9th output `quality` (worst/median per instant) and `write_sim_data` writes data/quality.csv. The radius
 error of forward_convergence.jl is the relative RMSE (owner, 2026-11-09), and the sweep takes `element_shape`.
+Optimization back (owner, 2026-11-12; c24b2b9): `src/optimization/` (cost_functions, smearOptimize = `fit_model`,
+window_estimation) and test/{cost_functions,stokes_optimization,tikhonov}_test.jl copied unchanged from realtime
+d19ff68, included after run_example.jl, exports as on realtime; the "Optimization" section below applies here again.
+Not brought back: replicate statistics (analysis/experiment_tree.jl, statistical_analysis.jl), experiments/paper_1
+(pipeline/metrics/figures, the scripts that call `fit_model`/`estimate_window`), PostProcess's noise/outlier helpers.
+`Pkg.test()` 98093: all pass except Aqua stale deps (CurveFit/Dierckx, pre-existing).
 
 ## Branch `features/linear_elasticity` (2026-10-15) — read this first when on it
 

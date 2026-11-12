@@ -2376,3 +2376,20 @@ of the volumes as well."
   of the median's drop is the global flattening, not local distortion (inferred). h end: observed 20.30, Tet2 20.49,
   Hex2 20.41 vs GT 19.999. ms/step 42.6 / 16.2 / 17.5 incl. quality.
 - No remeshing threshold decided. Proposed test (not done): regenerate mid-run and compare h(t) with the unremeshed run.
+
+## 2026-11-12 — optimization code restored on `features/volume_update` (owner: "cherrypick them and add to optimization folder")
+
+- Removed from this line by cc86cbf (linear_elasticity strip-down); `src/optimization/` was an empty folder here.
+  No literal cherry-pick: the commits that wrote these files also touched Stokes/PostProcess code that this branch
+  re-ported differently on 2026-11-05. Took the files from realtime HEAD (d19ff68) with `git checkout -- <paths>`,
+  unchanged: cost_functions.jl, smearOptimize.jl, window_estimation.jl + the three tests. c24b2b9.
+- Dependency check before copying: every function the three files call is defined on this branch (scripted diff of
+  definitions realtime vs volume_update); their usings (ArgCheck, NearestNeighbors, Plots) are deps already.
+  Included after solver/run_example.jl (realtime had them before geometries/solver; order does not matter, only
+  functions). Docs: api.md never listed them (missing_docs is warnonly), nothing to add.
+- Committed with the uncommitted 2026-11-09 mesh_quality work left out (only the optimization hunks of
+  src/smearFEM.jl staged via `git apply --cached --unidiff-zero`).
+- `Pkg.test()` (sandbox depot): 98093, cost_functions 34, stokes_optimization 93868, tikhonov 41 (= the 2026-09-19
+  baselines); 1 fail = Aqua stale deps CurveFit/Dierckx, pre-existing.
+- Not restored (would need asking): replicate statistics in src/analysis, experiments/paper_1 (the callers of
+  fit_model/estimate_window), experiments/model_optimization, PostProcess's add_noise/outlier helpers.
