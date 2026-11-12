@@ -2393,3 +2393,31 @@ of the volumes as well."
   baselines); 1 fail = Aqua stale deps CurveFit/Dierckx, pre-existing.
 - Not restored (owner, 2026-11-12: "we do not need them for now"): replicate statistics in src/analysis, experiments/paper_1 (the callers of
   fit_model/estimate_window), experiments/model_optimization, PostProcess's add_noise/outlier helpers.
+
+## 2026-11-12 (later) — costs in 2D and 3D; SignedDistanceCost removed; the paper-2 gated cost
+
+- b254f7c: every cost takes 2 × n or 3 × n frames (n × d read too; a frame of 2–3 points is read as d × n). Residuals
+  stacked coordinate by coordinate; divisors kept (length(pairs) = 2·n_pairs, Chamfer 4), so a 2D contour lifted to z = 0
+  costs exactly the same. fit_model: 3D observations → side-surface nodes + their 3D sensitivities, no projection
+  (`_simulate_contours(model, scene, conditions, obs)`, `_point_dim`). Test: fit_model_3d_test.jl recovers θ_gt = (100,100)
+  from (70,130) with :gn, :lm, :gn_tikhonov at rtol 1e-3.
+- A point-to-plane variant was built first and fitted its plane through the neighbours' CENTROID: on a coarse curved
+  sample (r 25, ~6 mm spacing) the centroid lies inside the surface, cost ≠ 0 at θ_gt, the fit ran to β = 1e12. Plane
+  through the matched point fixed it. Then the owner removed SignedDistanceCost entirely (bb960eb; never used).
+- FieldCost (r_i = φ_s(x_i), Bylow 2013) proposed and REJECTED by the owner: under probe contact NaN in φ_s means
+  unobserved (occluded) or deep inside, not "far", so clamping NaN to μ biases the fit. The handoff (§2.6) had already
+  decided the cost; check claude_docs/handoff.md before proposing estimation-method changes.
+- 83e8b1b `GatedClosestPointCost(; patch, max_angle_deg)`: per node the closest observed point inside a cube of edge
+  `patch` (inrange on the ball through the cube's corners, then the box test; the nearest point overall can lie outside
+  the cube while a farther one is inside), kept iff dot(n̂, n_m) ≥ cos(max_angle)·|n̂||n_m| (false for NaN). Owner:
+  cube 5×5×5 mm instead of the handoff's radius L; 5°; tune by trial and error; skip frames without pairs; accept the
+  re-pairing risk; side nodes now, top surface with the indentation model.
+- FE normals `_side_normals(model, X)`: ∂V/∂x_a = Σ w det J J⁻ᵀ∇ξN_a, sign from the total signed volume (Gmsh det J < 0).
+  Needs no face lists (gmsh cylinders read the Lateral faces but never store IEN_sides; structured meshes have none).
+  Off the rims, cos to radial > 0.999 on the Hex2 ne 6 cylinder.
+- Occlusion test: hiding the side nodes with y > c + 10 (846 of 2448 pairs over 6 frames) still recovers θ_gt at 1e-3;
+  log line "kept 1602 of 2448 node pairs".
+- Pkg.test() 98139: all pass except Aqua stale deps (CurveFit/Dierckx, pre-existing). Sandbox: Pkg's registry update is
+  blocked (pkg.julialang.org), harmless.
+- Open: the observed side currently = φ_s crossings + normals; φ_m (combine_fields) is not in perception's per-step driver
+  yet, so the contact boundary under the probe is not in the observations. Patch/angle on real data: trial and error.

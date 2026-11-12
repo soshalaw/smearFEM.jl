@@ -79,6 +79,18 @@ d19ff68, included after run_example.jl, exports as on realtime; the "Optimizatio
 Not brought back: replicate statistics (analysis/experiment_tree.jl, statistical_analysis.jl), experiments/paper_1
 (pipeline/metrics/figures, the scripts that call `fit_model`/`estimate_window`), PostProcess's noise/outlier helpers.
 `Pkg.test()` 98093: all pass except Aqua stale deps (CurveFit/Dierckx, pre-existing).
+2D and 3D (2026-11-12, b254f7c, bb960eb, 83e8b1b): frames are 2 × n contours, 3 × n points, or objects with `points`
+and `normals` (`(; points, normals)`, a `PerceptionStep`). `fit_model` takes the 3D path when the observations are
+3D: side-surface nodes (`mesh_u.side_nodes`) with outward normals from ∂V/∂x (`_side_normals`, volume elements
+only, any mesh type), no camera. Divisors unchanged, so a 2D contour at z = 0 costs the same in 3D. SignedDistanceCost
+removed (owner: never used). **Paper-2 estimation cost = `GatedClosestPointCost(; patch, max_angle_deg)`** (handoff
+§2.6): closest observed point inside a CUBE patch centred on the node (owner changed the handoff's radius L to a
+5×5×5 mm patch), kept only if normals agree within max_angle_deg (owner's start: 5 mm, 5°; tune by trial and error,
+both required); NaN observed normals never kept; unpaired nodes excluded (occlusions); paper-1 normalization over
+kept pairs; frame with no pair skipped + @warn; `@info` kept-pair count per GN iteration. Pairs re-made at every
+evaluation (owner accepted the risk that a trial step lowers the cost by losing pairs). Side nodes only for now
+(owner: widen to the top surface with the indentation model). Rejected the same day: `FieldCost` (residual = φ_s at
+the node): NaN in φ_s means "no information" under probe occlusion and deep inside, not "far" (owner).
 
 ## Branch `features/linear_elasticity` (2026-10-15) — read this first when on it
 
@@ -344,7 +356,7 @@ Struct fields are pulled into local variables with `@unpack` before entering a h
 (`fit_model`, dispatched by `method=:gn`/`:lm`, plus a Tikhonov-regularized `:gn_tikhonov`
 variant), using the analytic `∂q/∂η`, `∂q/∂β` sensitivities the forward solve produces rather than
 finite differences. Costs live in `src/optimization/cost_functions.jl` and are residual-based
-(`ClosestPointCost`, `ChamferCost`, `SignedDistanceCost`) — a scalar metric can't be used directly
+(`ClosestPointCost`, `ChamferCost`, `GatedClosestPointCost`) — a scalar metric can't be used directly
 as an optimization cost; adding a new one means writing a `_residuals` method, not a scalar metric.
 
 Internal helpers there are `_`-prefixed as of 2026-09-17: `_armijo_line_search`,
