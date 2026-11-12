@@ -178,6 +178,97 @@ using smearFEM, LinearAlgebra, Random, Test
         @test_throws ArgumentError contour_cost(sim, lift.(obs))
     end
 
+    @testset "GatedClosestPointCost" begin
+        # Observed: a 1 mm grid on the plane z = 0, normals +z. Simulated nodes sit 0.3 mm above
+        # grid points, normals +z, so every accepted pair has residual (0, 0, 0.3).
+        g = 0.0:1.0:20.0
+        plane = reduce(hcat, [[x, y, 0.0] for x in g for y in g])
+        up(n) = repeat([0.0, 0.0, 1.0], 1, n)
+        obs_f = (; points=plane, normals=up(size(plane, 2)))
+        gate = GatedClosestPointCost(; patch=5.0, max_angle_deg=5.0)
+        q = reduce(hcat, [[x, y, 0.3] for x in 5.0:2.0:15.0 for y in 5.0:2.0:15.0])
+        n = size(q, 2)
+
+        @testset "accepted pairs: paper-1 normalization over them only" begin
+            c, _ = contour_cost([(; points=q, normals=up(n))], [obs_f]; cost=gate)
+            @test c[1] ≈ 0.3^2 / 4                     # uᵀu/(2·2n_acc)
+        end
+
+        @testset "a node with no observed point inside its patch is excluded" begin
+            far = hcat(q, [10.0, 10.0, 2.6])           # 2.6 mm above the plane: outside ±2.5
+            c, _ = contour_cost([(; points=far, normals=up(n + 1))], [obs_f]; cost=gate)
+            @test c[1] ≈ 0.3^2 / 4                     # unchanged: the far node does not count
+            cp, _ = contour_cost([far], [plane])
+            @test cp[1] > c[1]                         # the ungated cost does count it
+        end
+
+        @testset "the patch is a cube, and the closest point inside it is taken" begin
+            node = (; points=reshape([0.0, 0.0, 0.0], 3, 1), normals=up(1))
+            # (2.4, 2.4, 2.4) is 4.16 mm away but inside the cube; (2.6, 0, 0) is nearer but outside.
+            pts = [2.4 2.6; 2.4 0.0; 2.4 0.0]
+            c, _ = contour_cost([node], [(; points=pts, normals=up(2))]; cost=gate)
+            @test c[1] ≈ 3 * 2.4^2 / 4
+            # (2.0, 0, 0) inside and nearer than (2.4, 2.4, 2.4): the nearer one wins.
+            pts2 = [2.4 2.0; 2.4 0.0; 2.4 0.0]
+            c2, _ = contour_cost([node], [(; points=pts2, normals=up(2))]; cost=gate)
+            @test c2[1] ≈ 2.0^2 / 4
+        end
+
+        @testset "normals must agree within max_angle_deg" begin
+            tilt(deg) = [sind(deg), 0.0, cosd(deg)]
+            for (deg, kept) in ((4.0, true), (6.0, false), (180.0, false))
+                nq = hcat(up(n), tilt(deg))            # the last node's normal is tilted
+                qq = hcat(q, [10.0, 10.0, 0.5])
+                c, _ = contour_cost([(; points=qq, normals=nq)], [obs_f]; cost=gate)
+                expected = kept ? (n * 0.3^2 + 0.5^2) / (4 * (n + 1)) : 0.3^2 / 4
+                @test c[1] ≈ expected
+            end
+        end
+
+        @testset "an observed point without a normal is never accepted" begin
+            nan_n = up(size(plane, 2))
+            nan_n[:, findfirst(i -> plane[1, i] == 10.0 && plane[2, i] == 10.0, 1:size(plane, 2))] .= NaN
+            qq = hcat(q, [10.0, 10.0, 0.5])
+            c, _ = contour_cost([(; points=qq, normals=up(n + 1))], [(; points=plane, normals=nan_n)];
+                                cost=gate)
+            @test c[1] ≈ 0.3^2 / 4
+        end
+
+        @testset "Jacobian rows come from accepted nodes only" begin
+            far = hcat(q, [10.0, 10.0, 2.6])
+            dq = zeros(3, n + 1, 2)
+            dq[3, :, 1] .= 1.0                         # θ₁ lifts every node
+            dq[1, :, 2] .= 1.0                         # θ₂ slides every node along x
+            _, d, h, pairs = contour_cost([(; points=far, normals=up(n + 1))], [obs_f], [dq]; cost=gate)
+            @test d[1][1] ≈ 0.3 / 2                    # Jᵀu/ndiv = n·0.3/(2n)
+            @test abs(d[1][2]) < 1e-12
+            @test h[1] ≈ [0.5 0.0; 0.0 0.5]            # JᵀJ/ndiv, the far node absent
+            @test size(pairs[1], 1) == n
+        end
+
+        @testset "a frame without accepted pairs is skipped, with a warning" begin
+            none = (; points=reshape([10.0, 10.0, 9.0], 3, 1), normals=up(1))
+            ok = (; points=q, normals=up(n))
+            c = @test_logs (:warn, r"no accepted pairs"i) match_mode=:any contour_cost(
+                [ok, none, ok], [obs_f, obs_f, obs_f]; cost=gate)[1]
+            @test length(c) == 2
+            @test all(c .≈ 0.3^2 / 4)
+        end
+
+        @testset "argument checks" begin
+            @test_throws ArgumentError GatedClosestPointCost(; patch=0.0, max_angle_deg=5.0)
+            @test_throws ArgumentError GatedClosestPointCost(; patch=5.0, max_angle_deg=0.0)
+            @test_throws ArgumentError GatedClosestPointCost(; patch=5.0, max_angle_deg=181.0)
+            @test_throws ArgumentError contour_cost([q], [obs_f]; cost=gate)      # sim frame has no normals
+        end
+
+        @testset "frames with points and normals work for the other costs too" begin
+            c1, _ = contour_cost([(; points=q, normals=up(n))], [obs_f])
+            c2, _ = contour_cost([q], [plane])
+            @test c1 == c2
+        end
+    end
+
     @testset "3D gradients match finite differences" begin
         # A sphere, θ = (radius, x-offset), so ∂p/∂θ is exact: only the residual/Jacobian
         # algebra is under test, as in the 2D testset above.

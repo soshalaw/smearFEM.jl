@@ -31,3 +31,39 @@ fresh() = def_problem(geom, ne, θ0[1], fem..., θ0[2], F, control, visc, sim_ti
         @test isapprox(first(st["β"]), θ_gt[2]; rtol=1e-3)
     end
 end
+
+@testset "side-node normals point radially outward" begin
+    X = pos3D[1]
+    nrm = smearFEM._side_normals(mdl, X)
+    @test size(nrm) == (3, length(side))
+    @test all(c -> isapprox(norm(c), 1.0; atol=1e-12), eachcol(nrm))
+    c = vec(sum(X[1:2, side]; dims=2)) ./ length(side)          # cylinder axis (x-y centre)
+    zs = X[3, side]
+    away = findall(z -> minimum(zs) + 1 < z < maximum(zs) - 1, zs)  # off the rims
+    radial = [X[1:2, side[i]] .- c for i in away]
+    cosines = [dot(nrm[1:2, i], ρ) / norm(ρ) for (i, ρ) in zip(away, radial)]
+    @test minimum(cosines) > 0.999
+    @test maximum(abs.(nrm[3, away])) < 0.05
+end
+
+@testset "fit_model with GatedClosestPointCost" begin
+    gate = GatedClosestPointCost(; patch=5.0, max_angle_deg=5.0)
+    obs_n = [(; points=x[:, side], normals=smearFEM._side_normals(mdl, x)) for x in pos3D]
+
+    m, s = fresh()
+    st = fit_model(m, s, cond, obs_n, copy(θ0); cost=gate)
+    @test isapprox(first(st["η"]), θ_gt[1]; rtol=1e-3)
+    @test isapprox(first(st["β"]), θ_gt[2]; rtol=1e-3)
+
+    # A quarter of the surface hidden (an occluder): its nodes find no observed point in their
+    # patch, drop out, and the rest still identify θ.
+    c = vec(sum(pos3D[1][1:2, side]; dims=2)) ./ length(side)
+    seen(x) = findall(i -> x[2, side[i]] < c[2] + 10.0, eachindex(side))
+    occluded = [(; points=f.points[:, seen(x)], normals=f.normals[:, seen(x)])
+                for (f, x) in zip(obs_n, pos3D)]
+    @test all(f -> size(f.points, 2) < length(side), occluded)
+    m, s = fresh()
+    st = fit_model(m, s, cond, occluded, copy(θ0); cost=gate)
+    @test isapprox(first(st["η"]), θ_gt[1]; rtol=1e-3)
+    @test isapprox(first(st["β"]), θ_gt[2]; rtol=1e-3)
+end

@@ -52,6 +52,34 @@ Hessian conditioning differs from `ClosestPointCost` on the same data.
 struct ChamferCost <: ContourCost end
 
 """
+    GatedClosestPointCost(; patch, max_angle_deg)
+
+Paper 2's estimation cost (handoff §2.6): each simulated surface node is paired with the closest
+observed point inside a cube of edge `patch` [mm] centred on the node, and the pair is kept only if
+the two normals agree within `max_angle_deg`. Nodes without a kept pair are left out, so surface
+nobody saw (the probe's shadow, an occluder) does not pull the fit. Kept pairs are scored as
+[`ClosestPointCost`](@ref) scores its pairs (paper-1 normalization, over kept pairs only).
+
+Frames, simulated and observed, carry `points` and `normals` (3 × n each): a `PerceptionStep`, or
+`(; points, normals)`. An observed point with an undefined (NaN) normal is never kept. Pairs are
+re-made at every evaluation, as in paper 1, so a trial step can lower the cost by losing pairs; the
+number kept is logged at every Gauss-Newton iteration. A frame with no kept pair is skipped, with a
+warning.
+
+`patch` and `max_angle_deg` are tuned by trial and error (owner, 2026-11-12: start at 5 mm, 5°).
+"""
+struct GatedClosestPointCost <: ContourCost
+    patch::Float64
+    max_angle_deg::Float64
+    function GatedClosestPointCost(; patch::Real, max_angle_deg::Real)
+        patch > 0 || throw(ArgumentError("patch must be positive, got $patch"))
+        0 < max_angle_deg <= 180 ||
+            throw(ArgumentError("max_angle_deg must be in (0, 180], got $max_angle_deg"))
+        return new(patch, max_angle_deg)
+    end
+end
+
+"""
     match_points(p_sim::AbstractMatrix{Float64}, p_obs::AbstractMatrix{Float64})
 
 Match each point of `p_sim` to its nearest point in `p_obs` using KDTree spatial indexing.
@@ -79,10 +107,12 @@ end
     _as_points(x) -> Matrix{Float64}
 
 Coerce one frame of points to a d × n_points matrix (d = 2 for contours, 3 for surface
-points), unwrapping a single-element `Vector{Matrix}` wrapper and transposing an
+points), taking the `points` of a frame that has them (e.g. `(; points, normals)`), unwrapping
+a single-element `Vector{Matrix}` wrapper and transposing an
 n_points × d layout. A frame of 2 or 3 points is ambiguous and is read as d × n_points.
 """
 function _as_points(x)
+    hasproperty(x, :points) && return _as_points(x.points)   # a frame with points and normals
     raw = x isa AbstractVector ? x[1] : x   # unwrap Vector{Matrix} wrapper if present
     m = Matrix{Float64}(collect(raw))
     size(m, 1) in (2, 3) && return m
@@ -121,7 +151,12 @@ directions carry different weights folds those into `u` instead and returns the 
 constant that is left.
 """
 function _residuals(::ClosestPointCost, sim_t::AbstractMatrix{Float64}, obs_t::AbstractMatrix{Float64}, du_tdθ)
-    pairs = match_points(sim_t, obs_t)
+    return _pair_residuals(sim_t, obs_t, du_tdθ, match_points(sim_t, obs_t))
+end
+
+# Point-to-point residuals of given (simulated, observed) index pairs.
+function _pair_residuals(sim_t::AbstractMatrix{Float64}, obs_t::AbstractMatrix{Float64}, du_tdθ,
+                         pairs::Matrix{Int})
     s, o = pairs[:, 1], pairs[:, 2]
 
     u     = _stack(sim_t[:, s] .- obs_t[:, o])
@@ -129,6 +164,60 @@ function _residuals(::ClosestPointCost, sim_t::AbstractMatrix{Float64}, obs_t::A
     J     = isnothing(du_tdθ) ? nothing : _stack_jacobian(du_tdθ, s)
 
     return u, J, u_ref, length(pairs), pairs
+end
+
+"""
+    _gated_pairs(cost, sim_t, sim_n, obs_t, obs_n) -> Matrix{Int}
+
+[n_kept × 2] (simulated node, observed point) pairs of [`GatedClosestPointCost`](@ref): the closest
+observed point inside the node's patch, kept when both normals are defined and agree.
+"""
+function _gated_pairs(cost::GatedClosestPointCost,
+                      sim_t::AbstractMatrix{Float64}, sim_n::AbstractMatrix{Float64},
+                      obs_t::AbstractMatrix{Float64}, obs_n::AbstractMatrix{Float64})
+    half = cost.patch / 2
+    min_cos = cosd(cost.max_angle_deg)
+    tree = KDTree(obs_t; leafsize=10)
+    s, o = Int[], Int[]
+    for i in axes(sim_t, 2)
+        x = sim_t[:, i]
+        best, best_d2 = 0, Inf
+        # the ball through the cube's corners holds every point of the cube
+        for j in inrange(tree, x, half * sqrt(size(sim_t, 1)))
+            Δ = obs_t[:, j] .- x
+            maximum(abs, Δ) <= half || continue
+            d2 = sum(abs2, Δ)
+            d2 < best_d2 && ((best, best_d2) = (j, d2))
+        end
+        best == 0 && continue
+        a, b = sim_n[:, i], obs_n[:, best]
+        dot(a, b) >= min_cos * norm(a) * norm(b) || continue   # false for a NaN normal
+        push!(s, i)
+        push!(o, best)
+    end
+    return hcat(s, o)
+end
+
+# A frame's normals, laid out like its points.
+function _frame_normals(f, n::Int)
+    hasproperty(f, :normals) ||
+        throw(ArgumentError("GatedClosestPointCost needs frames with points and normals, " *
+                            "e.g. (; points, normals)"))
+    nrm = _as_points(f.normals)
+    @argcheck size(nrm, 2) == n "A frame needs one normal per point"
+    return nrm
+end
+
+# One frame's residuals; `nothing` when the frame has nothing to score (skipped by the caller).
+# Costs that need more than the points (normals) take the frames themselves.
+_frame_residuals(cost::ContourCost, sim_f, obs_f, sim_t, obs_t, du_tdθ) =
+    _residuals(cost, sim_t, obs_t, du_tdθ)
+
+function _frame_residuals(cost::GatedClosestPointCost, sim_f, obs_f, sim_t, obs_t, du_tdθ)
+    pairs = _gated_pairs(cost, sim_t, _frame_normals(sim_f, size(sim_t, 2)),
+                         obs_t, _frame_normals(obs_f, size(obs_t, 2)))
+    isempty(pairs) && return nothing
+    return _pair_residuals(sim_t, obs_t, du_tdθ, pairs)
 end
 
 function _residuals(::ChamferCost, sim_t::AbstractMatrix{Float64}, obs_t::AbstractMatrix{Float64}, du_tdθ)
@@ -165,15 +254,18 @@ Score simulated contours against observed ones, without derivatives. Used by the
 searches to evaluate a trial step.
 
 # Arguments:
-- `sim_frames::AbstractArray` : Vector of simulation point coordinates [d × n_points for each frame, d = 2 or 3]
-- `obs_frames::AbstractArray` : Vector of observation point coordinates [d × n_points for each frame]
+- `sim_frames::AbstractArray` : Vector of simulation point coordinates [d × n_points for each
+  frame, d = 2 or 3], or frames with `points` and `normals` ([`GatedClosestPointCost`](@ref) needs them)
+- `obs_frames::AbstractArray` : Vector of observation point coordinates [d × n_points for each
+  frame], or such frames
 
 # Keyword Arguments:
 - `outliers::AbstractArray` : Frame indices to skip
 - `cost::ContourCost` : which cost to evaluate (default: [`ClosestPointCost`](@ref))
 
 # Returns:
-- `cost_list::Vector{Float64}` : Mean squared error for each frame
+- `cost_list::Vector{Float64}` : Mean squared error for each scored frame (outliers and frames
+  without accepted pairs are skipped)
 - `[pairsList, norm_cost_list]` : Point correspondences and scale-normalized cost per frame
 """
 function contour_cost(sim_frames::AbstractArray, obs_frames::AbstractArray;
@@ -183,7 +275,7 @@ function contour_cost(sim_frames::AbstractArray, obs_frames::AbstractArray;
     pairsList = []
 
     @argcheck length(sim_frames) == length(obs_frames) "Size of the simulation and observation scenes should be the same"
-    for (frame_idx, (obs_t, _sim_t)) in enumerate(zip(obs_frames, sim_frames))
+    for (frame_idx, (_obs_t, _sim_t)) in enumerate(zip(obs_frames, sim_frames))
 
         if frame_idx in outliers
             @info "Skipping frame $frame_idx as it is marked as an outlier."
@@ -191,10 +283,15 @@ function contour_cost(sim_frames::AbstractArray, obs_frames::AbstractArray;
         end
 
         sim_t = _as_points(_sim_t)
-        obs_t = _as_points(obs_t)
+        obs_t = _as_points(_obs_t)
         @argcheck size(sim_t, 1) == size(obs_t, 1) "Simulated and observed points must have the same dimension (2 or 3)"
 
-        u, _, u_ref, ndiv, pairs = _residuals(cost, sim_t, obs_t, nothing)
+        res = _frame_residuals(cost, _sim_t, _obs_t, sim_t, obs_t, nothing)
+        if isnothing(res)
+            @warn "Frame $frame_idx has no accepted pairs; skipped."
+            continue
+        end
+        u, _, u_ref, ndiv, pairs = res
 
         tcost = u' * u
         push!(cost_list, tcost / (2 * ndiv))
@@ -235,7 +332,8 @@ function contour_cost(sim_frames::AbstractArray, obs_frames::AbstractArray, dud�
     @argcheck length(sim_frames) == length(obs_frames) "Size of the simulation and observation scenes should be the same"
     @argcheck length(sim_frames) == length(dudθ) "Size of the simulation and observation scenes should be the same"
 
-    for (frame_idx, (obs_t, _sim_t, _du_tdθ)) in enumerate(zip(obs_frames, sim_frames, dudθ))
+    scored_nodes = 0
+    for (frame_idx, (_obs_t, _sim_t, _du_tdθ)) in enumerate(zip(obs_frames, sim_frames, dudθ))
 
         if frame_idx in outliers
             @info "Skipping frame $frame_idx as it is marked as an outlier."
@@ -243,7 +341,7 @@ function contour_cost(sim_frames::AbstractArray, obs_frames::AbstractArray, dud�
         end
 
         sim_t  = _as_points(_sim_t)
-        obs_t  = _as_points(obs_t)
+        obs_t  = _as_points(_obs_t)
         du_tdθ = _as_dudθ(_du_tdθ)
 
         @argcheck size(sim_t, 1) == size(obs_t, 1) "Simulated and observed points must have the same dimension (2 or 3)"
@@ -253,7 +351,13 @@ function contour_cost(sim_frames::AbstractArray, obs_frames::AbstractArray, dud�
         mat_nan_inf_check(du_tdθ[:,:,1])
         mat_nan_inf_check(du_tdθ[:,:,2])
 
-        u, Jmat, _, ndiv, pairs = _residuals(cost, sim_t, obs_t, du_tdθ)
+        res = _frame_residuals(cost, _sim_t, _obs_t, sim_t, obs_t, du_tdθ)
+        if isnothing(res)
+            @warn "Frame $frame_idx has no accepted pairs; skipped."
+            continue
+        end
+        u, Jmat, _, ndiv, pairs = res
+        scored_nodes += size(sim_t, 2)
 
         tcost   = u' * u
         dtcost  = Jmat' * u
@@ -267,6 +371,10 @@ function contour_cost(sim_frames::AbstractArray, obs_frames::AbstractArray, dud�
         push!(dcost_list, dmcost)
         push!(dcost2List, dm2cost)
         push!(pairsList, pairs)
+    end
+    if cost isa GatedClosestPointCost
+        kept = sum(p -> size(p, 1), pairsList; init=0)
+        @info "GatedClosestPointCost: kept $kept of $scored_nodes node pairs in $(length(pairsList)) frames"
     end
     return cost_list, dcost_list, dcost2List, pairsList
 end

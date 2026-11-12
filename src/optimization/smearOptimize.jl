@@ -12,7 +12,9 @@ function _simulate_contours(model::Stokes, scene::SqueezeFlow, conditions::Condi
     μ_list, _, _, pos3D, _, _, grad3D = simulate(model, scene, conditions)
     if _point_dim(obs) == 3
         side = model.mesh_u.side_nodes
-        return μ_list, AbstractArray[x[:, side] for x in pos3D], AbstractArray[g[:, side, :] for g in grad3D]
+        bf = BasisFunctionCache(model.mesh_x)
+        frames = [(; points=x[:, side], normals=_side_normals(model, x, bf)) for x in pos3D]
+        return μ_list, frames, AbstractArray[g[:, side, :] for g in grad3D]
     end
     simBorderPts, gradList, _ = project_contours(model, pos3D, conditions; grad3D=grad3D)
     return μ_list, simBorderPts, gradList
@@ -20,6 +22,40 @@ end
 
 # 2 for contours, 3 for surface points.
 _point_dim(obs::AbstractVector) = size(_as_points(first(obs)), 1)
+
+"""
+    _side_normals(model, X, bf=BasisFunctionCache(model.mesh_x)) -> Matrix{Float64}
+
+Outward unit normals (3 × n_side) of the side-surface nodes at node positions `X` (3 × nNodes):
+the direction of ∂V/∂x at each node, since moving a boundary node outward grows the volume. Needs
+only the volume elements, so it works for every mesh type, structured or Gmsh, without face lists.
+"""
+function _side_normals(model::Stokes, X::AbstractMatrix,
+                       bf::BasisFunctionCache=BasisFunctionCache(model.mesh_x))
+    IEN = model.mesh_x.IEN
+    ndim = size(X, 1)
+    dV = zeros(ndim, size(X, 2))
+    coords = zeros(ndim, size(IEN, 1))
+    J = zeros(ndim, ndim)
+    signed_volume = 0.0
+    for e in axes(IEN, 2)
+        for (a, n) in enumerate(view(IEN, :, e)), i in 1:ndim
+            coords[i, a] = X[i, n]
+        end
+        for gp in eachindex(bf.w)
+            mul!(J, coords, bf.ΔN[gp])
+            detJ = det(J)
+            signed_volume += bf.w[gp] * detJ
+            G = bf.w[gp] * detJ * inv(J)'           # ∂(det J)/∂x_a = det J · J⁻ᵀ ∇ξN_a
+            for (a, n) in enumerate(view(IEN, :, e))
+                dV[:, n] .+= G * view(bf.ΔN[gp], a, :)
+            end
+        end
+    end
+    # Gmsh meshes may come with det J < 0 throughout: the total's sign says which way is out.
+    nrm = sign(signed_volume) .* dV[:, model.mesh_u.side_nodes]
+    return nrm ./ sqrt.(sum(abs2, nrm; dims=1))
+end
 
 """
     _armijo_line_search(model, scene, conditions, obsBorderPts, θ_prev, p_damped, ∂d_prev, cost_prev; c=1e-4, max_backtracks=10, outliers=Int[], penalty, ∇penalty)
@@ -33,7 +69,7 @@ cost(θ - α·p) ≤ cost_prev - c·α·∇cost·p
 - `model::Stokes` : Finite element model
 - `scene::SqueezeFlow` : Squeeze flow problem setup
 - `conditions::Conditions` : Simulation conditions and settings
-- `obsBorderPts::Vector{AbstractArray}` : Observed border points
+- `obsBorderPts::AbstractVector` : Observed border points
 - `θ_prev::Vector{Float64}` : Previous parameter values
 - `p_damped::Vector{Float64}` : Damped Newton step direction
 - `∂d_prev::Vector` : Previous gradient of cost
@@ -57,7 +93,7 @@ cost(θ - α·p) ≤ cost_prev - c·α·∇cost·p
 The Armijo test uses the same objective that produced `p_damped`: pass the same
 `penalty`/`∇penalty` here that were used to build the regularized gradient and Hessian.
 """
-function _armijo_line_search(model::Stokes, scene::SqueezeFlow, conditions::Conditions, obsBorderPts::Vector{AbstractArray},
+function _armijo_line_search(model::Stokes, scene::SqueezeFlow, conditions::Conditions, obsBorderPts::AbstractVector,
                             θ_prev::Vector{Float64}, p_damped::Vector{Float64}, ∂d_prev::Vector, cost_prev::Float64;
                             c::Float64=1e-4, max_backtracks::Int=10, outliers::Vector{Int}=Int[],
                             penalty::Function = _ -> 0.0, ∇penalty::Function = θ -> zero(θ),
@@ -136,7 +172,7 @@ No principled descent guarantee like Armijo condition.
 - `model::Stokes` : Finite element model
 - `scene::SqueezeFlow` : Squeeze flow problem setup
 - `conditions::Conditions` : Simulation conditions and settings  
-- `obsBorderPts::Vector{AbstractArray}` : Observed border points
+- `obsBorderPts::AbstractVector` : Observed border points
 - `θ_prev::Vector{Float64}` : Previous parameter values
 - `p_damped::Vector{Float64}` : Damped Newton step direction
 - `cost_prev::Float64` : Previous cost value
@@ -152,7 +188,7 @@ No principled descent guarantee like Armijo condition.
 - `accepted::Bool` : Whether step was accepted
 - `simBorderPts` : Simulated border points at the returned parameters
 """
-function _backtrack_line_search(model::Stokes, scene::SqueezeFlow, conditions::Conditions, obsBorderPts::Vector{AbstractArray},
+function _backtrack_line_search(model::Stokes, scene::SqueezeFlow, conditions::Conditions, obsBorderPts::AbstractVector,
                                θ_prev::Vector{Float64}, p_damped::Vector{Float64}, cost_prev::Float64; outliers::Vector{Int}=Int[],
                                penalty::Function = _ -> 0.0, cost::ContourCost=ClosestPointCost())
     # Simple backtracking line search (original method - kept for reference/comparison).
@@ -321,7 +357,7 @@ and `scene.β` in-place and returns per-iteration histories.
 - `model::Stokes`: mutable Stokes FEM model (reset at each iteration).
 - `scene::SqueezeFlow`: squeeze-flow scenario holding boundary conditions and timing.
 - `conditions::Conditions`: observation conditions (camera matrix and object pose).
-- `obsBorderPts::Vector{AbstractArray}`: observed points per time step: 2D contours or 3D
+- `obsBorderPts::AbstractVector`: observed points per time step: 2D contours or 3D
   surface points (compared with the side-surface nodes).
 - `θ::Vector{Float64}`: initial parameter vector `[η, β]`.
 
@@ -335,7 +371,7 @@ and `scene.β` in-place and returns per-iteration histories.
 - `cost_list::Vector{Float64}`: cost per iteration.
 - `iterList::Vector{Float64}`: iteration indices.
 """
-function _fit_model_GN(model::Stokes, scene::SqueezeFlow, conditions::Conditions, obsBorderPts::Vector{AbstractArray}, θ::Vector{Float64};
+function _fit_model_GN(model::Stokes, scene::SqueezeFlow, conditions::Conditions, obsBorderPts::AbstractVector, θ::Vector{Float64};
                    outliers::Vector{Int}=Int[], line_search_method::Symbol=:armijo,
                    store_border_pts::Bool=false, cost::ContourCost=ClosestPointCost())
     reset_model!(model)
@@ -470,7 +506,7 @@ previous time window) rather than toward zero.
 - `model::Stokes` : mutable Stokes FEM model (reset each iteration).
 - `scene::SqueezeFlow` : squeeze-flow scenario holding boundary conditions and timing.
 - `conditions::Conditions` : observation conditions (camera matrix and object pose).
-- `obsBorderPts::Vector{AbstractArray}` : observed points per time step: 2D contours or 3D
+- `obsBorderPts::AbstractVector` : observed points per time step: 2D contours or 3D
   surface points (compared with the side-surface nodes).
 - `θ::Vector{Float64}` : initial parameter vector `[η, β]`.
 
@@ -493,7 +529,7 @@ previous time window) rather than toward zero.
   `"cost_list"` holds the regularized objective, so values are not comparable across fits
   with different `λ`.
 """
-function _fit_model_GN_tikhonov(model::Stokes, scene::SqueezeFlow, conditions::Conditions, obsBorderPts::Vector{AbstractArray}, θ::Vector{Float64};
+function _fit_model_GN_tikhonov(model::Stokes, scene::SqueezeFlow, conditions::Conditions, obsBorderPts::AbstractVector, θ::Vector{Float64};
                               outliers::Vector{Int}=Int[], λ_scale::Union{Real,AbstractVector{<:Real}}=1.0,
                               θ_p::Vector{Float64}=zeros(length(θ)),
                               Γ::Matrix{Float64}=Matrix{Float64}(I, length(θ), length(θ)) ./ abs.(θ),
@@ -638,7 +674,7 @@ end
 
 """
     fit_model_LM(model::Stokes, scene::SqueezeFlow, conditions::Conditions,
-                 obsBorderPts::Vector{AbstractArray}, θ::Vector{Float64};
+                 obsBorderPts::AbstractVector, θ::Vector{Float64};
                  outliers::Vector{Int}=Int[], λ::Float64=1e-3)
 
 Optimize model parameters using Levenberg-Marquardt algorithm with adaptive damping.
@@ -647,7 +683,7 @@ Optimize model parameters using Levenberg-Marquardt algorithm with adaptive damp
 - `model::Stokes` : Stokes flow model to optimize
 - `scene::SqueezeFlow` : Squeeze flow scene configuration
 - `conditions::Conditions` : Boundary and initial conditions
-- `obsBorderPts::Vector{AbstractArray}` : Observed points per time step: 2D contours (2 × n) or
+- `obsBorderPts::AbstractVector` : Observed points per time step: 2D contours (2 × n) or
   3D surface points, which are compared with the side-surface nodes without the camera
 - `θ::Vector{Float64}` : Initial parameters [η, β]
 - `outliers::Vector{Int}` : Frame indices to skip (default: [])
@@ -661,7 +697,7 @@ Implements adaptive trust-region Levenberg-Marquardt with gain ratio ρ for step
 Decreases λ on accepted steps (→Newton), increases λ on rejected steps (→gradient descent).
 Stops on convergence (relative cost change < 1e-4) or max iterations (100).
 """
-function _fit_model_LM(model::Stokes, scene::SqueezeFlow, conditions::Conditions, obsBorderPts::Vector{AbstractArray}, θ::Vector{Float64};
+function _fit_model_LM(model::Stokes, scene::SqueezeFlow, conditions::Conditions, obsBorderPts::AbstractVector, θ::Vector{Float64};
                       outliers::Vector{Int}=Int[], λ::Float64=1e-3, cost::ContourCost=ClosestPointCost())
                       
     reset_model!(model)
@@ -775,7 +811,7 @@ end
 
 """
     fit_model(model::Stokes, scene::SqueezeFlow, conditions::Conditions,
-              obsBorderPts::Vector{AbstractArray}, θ::Vector{Float64};
+              obsBorderPts::AbstractVector, θ::Vector{Float64};
               outliers::Vector{Int}=Int[], method::Symbol=:gn, kwargs...)
 
 Unified interface for parameter optimization with multiple algorithm selection.
@@ -786,7 +822,7 @@ Dispatches to appropriate optimization method based on `method` parameter.
 - `model::Stokes` : Stokes flow model to optimize
 - `scene::SqueezeFlow` : Squeeze flow scene configuration
 - `conditions::Conditions` : Boundary and initial conditions
-- `obsBorderPts::Vector{AbstractArray}` : Observed points per time step: 2D contours (2 × n) or
+- `obsBorderPts::AbstractVector` : Observed points per time step: 2D contours (2 × n) or
   3D surface points, which are compared with the side-surface nodes without the camera
 - `θ::Vector{Float64}` : Initial parameters [η, β]
 - `outliers::Vector{Int}` : Frame indices to skip (default: [])
@@ -830,7 +866,7 @@ result_bt = fit_model(model, scene, conditions, obs_pts, θ_init;
                       method=:gn, line_search_method=:backtrack)
 ```
 """
-function fit_model(model::Stokes, scene::SqueezeFlow, conditions::Conditions, obsBorderPts::Vector{AbstractArray}, θ::Vector{Float64};
+function fit_model(model::Stokes, scene::SqueezeFlow, conditions::Conditions, obsBorderPts::AbstractVector, θ::Vector{Float64};
                    outliers::Vector{Int}=Int[], method::Symbol=:gn, kwargs...)
 
     # Validate method parameter
