@@ -5,12 +5,21 @@ using ArgCheck
 # Contour cost functions (`match_points`, `contour_cost`, the `ContourCost` types and their
 # residuals) live in `optimization/cost_functions.jl`, included before this file.
 
-# Plate displacement, simulated contours and their sensitivities: what every fit compares.
-function _simulate_contours(model::Stokes, scene::SqueezeFlow, conditions::Conditions)
+# Plate displacement, simulated points and their sensitivities: what every fit compares. The
+# observations choose the kind: 2D ones are image contours (camera projection), 3D ones are
+# surface points, compared with the side-surface nodes directly (no camera).
+function _simulate_contours(model::Stokes, scene::SqueezeFlow, conditions::Conditions, obs::AbstractVector)
     μ_list, _, _, pos3D, _, _, grad3D = simulate(model, scene, conditions)
+    if _point_dim(obs) == 3
+        side = model.mesh_u.side_nodes
+        return μ_list, AbstractArray[x[:, side] for x in pos3D], AbstractArray[g[:, side, :] for g in grad3D]
+    end
     simBorderPts, gradList, _ = project_contours(model, pos3D, conditions; grad3D=grad3D)
     return μ_list, simBorderPts, gradList
 end
+
+# 2 for contours, 3 for surface points.
+_point_dim(obs::AbstractVector) = size(_as_points(first(obs)), 1)
 
 """
     _armijo_line_search(model, scene, conditions, obsBorderPts, θ_prev, p_damped, ∂d_prev, cost_prev; c=1e-4, max_backtracks=10, outliers=Int[], penalty, ∇penalty)
@@ -75,7 +84,7 @@ function _armijo_line_search(model::Stokes, scene::SqueezeFlow, conditions::Cond
         
         model.η = [θ_trial[1]]
         scene.β = [θ_trial[2]]
-        μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions)
+        μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions, obsBorderPts)
         
         # Use cost-only version during line search (fast)
         simBorderPts_accepted = simBorderPts
@@ -106,7 +115,7 @@ function _armijo_line_search(model::Stokes, scene::SqueezeFlow, conditions::Cond
     # Fallback: compute gradients/Hessians for final trial (even if rejected)
     model.η = [θ_trial[1]]
     scene.β = [θ_trial[2]]
-    μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions)
+    μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions, obsBorderPts)
     d_trial, ∂d, ∂2d, pairs = contour_cost(simBorderPts, obsBorderPts, gradList, outliers=outliers, cost=cost)
     simBorderPts_accepted = simBorderPts
     
@@ -158,7 +167,7 @@ function _backtrack_line_search(model::Stokes, scene::SqueezeFlow, conditions::C
     _val_check(θ_trial)
     model.η = [θ_trial[1]]
     scene.β = [θ_trial[2]]
-    μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions)
+    μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions, obsBorderPts)
     
     # Use cost-only version first (fast)
     d_trial_costs, _ = contour_cost(simBorderPts, obsBorderPts, outliers=outliers, cost=cost)
@@ -180,7 +189,7 @@ function _backtrack_line_search(model::Stokes, scene::SqueezeFlow, conditions::C
     _val_check(θ_trial)
     model.η = [θ_trial[1]]
     scene.β = [θ_trial[2]]
-    μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions)
+    μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions, obsBorderPts)
     
     # Use cost-only version first (fast)
     d_trial_costs, _ = contour_cost(simBorderPts, obsBorderPts, outliers=outliers, cost=cost)
@@ -312,7 +321,8 @@ and `scene.β` in-place and returns per-iteration histories.
 - `model::Stokes`: mutable Stokes FEM model (reset at each iteration).
 - `scene::SqueezeFlow`: squeeze-flow scenario holding boundary conditions and timing.
 - `conditions::Conditions`: observation conditions (camera matrix and object pose).
-- `obsBorderPts::Vector{AbstractArray}`: observed 2D contour points per time step.
+- `obsBorderPts::Vector{AbstractArray}`: observed points per time step: 2D contours or 3D
+  surface points (compared with the side-surface nodes).
 - `θ::Vector{Float64}`: initial parameter vector `[η, β]`.
 
 # Keyword Arguments
@@ -341,9 +351,9 @@ function _fit_model_GN(model::Stokes, scene::SqueezeFlow, conditions::Conditions
     simBorderPtsList::Vector{Any} = Any[]
     
     @info "Initializing simulation with η: $(round(θ[1], sigdigits=4)), β: $(round(θ[2], sigdigits=4))"
-    μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions)
+    μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions, obsBorderPts)
 
-    @debug begin
+    _point_dim(obsBorderPts) == 2 && @debug begin
         path = joinpath(get_scratch_dir(), "optimization_animation")
         animate_fields(filepath=path, sim_border_nodes_2d=simBorderPts, obs_border_nodes_2d=obsBorderPts)
         "Saved optimization animation to $path"
@@ -460,7 +470,8 @@ previous time window) rather than toward zero.
 - `model::Stokes` : mutable Stokes FEM model (reset each iteration).
 - `scene::SqueezeFlow` : squeeze-flow scenario holding boundary conditions and timing.
 - `conditions::Conditions` : observation conditions (camera matrix and object pose).
-- `obsBorderPts::Vector{AbstractArray}` : observed 2D contour points per time step.
+- `obsBorderPts::Vector{AbstractArray}` : observed points per time step: 2D contours or 3D
+  surface points (compared with the side-surface nodes).
 - `θ::Vector{Float64}` : initial parameter vector `[η, β]`.
 
 # Keyword Arguments
@@ -509,9 +520,9 @@ function _fit_model_GN_tikhonov(model::Stokes, scene::SqueezeFlow, conditions::C
     simBorderPtsList::Vector{Any} = Any[]
     
     @info "Initializing simulation with η: $(round(θ[1], sigdigits=4)), β: $(round(θ[2], sigdigits=4))"
-    μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions)
+    μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions, obsBorderPts)
 
-    @debug begin
+    _point_dim(obsBorderPts) == 2 && @debug begin
         path = joinpath(get_scratch_dir(), "optimization_animation")
         animate_fields(filepath=path, sim_border_nodes_2d=simBorderPts, obs_border_nodes_2d=obsBorderPts)
         "Saved optimization animation to $path"
@@ -636,7 +647,8 @@ Optimize model parameters using Levenberg-Marquardt algorithm with adaptive damp
 - `model::Stokes` : Stokes flow model to optimize
 - `scene::SqueezeFlow` : Squeeze flow scene configuration
 - `conditions::Conditions` : Boundary and initial conditions
-- `obsBorderPts::Vector{AbstractArray}` : Observed border point coordinates
+- `obsBorderPts::Vector{AbstractArray}` : Observed points per time step: 2D contours (2 × n) or
+  3D surface points, which are compared with the side-surface nodes without the camera
 - `θ::Vector{Float64}` : Initial parameters [η, β]
 - `outliers::Vector{Int}` : Frame indices to skip (default: [])
 - `λ::Float64` : Initial damping parameter (default: 1e-3)
@@ -662,7 +674,7 @@ function _fit_model_LM(model::Stokes, scene::SqueezeFlow, conditions::Conditions
     iterList::Vector{Float64} = Float64[]
     
     @info "Initializing simulation with η: $(round(θ[1], sigdigits=4)), β: $(round(θ[2], sigdigits=4))"
-    μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions)
+    μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions, obsBorderPts)
     d, ∂d, ∂2d, _ = contour_cost(simBorderPts, obsBorderPts, gradList, outliers=outliers, cost=cost)
     cost_prev::Float64 = sum(d)/length(d)
 
@@ -699,7 +711,7 @@ function _fit_model_LM(model::Stokes, scene::SqueezeFlow, conditions::Conditions
         reset_model!(model)
         model.η = [θ[1]]
         scene.β = [θ[2]]
-        _, simBorderPts, gradList = _simulate_contours(model, scene, conditions)
+        _, simBorderPts, gradList = _simulate_contours(model, scene, conditions, obsBorderPts)
         d, ∂d, ∂2d, _ = contour_cost(simBorderPts, obsBorderPts, gradList, outliers=outliers, cost=cost)
         totd::Float64 = sum(d) / len_d
         
@@ -774,7 +786,8 @@ Dispatches to appropriate optimization method based on `method` parameter.
 - `model::Stokes` : Stokes flow model to optimize
 - `scene::SqueezeFlow` : Squeeze flow scene configuration
 - `conditions::Conditions` : Boundary and initial conditions
-- `obsBorderPts::Vector{AbstractArray}` : Observed border point coordinates
+- `obsBorderPts::Vector{AbstractArray}` : Observed points per time step: 2D contours (2 × n) or
+  3D surface points, which are compared with the side-surface nodes without the camera
 - `θ::Vector{Float64}` : Initial parameters [η, β]
 - `outliers::Vector{Int}` : Frame indices to skip (default: [])
 - `method::Symbol` : Optimization algorithm (default: `:gn`)

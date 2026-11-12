@@ -94,8 +94,8 @@ g, z = results["gn"], results["tikh_λ0"]
     st = results["gn_store"]
     m2, s2 = fresh(); m2.η = [st["η"]]; s2.β = [st["β"]]
     chk, _, _ = project_contours(m2, simulate(m2, s2, cond)[4], cond)
-    @test isapprox(vec(smearFEM._as_2xN(st["simBorderPtsList"][end][1])),
-                   vec(smearFEM._as_2xN(chk[1])); rtol=1e-8)
+    @test isapprox(vec(smearFEM._as_points(st["simBorderPtsList"][end][1])),
+                   vec(smearFEM._as_points(chk[1])); rtol=1e-8)
 end
 println("θ_gt = $θ_gt")
 for (k,v) in sort(collect(results), by=first)

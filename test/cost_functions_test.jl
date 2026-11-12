@@ -156,6 +156,91 @@ using smearFEM, LinearAlgebra, Random, Test
         @test c_un[1] == chamfer_distance_kdtree(a, b)             # opt-out still works
     end
 
+    @testset "3D: a 2D contour lifted to z = 0 costs what it did in 2D" begin
+        # Same divisors in both dimensions, so a λ calibrated on 2D contours keeps its meaning.
+        lift(m)  = vcat(m, zeros(1, size(m, 2)))
+        liftd(d) = cat(d, zeros(1, size(d, 2), size(d, 3)); dims=1)
+        for c in (ClosestPointCost(), ChamferCost())
+            c2, d2, h2, _ = contour_cost(sim, obs, du; cost=c)
+            c3, d3, h3, _ = contour_cost(lift.(sim), lift.(obs), liftd.(du); cost=c)
+            @test c3 ≈ c2
+            @test all(d3 .≈ d2)
+            @test all(h3 .≈ h2)
+        end
+        # n × 3 layout is read like 3 × n
+        a, _ = contour_cost(lift.(sim), lift.(obs))
+        b, _ = contour_cost(permutedims.(lift.(sim)), permutedims.(lift.(obs)))
+        @test a == b
+    end
+
+    @testset "3D: mixing 2D and 3D frames is an error" begin
+        lift(m) = vcat(m, zeros(1, size(m, 2)))
+        @test_throws ArgumentError contour_cost(sim, lift.(obs))
+    end
+
+    @testset "3D SignedDistanceCost is point-to-plane" begin
+        # Observed: a 1 mm grid on a plane. Simulated: points 0.3 mm off the plane and slid
+        # within it by a fraction of the grid. Point-to-plane sees only the 0.3 mm.
+        g = 0.0:1.0:20.0
+        plane = reduce(hcat, [[x, y, 0.0] for x in g for y in g])
+        q = reduce(hcat, [[x + 0.37, y + 0.21, 0.3] for x in 5.0:2.0:15.0 for y in 5.0:2.0:15.0])
+        sd, _ = contour_cost([q], [plane]; cost=SignedDistanceCost())
+        cp, _ = contour_cost([q], [plane]; cost=ClosestPointCost())
+        @test sd[1] ≈ 0.3^2 / 4                  # uᵀu/(2·2n) with u = 0.3 per point
+        @test cp[1] > sd[1]
+
+        # The plane's normal comes from the observed points, not from the z axis.
+        R = [cos(0.4) 0.0 sin(0.4); 0.0 1.0 0.0; -sin(0.4) 0.0 cos(0.4)] *
+            [1.0 0.0 0.0; 0.0 cos(0.7) -sin(0.7); 0.0 sin(0.7) cos(0.7)]
+        sr, _ = contour_cost([R * q], [R * plane]; cost=SignedDistanceCost())
+        @test sr[1] ≈ sd[1]
+
+        # Its Jacobian is nᵀ ∂q/∂θ: moving every point along the normal (θ₁) counts in full,
+        # sliding within the plane (θ₂) not at all.
+        dq = zeros(3, size(q, 2), 2)
+        dq[3, :, 1] .= 1.0
+        dq[1, :, 2] .= 1.0
+        _, dsd, _, _ = contour_cost([q], [plane], [dq]; cost=SignedDistanceCost())
+        @test dsd[1][1] ≈ 0.3 / 2                # Jᵀu/ndiv = n·0.3/(2n)
+        @test abs(dsd[1][2]) < 1e-12
+
+        # Coinciding curved surfaces cost nothing: the plane passes through the matched point,
+        # not through the neighbours' centroid, which lies inside a coarse curved sample.
+        cyl = reduce(hcat, [[25cos(t), 25sin(t), z] for t in range(0, 2π, length=25)[1:24] for z in 0.0:3.3:40.0])
+        sc, _ = contour_cost([cyl], [cyl]; cost=SignedDistanceCost())
+        @test sc[1] < 1e-20
+    end
+
+    @testset "3D gradients match finite differences" begin
+        # A sphere, θ = (radius, x-offset), so ∂p/∂θ is exact: only the residual/Jacobian
+        # algebra is under test, as in the 2D testset above.
+        function sphere(n, r, dx)
+            k = 0:n-1
+            z = 1 .- 2 .* (k .+ 0.5) ./ n            # Fibonacci sphere: near-uniform points
+            ρ = sqrt.(1 .- z .^ 2)
+            φ = π * (3 - sqrt(5)) .* k
+            return permutedims(hcat(dx .+ r .* ρ .* cos.(φ), r .* ρ .* sin.(φ), r .* z))
+        end
+        function sens(n)
+            d = zeros(3, n, 2)
+            d[:, :, 1] = sphere(n, 1.0, 0.0)         # ∂p/∂radius
+            d[1, :, 2] .= 1.0                        # ∂p/∂x-offset
+            return d
+        end
+
+        θ, hstep = [97.0, 3.0], 1e-5
+        for c in (ClosestPointCost(), ChamferCost())
+            ref = sphere(6000, 100.0, 0.0)
+            C(p) = contour_cost([sphere(300, p[1], p[2])], [ref]; cost=c)[1][1]
+            _, dc, _, _ = contour_cost([sphere(300, θ[1], θ[2])], [ref], [sens(300)]; cost=c)
+            g_fd = map(eachindex(θ)) do i
+                e = zeros(length(θ)); e[i] = hstep * abs(θ[i])
+                (C(θ .+ e) - C(θ .- e)) / (2e[i])
+            end
+            @test isapprox(vec(dc[1]), g_fd; rtol=1e-5)
+        end
+    end
+
     @testset "outlier frames are skipped" begin
         for c in (ClosestPointCost(), ChamferCost())
             full, _    = contour_cost(sim, obs; cost=c)

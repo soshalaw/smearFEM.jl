@@ -1,5 +1,6 @@
-# Contour cost functions: how a simulated contour is scored against an observed one, and the
-# derivatives the Gauss-Newton optimizers need from it. Add a cost by writing a `_residuals`
+# Contour cost functions: how simulated points are scored against observed ones, and the
+# derivatives the Gauss-Newton optimizers need from it. Points are 2D (image contours) or 3D
+# (surface points); every cost takes either. Add a cost by writing a `_residuals`
 # method; normalization, per-frame accumulation and outlier skipping are shared.
 #
 # Correspondences come from a nearest-neighbour search and are held fixed while
@@ -16,7 +17,7 @@ using NearestNeighbors
 Abstract supertype for contour cost functions. A subtype is a stateless tag selecting a
 `_residuals` method.
 
-Every cost here is squared (`Δx² + Δy²`, never `√`) — Gauss-Newton needs `uᵀu` for `Jᵀu`
+Every cost here is squared (`Δx² + Δy² (+ Δz²)`, never `√`) — Gauss-Newton needs `uᵀu` for `Jᵀu`
 and `JᵀJ` to be its gradient and Hessian. So none of them equal the same-named metrics in
 `analysis/pointcloud_metrics.jl`, which are rooted for interpretability: compare a cost
 only against another cost.
@@ -70,9 +71,18 @@ the same scale as `ClosestPointCost` and the two are directly comparable; where 
 clamps to an endpoint — only at high curvature relative to the sampling — the normal
 component slightly understates the distance.
 
+In 3D the observed points are a surface sample, not an ordered polyline, so the segment is
+replaced by the tangent plane at the matched observed point `o`: the residual is
+`n̂ᵀ(p_sim − o)`, with `n̂` the normal of the least-squares plane through `o`'s
+`_PLANE_NEIGHBOURS` nearest observed points, held fixed while differentiating (point-to-plane
+ICP). The plane goes through `o`, not the neighbours' centroid, which lies off a curved
+surface and would leave a nonzero cost where the two surfaces coincide.
+
 # Limitations
 The sign is carried by the residual's direction and cancels under `uᵀu`, so the cost value
-matches an unsigned point-to-curve loss; it is the gradient that keeps the orientation.
+matches an unsigned point-to-curve loss; it is the gradient that keeps the orientation. The
+fitted 3D normal has no orientation for the same reason: flipping it flips `u` and `J`
+together, which leaves `Jᵀu` and `JᵀJ` unchanged.
 """
 struct SignedDistanceCost <: ContourCost end
 
@@ -115,8 +125,8 @@ Match each point of `p_sim` to its nearest point in `p_obs` using KDTree spatial
 One-directional; call it twice with the arguments swapped for a symmetric correspondence.
 
 # Arguments:
-- `p_sim::AbstractMatrix{Float64}` : Simulation points matrix of size [2 × n_sim]
-- `p_obs::AbstractMatrix{Float64}` : Observation points matrix of size [2 × n_obs]
+- `p_sim::AbstractMatrix{Float64}` : Simulation points matrix of size [d × n_sim], d = 2 or 3
+- `p_obs::AbstractMatrix{Float64}` : Observation points matrix of size [d × n_obs]
 
 # Returns:
 - `pairs::Matrix{Int64}` : Point pairs array of size [n_sim × 2] where pairs[i,:] = [i, j] matches sim point i to obs point j
@@ -133,23 +143,33 @@ function match_points(p_sim::AbstractMatrix{Float64}, p_obs::AbstractMatrix{Floa
 end
 
 """
-    _as_2xN(x) -> Matrix{Float64}
+    _as_points(x) -> Matrix{Float64}
 
-Coerce one frame of contour points to a 2 × n_points matrix, unwrapping a single-element
-`Vector{Matrix}` wrapper and transposing an n_points × 2 layout.
+Coerce one frame of points to a d × n_points matrix (d = 2 for contours, 3 for surface
+points), unwrapping a single-element `Vector{Matrix}` wrapper and transposing an
+n_points × d layout. A frame of 2 or 3 points is ambiguous and is read as d × n_points.
 """
-function _as_2xN(x)
+function _as_points(x)
     raw = x isa AbstractVector ? x[1] : x   # unwrap Vector{Matrix} wrapper if present
     m = Matrix{Float64}(collect(raw))
-    return size(m, 1) == 2 ? m : Matrix{Float64}(m')
+    size(m, 1) in (2, 3) && return m
+    size(m, 2) in (2, 3) && return Matrix{Float64}(m')
+    throw(ArgumentError("a frame of points must be d × n or n × d with d = 2 or 3, got $(size(m))"))
 end
 
 """
     _as_dudθ(x) -> Array{Float64,3}
 
-Coerce one frame of contour-point sensitivities to a 2 × n_points × n_params array.
+Coerce one frame of point sensitivities to a d × n_points × n_params array.
 """
 _as_dudθ(x) = Array{Float64}(x isa AbstractVector ? x[1] : x)
+
+# Observed neighbours per local plane in the 3D point-to-plane cost; PCL's usual k for normals.
+const _PLANE_NEIGHBOURS = 10
+
+# Residual layout: one coordinate after another (all x, then all y, then all z).
+_stack(Δ::AbstractMatrix) = vec(permutedims(Δ))
+_stack_jacobian(du_tdθ, idx) = reduce(vcat, [du_tdθ[k, idx, :] for k in axes(du_tdθ, 1)])
 
 """
     _residuals(cost, sim_t, obs_t, du_tdθ) -> (u, J, u_ref, ndiv, pairs)
@@ -158,13 +178,15 @@ Build one frame's least-squares pieces for `cost`: the residual `u`, its Jacobia
 matched observation coordinates `u_ref` (for the scale-normalized cost), the normalization
 denominator `ndiv`, and the raw correspondence(s) `pairs`.
 
-`du_tdθ` is 2 × n_sim × n_params, or `nothing` when only the cost is wanted, in which case
-`J` is `nothing` too.
+`sim_t`/`obs_t` are d × n (d = 2 or 3); `du_tdθ` is d × n_sim × n_params, or `nothing` when
+only the cost is wanted, in which case `J` is `nothing` too. Residual components are stacked
+coordinate by coordinate (all x, then all y, then all z).
 
 `ndiv` is whatever divisor completes the cost, applied as `uᵀu/(2·ndiv)`. For
-[`ClosestPointCost`](@ref) that is the number of residual *components*, not pairs —
-`length(pairs) == 2·n_pairs`, a doubling inherited and kept deliberately, since changing it
-would move every recorded cost value and every `λ` calibrated against one. A cost whose
+[`ClosestPointCost`](@ref) that is `length(pairs) == 2·n_pairs` — a doubling inherited and kept
+deliberately, since changing it would move every recorded cost value and every `λ` calibrated
+against one. It stays 2·n_pairs in 3D, so a 2D contour and the same contour at z = 0 cost the
+same. A cost whose
 directions carry different weights folds those into `u` instead and returns the small
 constant that is left.
 """
@@ -172,15 +194,16 @@ function _residuals(::ClosestPointCost, sim_t::AbstractMatrix{Float64}, obs_t::A
     pairs = match_points(sim_t, obs_t)
     s, o = pairs[:, 1], pairs[:, 2]
 
-    u     = [(sim_t[1, s] - obs_t[1, o]); (sim_t[2, s] - obs_t[2, o])]
-    u_ref = [obs_t[1, o]; obs_t[2, o]]
-    J     = isnothing(du_tdθ) ? nothing : [du_tdθ[1, s, :]; du_tdθ[2, s, :]]
+    u     = _stack(sim_t[:, s] .- obs_t[:, o])
+    u_ref = _stack(obs_t[:, o])
+    J     = isnothing(du_tdθ) ? nothing : _stack_jacobian(du_tdθ, s)
 
     return u, J, u_ref, length(pairs), pairs
 end
 
 function _residuals(::SignedDistanceCost, sim_t::AbstractMatrix{Float64}, obs_t::AbstractMatrix{Float64}, du_tdθ)
     pairs = match_points(sim_t, obs_t)
+    size(sim_t, 1) == 3 && return _point_to_plane(sim_t, obs_t, du_tdθ, pairs)
     s, o = pairs[:, 1], pairs[:, 2]
 
     u     = Vector{Float64}(undef, length(s))
@@ -200,6 +223,36 @@ function _residuals(::SignedDistanceCost, sim_t::AbstractMatrix{Float64}, obs_t:
     return u, J, u_ref, length(pairs), pairs
 end
 
+"""
+    _point_to_plane(sim_t, obs_t, du_tdθ, pairs) -> (u, J, u_ref, ndiv, pairs)
+
+The 3D [`SignedDistanceCost`](@ref): each simulated point against the tangent plane at its
+matched observed point, the normal fitted to that point's `_PLANE_NEIGHBOURS` nearest observed
+points.
+"""
+function _point_to_plane(sim_t::AbstractMatrix{Float64}, obs_t::AbstractMatrix{Float64}, du_tdθ,
+                         pairs::Matrix{Int})
+    @argcheck size(obs_t, 2) >= 3 "A plane needs at least 3 observed points"
+    k = min(_PLANE_NEIGHBOURS, size(obs_t, 2))
+    tree = KDTree(obs_t; leafsize=10)
+    s, o = pairs[:, 1], pairs[:, 2]
+
+    u     = Vector{Float64}(undef, length(s))
+    u_ref = Vector{Float64}(undef, length(s))
+    J     = isnothing(du_tdθ) ? nothing : Matrix{Float64}(undef, length(s), size(du_tdθ, 3))
+    for (row, (si, oi)) in enumerate(zip(s, o))
+        idx, _ = knn(tree, obs_t[:, oi], k)
+        nb = obs_t[:, idx]
+        c  = vec(sum(nb; dims=2)) ./ k
+        n  = eigen(Symmetric((nb .- c) * (nb .- c)')).vectors[:, 1]   # smallest eigenvalue
+        u[row]     = dot(n, sim_t[:, si] .- obs_t[:, oi])
+        u_ref[row] = dot(n, obs_t[:, oi])
+        isnothing(J) || (J[row, :] = du_tdθ[:, si, :]' * n)
+    end
+    # Same divisor as the 2D cost: see there.
+    return u, J, u_ref, length(pairs), pairs
+end
+
 function _residuals(::ChamferCost, sim_t::AbstractMatrix{Float64}, obs_t::AbstractMatrix{Float64}, du_tdθ)
     fwd = match_points(sim_t, obs_t)   # fwd[:,1] sim index, fwd[:,2] obs index
     rev = match_points(obs_t, sim_t)   # rev[:,1] obs index, rev[:,2] sim index
@@ -215,12 +268,10 @@ function _residuals(::ChamferCost, sim_t::AbstractMatrix{Float64}, obs_t::Abstra
     wf = 1 / sqrt(size(sim_t, 2))
     wr = 1 / sqrt(size(obs_t, 2))
 
-    u = [wf .* (sim_t[1, fs] - obs_t[1, fo]); wf .* (sim_t[2, fs] - obs_t[2, fo]);
-         wr .* (sim_t[1, rs] - obs_t[1, ro]); wr .* (sim_t[2, rs] - obs_t[2, ro])]
-    u_ref = [wf .* obs_t[1, fo]; wf .* obs_t[2, fo]; wr .* obs_t[1, ro]; wr .* obs_t[2, ro]]
+    u = [wf .* _stack(sim_t[:, fs] .- obs_t[:, fo]); wr .* _stack(sim_t[:, rs] .- obs_t[:, ro])]
+    u_ref = [wf .* _stack(obs_t[:, fo]); wr .* _stack(obs_t[:, ro])]
     J = isnothing(du_tdθ) ? nothing :
-        [wf .* du_tdθ[1, fs, :]; wf .* du_tdθ[2, fs, :];
-         wr .* du_tdθ[1, rs, :]; wr .* du_tdθ[2, rs, :]]
+        [wf .* _stack_jacobian(du_tdθ, fs); wr .* _stack_jacobian(du_tdθ, rs)]
 
     # The means are already in `u`, so what is left is the ½ of the symmetric Chamfer and
     # the component doubling `ClosestPointCost` divides by: `tcost/(2·4)` puts an identical
@@ -236,8 +287,8 @@ Score simulated contours against observed ones, without derivatives. Used by the
 searches to evaluate a trial step.
 
 # Arguments:
-- `sim_frames::AbstractArray` : Vector of simulation point coordinates [2 × n_points for each frame]
-- `obs_frames::AbstractArray` : Vector of observation point coordinates [2 × n_points for each frame]
+- `sim_frames::AbstractArray` : Vector of simulation point coordinates [d × n_points for each frame, d = 2 or 3]
+- `obs_frames::AbstractArray` : Vector of observation point coordinates [d × n_points for each frame]
 
 # Keyword Arguments:
 - `outliers::AbstractArray` : Frame indices to skip
@@ -261,8 +312,9 @@ function contour_cost(sim_frames::AbstractArray, obs_frames::AbstractArray;
             continue
         end
 
-        sim_t = _as_2xN(_sim_t)
-        obs_t = _as_2xN(obs_t)
+        sim_t = _as_points(_sim_t)
+        obs_t = _as_points(obs_t)
+        @argcheck size(sim_t, 1) == size(obs_t, 1) "Simulated and observed points must have the same dimension (2 or 3)"
 
         u, _, u_ref, ndiv, pairs = _residuals(cost, sim_t, obs_t, nothing)
 
@@ -283,7 +335,7 @@ optimizers need: per frame, `uᵀu`, `Jᵀu` and the Gauss-Newton Hessian `JᵀJ
 # Arguments:
 - `sim_frames::AbstractArray` : Vector of simulation point coordinates
 - `obs_frames::AbstractArray` : Vector of observation point coordinates
-- `dudθ::AbstractArray` : Gradient of simulation points w.r.t. parameters [2 × n_points × n_params per frame]
+- `dudθ::AbstractArray` : Gradient of simulation points w.r.t. parameters [d × n_points × n_params per frame]
 
 # Keyword Arguments:
 - `outliers::AbstractArray` : Frame indices to skip
@@ -312,10 +364,12 @@ function contour_cost(sim_frames::AbstractArray, obs_frames::AbstractArray, dud�
             continue
         end
 
-        sim_t  = _as_2xN(_sim_t)
-        obs_t  = _as_2xN(obs_t)
+        sim_t  = _as_points(_sim_t)
+        obs_t  = _as_points(obs_t)
         du_tdθ = _as_dudθ(_du_tdθ)
 
+        @argcheck size(sim_t, 1) == size(obs_t, 1) "Simulated and observed points must have the same dimension (2 or 3)"
+        @argcheck size(sim_t, 1) == size(du_tdθ, 1) "Points and their sensitivities must have the same dimension"
         @argcheck size(sim_t,2) == size(du_tdθ,2) "Number of the border points and the gradient points should be the same"
 
         mat_nan_inf_check(du_tdθ[:,:,1])
@@ -327,9 +381,9 @@ function contour_cost(sim_frames::AbstractArray, obs_frames::AbstractArray, dud�
         dtcost  = Jmat' * u
         dt2cost = Jmat' * Jmat
 
-        mCost   = tcost/(2*ndiv)  # 1/2m(Σ(√(xi-x_obs)^2+(yi-y_obs)^2))^2 (mean error)
-        dmcost  = dtcost/ndiv     # 1/m(Σ(xi-x_obs)∂x/∂θ_i +(yi-y_obs)∂y/∂θ_i))
-        dm2cost = dt2cost/ndiv    # 1/m(Σ(∂x2/∂2θ_i + ∂y2/∂2θ_i))
+        mCost   = tcost/(2*ndiv)
+        dmcost  = dtcost/ndiv
+        dm2cost = dt2cost/ndiv
 
         push!(cost_list, mCost)
         push!(dcost_list, dmcost)

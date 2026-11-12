@@ -15,4 +15,5 @@ using Aqua
     include("cost_functions_test.jl")
     include("stokes_optimization_test.jl")
     include("tikhonov_test.jl")
+    include("fit_model_3d_test.jl")
 end
