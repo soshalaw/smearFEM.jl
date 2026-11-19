@@ -203,6 +203,10 @@ bags put the specimen on the plate top (Carreau/5: 4.685 mm, perception's `table
   `--table-cut 2` (the wall's lowest 2 mm unobserved, the interior leaks out); without the cut 29 k nodes,
   19 k Tet2, boundary->GT p95 0.06 mm, volume −0.33 %, ~5 s warm (Gmsh ~4.5 s). ParaView export:
   smearPerception `output/mesh_init/mesh_to_vtu.jl` (smearFEM's Tet2 node order = VTK Lagrange tet).
+- **Sharp edges (2026-11-19, [not decided], off):** `mesh_from_field(...; feature_angle=60)` splits the free surface at
+  sharp edges (`_sharp_edge_patches`: spread of triangle normals within 3Δ > feature_angle/4) into surface entities 2, 3, …,
+  so Gmsh puts nodes on the edges; template param `n_free`. Carreau/5 Δ 0.5, 3 mm: rim bevel 0.59 → 0.16 mm median with
+  `uniform_size=true` (+2 % nodes; default sizing +10–38 %). Worst tet 0.25 → 0.03. Details: memory.md 2026-11-19.
 - Tests: `test/mesh_observed_test.jl` (43, incl. noisy fields) + the Gmsh-cap testset in
   `test/mesh_templates_test.jl`; `Pkg.test()` 274/274 (2026-11-01). Not yet run on CI (branch not pushed);
   there every observed-mesh test goes through gmsh_jll 4.15 in-process: `gh workflow run CI.yml --ref

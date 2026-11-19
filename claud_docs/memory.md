@@ -2424,3 +2424,41 @@ of the volumes as well."
 - Same day, owner: "we could do a radius of 5mm as well" → `GatedClosestPointCost(; radius, max_angle_deg)` beside
   `(; patch, ...)`, exactly one (ArgumentError otherwise). A 5 mm radius reaches 5 mm; the 5 mm patch only ±2.5 mm per
   axis. Tests: a point 4.9 mm away is kept by the ball and refused by the cube; 5.2 mm refused by both.
+
+## 2026-11-19 — the FE mesh's bevel at sharp edges; sharp-edge patches for Gmsh ([not decided], off)
+
+Owner: the framework is for any soft-material shape (no rim/side/top node sets); the FE mesh must keep sharp edges,
+without a finer mesh (50 Hz). Measured on Carreau/5 step 0 against its GT, top rim only (z > table + 2 mm; the bottom rim
+of the 11-05 no-cut fields carries table crossings). Scripts and numbers: scratchpad `bevel_vs_edges.py`, not kept.
+- **Zero crossings keep the edge** (owner's point): positions within 0.07 mm (p95) of the GT right at the rim for
+  Δ ≤ 0.5. Their normals lean within ~1 mm of it (median 20–37°, p95 up to 49°; central differences over 2Δ).
+- **Where the bevel comes from** (GT → surface at the rim, median / p95 mm): marching cubes of the closed field (what
+  Gmsh gets) Δ 1: 0.30 / 0.49, Δ 0.5: 0.06 / 0.32; Gmsh's 3 mm mesh of the Δ 1 field: 0.62 / 0.87. Gmsh had no curve at
+  the top rim (top and side were one surface, entity 2), so straight 3 mm element edges cut across it. `_close_field`'s
+  +Δ fill does NOT add to it: it closes gaps and improves the surface (p95 0.66 → 0.49 at Δ 1).
+- Undefined voxels just outside the rim (7–11 % of the voxels within 1 mm, above the top and outside the radius) leave
+  gaps up to ~0.7 mm at every Δ in perception's φ_s. Cause not established (guess: rays past the outline → beyond the cap).
+- **Detecting sharp edges on marching cubes:** a 90° edge becomes ~two 45° steps, so per-edge dihedral angles fail (also
+  why Gmsh's ClassifySurfaces merged the cap into the side on 11-01). The spread of the triangle normals within 3Δ,
+  acos(|Σaₖnₖ|/Σaₖ), separates: rim p5 ≥ 32°, smooth parts max 9.5° (Δ 1) / 13.4° (Δ 0.5).
+- Built: `_sharp_edge_patches(V, T, free; feature_angle, radius, min_area)` (mesh_observed.jl): band = spread >
+  feature_angle/4; the band cuts the free surface into patches; patches < elem_size² join the band; band triangles join
+  the neighbouring patch with the closest normal, front by front. `mesh_from_field(...; feature_angle=nothing)`
+  [not decided, off]: each patch is its own surface entity (2, 3, …), template `observed_tet.geo` takes `n_free`
+  (`Surface Loop {1:n_free+1}`, Free = {2:n_free+1}). Off: mesh bit-identical to before (test cylinder, Δ 0.5, Tet2).
+  Gmsh copes with the side as an annulus patch.
+- Carreau/5, 3 mm Tet2, rim GT → mesh median / p95 / max mm and nodes:
+  | | default sizing off | on | uniform_size off | on |
+  |---|---|---|---|---|
+  | Δ 1 | 0.61/0.86/1.04, 30 517 | 0.40/0.55/0.68, 42 233 | 0.62/1.00/1.35, 21 034 | 0.40/0.58/0.76, 21 988 |
+  | Δ 0.5 | 0.45/0.77/0.97, 32 595 | 0.16/0.37/0.52, 35 885 | 0.59/0.91/1.09, 21 344 | 0.16/0.37/0.52, 21 808 |
+  Default sizing (from the marching-cubes triangles) refines along the new zigzag curve (+38 % nodes at Δ 1);
+  `uniform_size=true` keeps it to +2–5 %. Volume −0.22 … −0.40 % in all. Far from the rim unchanged (p95 0.03–0.04).
+- **Worst tet gets worse with the option:** min quality (6√2V/l_rms³) 0.25 → 0.03 (Δ 0.5 uniform; one element < 0.1),
+  1 % and median unchanged. Likely the zigzag patch boundary. Not fixed (owner's call: smooth the boundary, or Gmsh
+  Netgen optimization).
+- Tests (mesh_observed_test.jl, 72 pass): dome → one patch; cylinder → top and side; mesh with the option: ≥ 40 nodes on
+  the rim, rim gap < half of off, node count within 10 %, positive volumes, entities {1,2} off / {1,2,3} on. Mutation
+  (band threshold ×16) fails 5 of them. Pkg.test(): 98 188 pass, 5 fail = Aqua stale deps + fit_model_3d on fields
+  (both known).
+- Not done: `observed_cylinder_meshes` (Stokes plate variant) unchanged; the 11-13 field work still has no notes entry.
