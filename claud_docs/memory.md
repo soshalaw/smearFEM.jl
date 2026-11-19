@@ -2462,3 +2462,69 @@ of the 11-05 no-cut fields carries table crossings). Scripts and numbers: scratc
   (band threshold ×16) fails 5 of them. Pkg.test(): 98 188 pass, 5 fail = Aqua stale deps + fit_model_3d on fields
   (both known).
 - Not done: `observed_cylinder_meshes` (Stokes plate variant) unchanged; the 11-13 field work still has no notes entry.
+
+## 2026-11-19 (later) — FE mesh conformed to the camera observations ([not decided], off); table-rim kink; Gmsh's environment; 50 Hz
+
+Owner: "the mesh should conform with the camera observations even at sharp edges", at the Hex2-ne-6 size (6.667 mm =
+40/6), at 50 Hz. Then, on the first conform run's VTKs: "it looks fine but creats kinks like this" (a peak at a rim), and
+"improve the mesh iteratively till perfect. Check on the 50HZ REQUIRMENT as well" (owner afk). Field: Carreau/5 step 0,
+Δ 0.5, no table cut. Scripts: scratchpad `bevel/` (evaluate.jl, kinks.py, final_checks.py, h_error.py, env_test.jl), not kept.
+- **Built:** `conform::Bool=false` in `mesh_from_field`, `observed_cylinder_meshes`, `ObservedCylinder` (7th field) and the
+  driver (`single_simulation.jl observed <h5> <size> <sim dir> conform` → folder `..._conform`). `_conform_to_observations!`
+  (mesh_observed.jl) puts every boundary node on the zero crossings (`zero_crossings`, field_crossings.jl): dual contouring's
+  least-squares placement (Ju et al. 2002) along 1 / 2 / 3 directions for a node on 1 / 2 / ≥ 3 patches (face / sharp edge /
+  corner), from crossings within 2Δ (face) or 5Δ (edge, corner: past the bevel) whose normal is within 30° of the patch's FE
+  normal; table and plate nodes move in their plane only; a move that inverts an element is halved up to 4 times, then
+  undone. Patches = per-patch physical groups `Patch<i>` in both templates. conform sets `feature_angle = 60` when unset and
+  `uniform_size = true`; with `curved_boundary` it throws.
+- **The owner's kink was a table-rim node off the table:** node 1 started 0.072 mm above it and sank to −1.42 mm during the
+  squeeze. The plate/table sets came from Gmsh's node sets of the surface groups, and Gmsh puts the rim curves' point nodes
+  in no surface group, so conform moved them like lateral nodes and the BCs (`z == 0`, `z == h`) did not hold them. Fix (both
+  meshers): the in-plane nodes are those of the plate/table faces (`unique(vec(IEN))`), and every node at z = 0 / h is in the
+  sets. Tests that did not catch it: the synthetic cylinder and box have axis-aligned normals, so a free rim node only moves
+  sideways; a bulged side pushes rim nodes INTO the plane, where the clamp to [0, h] hides it. A waisted side (normals tilted
+  away from both planes) fails before the fix; so does the dome's table check.
+- **conform needs uniform sizing:** default sizing (from the marching-cubes triangles) puts small elements across the bevel;
+  moved to the sharp edge they fold: moves halved, rim gaps and slivers left. The driver's first conform run (4128 nodes,
+  default sizing) had a fold > 60° from step 516 (147° at the end, at the plate: corner 638 1.59 mm below the plate, its
+  mid-nodes 0.79 mm). Synthetic Δ 1 plate: default 9 moves halved, rim gap 1.55 → 0.80 mm, worst tet 0.251 → 0.169;
+  uniform 0 halved, gap → 0.0–0.09 mm, worst tet kept (0.233 → 0.233, 0.234 → 0.240). Hence `uniform_size |= conform`.
+- **Conformity** (same 4222-node mesh off → on, default sizing; crossing → FE surface p50/p95/max mm by distance from the true
+  edge): 0–0.5 mm 0.50/0.71/0.75 → 0.05/0.12/0.18; 0.5–1 0.49/0.78/1.14 → 0.08/0.19/0.22; 1–2 0.27/0.55/0.84 → 0.02/0.19/0.23;
+  2–4 0.14/0.36/0.65 → 0.01/0.17/0.19; faces 0.06/0.18/0.43 → 0.003/0.016/0.10 (uniform sizing the same). GT top rim → FE side
+  0.61/0.94/1.08 → 0.06/0.12/0.16 mm. Rim angle at the plate p5/p50/p95 74/81/85° → 89/91/93°, table 73/79/83° → 86/90/91°.
+  Volume 77 688 → 78 540 mm³ (πr²h 78 540). Lateral folds at t = 0 p99/max 12.9/20.5° → 6.8/12.0°.
+- **Final run** (`observed_carreau5_drop_nocut_d0.5_e6.667_conform_v2`, 833 MB, VTKs in data/vtkFiles: geometry, velocity,
+  pressure .pvd): 2900 nodes (P2), 465 (P1), 1612 tets; 961 boundary nodes moved (largest 1.18 mm), 0 halved, 0 undone. Over
+  the squeeze (final_checks.py on the VTUs, ParaView's subdivision-level-1 triangles): lateral fold p99/max 7.6/13.4° at t = 0,
+  21.3/32.5° at the end (2 > 30°, none > 60°); no node above the plate or below the table at any step. Worst mean ratio
+  0.387 → 0.200, volume −0.065 %. The bevelled mesh (4128 nodes) goes 0.23 mm below the table and 0.68 mm above the plate,
+  and (4222-node mesh) folds over at the table rim from step 466 (180°). The old `..._conform` folder (1.1 GB) is the run
+  before the table-rim fix, kept until the owner decides.
+- **h(t) against the GT** (end error, % of the 20.0 mm squeeze): conformed +0.47 mm (2.4 %), exact cylinder r 25 h 40 at the
+  same size +0.49 (2.45 %), bevelled +0.15–0.16 (0.7–0.8 %), bevelled at 3 mm +0.09 (0.43 %). The conformed mesh behaves like
+  the exact geometry: the remaining error is the 6.667 mm discretisation's (over-resistance). The bevelled mesh looked better
+  because its 1.1 % missing volume offset that (inference, not separated by a run).
+- **50 Hz** (`simulate(...; sensitivities=false)`, `Conditions()`, `-O3 --threads=auto`, i7-11800H, quiet; 534 steps):
+  conformed 2900 nodes median 11.4 ms, mean 12.2, p95 20.4, max 83.8, 28 steps > 20 ms; exact cylinder (2555) 9.9 / 10.6 /
+  18.7 / 79.0, 27; bevelled default sizing (4128) 18.6 / 20.1 / 31.6 / 89.9, 79. With sensitivities: 14.5 / 12.5 / 24.6 ms
+  median. Of the conformed run's 28 slow steps, 11 hold a GC (241 of 791 ms; 14 collections, 276 ms in all); the others reach
+  28 ms (the refactorisations, 13–16 ms every 26–43 steps). `mesh_quality` + `mesh_volume` cost 3.2 ms of every step.
+  Verdict: 50 Hz on average and at the median, not as a hard per-step deadline. Single-threaded (`julia --project`, as the
+  earlier evaluations and the driver runs ran) the conformed mesh took 13.8–14.4 ms median. Not done (solver side, owner's call):
+  optional per-step diagnostics, fewer allocations, refactorisation off the critical path.
+- **Gmsh's mesh depended on the inherited environment:** once initialised, Gmsh.jl appends `:<Sys.BINDIR>/` to PATH and sets
+  PYTHONPATH, so the first observed mesh of a session differed (Carreau/5: 4222, then 4128, 4128 nodes). The old runner in one
+  folder, synthetic cylinder: 7052 (before init) / 6985 (padded env) / 7146 (after init) nodes. `_run_gmsh` now runs the CLI
+  in the .geo's folder on relative names with PATH = gmsh's folder, HOME, LANG=C: 7052 all three times (twice). The FOLDER
+  can still change it: the synthetic cylinder gives 7052 in eight `/tmp/claude-1000/jl_XXXXXX` folders, 6985 in longer ones;
+  Carreau/5 gave 4128 in every folder tried. Mechanism not established (guess: ties broken by pointer order inside Gmsh,
+  which the symmetric synthetic input has and a noisy field rarely does). Not ASLR, `prlimit`, or the thread count.
+- **Tests** (mesh_observed_test.jl, 104): new "rim nodes stay on the planes" (waisted side) and the dome's table check (both
+  RED before the fix), "under a plate" checks `uniform_size = 1` in the .geo (RED before), "the mesh does not depend on the
+  environment" (RED with the old runner: 7052 vs 6985). Replaced: "... on the folder or the environment" (unfixable, above).
+  Changed: "sharp-edge patches in the mesh" node-count bound 10 % → 40 %: default sizing gave +19 % outside the sandbox
+  (passed inside); Carreau/5 had +10–38 %, so 10 % held only in some folders. 104/104 in the sandbox and outside.
+  `Pkg.test()` outside the sandbox: 98 220 pass, 5 fail = Aqua stale deps + fit_model_3d on φ_s fields (both known; that
+  test's Hex mesh cache dates from 07-14, so the Gmsh change did not touch it; its fitted values moved with the uncommitted
+  11-13 field work in cost_functions.jl and the tests).

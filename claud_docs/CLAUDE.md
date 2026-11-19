@@ -207,8 +207,17 @@ bags put the specimen on the plate top (Carreau/5: 4.685 mm, perception's `table
   sharp edges (`_sharp_edge_patches`: spread of triangle normals within 3Δ > feature_angle/4) into surface entities 2, 3, …,
   so Gmsh puts nodes on the edges; template param `n_free`. Carreau/5 Δ 0.5, 3 mm: rim bevel 0.59 → 0.16 mm median with
   `uniform_size=true` (+2 % nodes; default sizing +10–38 %). Worst tet 0.25 → 0.03. Details: memory.md 2026-11-19.
-- Tests: `test/mesh_observed_test.jl` (43, incl. noisy fields) + the Gmsh-cap testset in
-  `test/mesh_templates_test.jl`; `Pkg.test()` 274/274 (2026-11-01). Not yet run on CI (branch not pushed);
+- **Conform to the observations (2026-11-19, [not decided], off):** `conform=true` (both observed meshers,
+  `ObservedCylinder`'s 7th field, driver arg `conform` → folder `_conform`) puts every boundary node on the zero crossings
+  (`_conform_to_observations!`: face / edge / corner nodes by dual contouring along 1 / 2 / 3 directions; table and plate
+  nodes in their plane; inverting moves halved, then undone). Sets `feature_angle=60` and `uniform_size=true` (default
+  sizing's small bevel elements fold). Carreau/5 Δ 0.5, 6.667 mm: rim gap 0.61 → 0.06 mm median, rim angle 81° → 91°, no
+  fold > 60° and no node through a plate over the squeeze, 11.4 ms/step median; h(t) end error +0.47 mm (2.4 %, as the
+  exact cylinder; bevelled +0.16). Plate/table node sets come from the face connectivity: Gmsh's rim point nodes are in no
+  surface group (they were the owner's "kink"). Details: memory.md 2026-11-19 (later).
+- Tests: `test/mesh_observed_test.jl` (43, incl. noisy fields; 104 on 2026-11-19 with sharp edges and conform) + the
+  Gmsh-cap testset in `test/mesh_templates_test.jl`; `Pkg.test()` 274/274 (2026-11-01; 2026-11-19: 98 220 pass + the 5
+  known failures, Aqua stale deps and fit_model_3d on φ_s fields). Not yet run on CI (branch not pushed);
   there every observed-mesh test goes through gmsh_jll 4.15 in-process: `gh workflow run CI.yml --ref
   features/volume_update` after the push.
 - Known, deferred (final review 2026-11-01): a specimen wider than the grid by more than the depth cap meshes
@@ -479,6 +488,9 @@ plain `@threads`/`pmap`.
   since May); locally invisible because the CLI path starts a fresh process per mesh. Test the
   API path with `env PATH=/nonexistent <julia> ...`. A fresh mesh can differ between machines
   (Gmsh 4.12 vs 4.15). After the fix CI is green on Ubuntu, Windows and macOS (2026-10-14).
+  Since 2026-11-19 the CLI runs in the .geo's folder with a fixed environment (PATH = gmsh's folder, HOME, LANG=C): Gmsh.jl's
+  initialisation appends to PATH and sets PYTHONPATH, which changed the CLI's meshes mid-session. The folder's path can still
+  change a mesh (seen on a synthetic cylinder, not on Carreau/5): compare meshes built in the same kind of folder.
 - **Force units are kg·mm/s², not newtons**, because the solver works in mm (1 N = 1e3 in these
   units). Several comments in the codebase (`verify_meshes.jl`, `single_simulation.jl`,
   `forward_convergence.jl`, the `optimize_real` docstring) say "N" incorrectly — the numeric
