@@ -26,6 +26,8 @@ mutable struct _Pardiso
     analysed::Bool
     x::Vector{Float64}                  # every solve goes through these two fixed buffers: MKL's
     b::Vector{Float64}                  # results depend on the alignment of its arguments
+    X2::Matrix{Float64}                 # the same for `_solve_pair!`: state and sensitivity as
+    B2::Matrix{Float64}                 # the two columns of one right-hand side
 end
 
 _sparse_lu(K::SparseMatrixCSC{Float64,Int}) = Pardiso.mkl_is_available() ? _Pardiso(K) : _Umfpack(nothing)
@@ -50,7 +52,7 @@ function _Pardiso(K::SparseMatrixCSC{Float64,Int})
     set_iparm!(ps, 13, 1)
     set_iparm!(ps, 34, Pardiso.get_nprocs_mkl())   # fixed thread count: bit-identical repeats
     L = SparseMatrixCSC(n, n, colptr, rowval, zeros(length(rowval)))
-    f = _Pardiso(ps, L, from, false, zeros(n), zeros(n))
+    f = _Pardiso(ps, L, from, false, zeros(n), zeros(n), zeros(n, 2), zeros(n, 2))
     # Pardiso's memory lives outside Julia's heap
     finalizer(f) do f
         f.analysed || return
@@ -93,9 +95,20 @@ end
 _solve!(x::AbstractVector{Float64}, f::_Umfpack, b::AbstractVector{Float64}) =
     lock(() -> ldiv!(x, f.F, b), SPARSE_LU_LOCK)
 
-# x = F \ b and y = F \ c: the Stokes squeeze with its sensitivities. One after the other (the
-# realtime_solver line ran UMFPACK's two at once on a copy of F; Pardiso is the same either way).
-function _solve_pair!(x, y, f::Union{_Pardiso,_Umfpack}, b, c)
+# x = F \ b and y = F \ c: the Stokes squeeze with its sensitivities. Pardiso takes both as one
+# n×2 right-hand side (2.8 ms against 4.0 for two calls at n = 5653).
+function _solve_pair!(x, y, f::_Pardiso, b, c)
+    copyto!(view(f.B2, :, 1), b)
+    copyto!(view(f.B2, :, 2), c)
+    set_phase!(f.ps, Pardiso.SOLVE_ITERATIVE_REFINE)
+    pardiso(f.ps, f.X2, f.A, f.B2)
+    copyto!(x, view(f.X2, :, 1))
+    copyto!(y, view(f.X2, :, 2))
+    return nothing
+end
+
+# UMFPACK one after the other (the realtime_solver line ran them at once on a copy of F)
+function _solve_pair!(x, y, f::_Umfpack, b, c)
     _solve!(x, f, b)
     _solve!(y, f, c)
     return nothing

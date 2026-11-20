@@ -201,4 +201,23 @@ const SQ = smearFEM
         reference = sum(w[g] * abs(det(X[:, IEN[:, e]] * ΔN[g])) for e in axes(IEN, 2) for g in eachindex(w))
         @test mesh_volume(model, cache) ≈ reference rtol=1e-13
     end
+
+    @testset "state and sensitivity solved in one Pardiso call" begin
+        model, scene = problem(F, "force")
+        simulate(model, scene, conditions)
+        sys = SQ._cached_squeeze_system(model, scene)
+        if sys.lu isa SQ._Pardiso
+            n = size(sys.K, 1)
+            b, c = randn(n), randn(n)
+            x, y, x1, y1 = zeros(n), zeros(n), zeros(n), zeros(n)
+            SQ._solve_pair!(x, y, sys.lu, b, c)
+            SQ._solve!(x1, sys.lu, b); SQ._solve!(y1, sys.lu, c)
+            @test x ≈ x1 rtol=1e-12
+            @test y ≈ y1 rtol=1e-12
+            @test sys.lu.X2[:, 1] == x && sys.lu.X2[:, 2] == y      # came through the n×2 buffers
+            x2, y2 = zeros(n), zeros(n)
+            SQ._solve_pair!(x2, y2, sys.lu, b, c)
+            @test x2 == x && y2 == y                                # repeatable
+        end
+    end
 end
