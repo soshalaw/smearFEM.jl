@@ -2597,6 +2597,14 @@ cavities "Store free-space counts", camera test "Static shapes, t = 0". All code
     blob has none (`scripts/element_sizes.jl`, corner edges min / p50 / max, h = 6.67 mm): plain (default sizing, 816 tets)
     3.06 / 6.35 / 10.65, plain uniform and conform (422 tets) 3.5 / 7.7 / 13.5; no tet's mean edge < h/2. The spread is to
     the large side (the uniform meshes' median tet is 1.3× a regular tet of edge h). Picture: `blob/blob_cut_vs_crinkle.png`.
+  - **Uniform interior (owner: "I am talking about internal meshes"):** with conform's uniform sizing only 25 of the blob's
+    422 tets have no corner on the surface (~6 elements across at 6.67 mm), sized 7.6–9.2 mm: Gmsh leaves the interior
+    coarser than elem_size. `/usr/bin/gmsh` 4.12.1 has no Netgen (`Mesh.OptimizeNetgen` and the Frontal 3D algorithm
+    fail); HXT is no more uniform. A BCC lattice embedded inside (cube edge elem_size / 0.911, so the mean tet edge is
+    elem_size; inside the closed field and ≥ 0.5 elem_size from its surface; `Point{…} In Volume{1}`) gives 110 interior
+    tets, all identical (6.67 mm, quality 0.930); all tets p5–p95 5.58–7.95 mm (was 5.91–9.97); 1123 nodes (was 842),
+    worst quality 0.263 (was 0.315), both before conform. Margin 0.75 elem_size: 1021 nodes, worst 0.253. Scratch only
+    (`scripts/interior_uniform.jl`, figure `blob/blob_interior_now_vs_lattice.png`); plan proposed, not implemented.
 - **Correction:** the probe's axis-aligned analytic L-block still has one corner 0.9–1.15 mm off and a 0.005-quality sliver
   after the fix, so that corner was not the group bug (earlier in this session I said it was). The turned one has neither;
   its faces on voxel centres are a guess at the cause, not checked.
