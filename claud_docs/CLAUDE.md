@@ -609,12 +609,22 @@ How `simulate` solves now:
   into a spare `_Pardiso` and runs its numeric factorization on a `Threads.@spawn` task; that step
   still refines against the old `lu`. `_swap_in_background_factor!` swaps the spare in
   `BACKGROUND_SWAP_STEPS = 3` steps later ([not decided]; `fetch` blocks if the task is late), and
-  `steps_since_factor` then starts at 3 because the new factors are that many steps old. The spare
+  `steps_since_factor` then starts at 3 because the new factors are that many steps old. Pardiso
+  still refactorizes synchronously inside a step when refining stops working (`_refactor_now`:
+  ρ > 0.5, or `max_rounds` = 10 rounds); `sys.sync_refactors` counts those and step 1's. The spare
   is created once per system, together with a Pardiso `lu` and factorized at the same K (Pardiso's
   analysis depends on K's values, so handles analysed at different K differ ~8e-16 in the solves;
-  this keeps repeated runs bit-identical). The swap and the discard clear `sys.pending` before
-  `fetch`, so a failed background factorization throws once from the step that waits on it and
-  nothing sticks. `sys.background = false` switches it off (synchronous again); UMFPACK is always
+  this keeps repeated runs bit-identical). Both are made before either is stored: if the spare's
+  first factorization fails, `lu` stays `nothing` and the next call starts over; a background start
+  also needs a spare, else the step takes the synchronous path. The spare costs a second factor in
+  Pardiso's memory, outside Julia's heap (the Carreau/5 factor is 20.4 MB), and one extra
+  factorization on a model's first call (14–15 ms on Carreau/5, alone), even if it never goes stale; it is
+  made with `sys.background = false` too (one code path). Failures: the swap clears `sys.pending`
+  before `fetch`, so a failed background factorization throws from the swap step, `lu` stays as it
+  was and the next call runs normally. A pending task that is discarded (step 1 of the next call, or
+  a synchronous refactorization) is waited for first, then cleared: if it failed, only a `@warn`,
+  as its result is not used; an interrupt during the wait leaves it pending for the next call.
+  `sys.background = false` switches the background off (synchronous again); UMFPACK is always
   synchronous (after > 5 rounds). Counters: `sys.sync_refactors`, `sys.background_refactors`.
   `simulate(...; sensitivities=false)` for prediction only.
 - `mesh_volume` / `mesh_quality` use `_jacobian_det` (a written-out 3×3 determinant) instead of

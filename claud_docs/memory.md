@@ -2674,8 +2674,11 @@ i7-11800H (8 cores / 16 threads, 24 MB cache).
 ## 2026-11-20 (night) — faster squeeze steps: diagnostics, two-RHS solve, background refactorization
 
 Goal (design `specs/2026-11-20-step-cost-design.md`): cheaper `simulate` steps (Stokes squeeze, force control,
-sensitivities on) with the same results. Branch `step-cost` (worktree `.worktrees/step-cost`), commits 85c7276, 79787ca,
-981b947 + da15239; not merged, not pushed.
+sensitivities on) with the same results. Branch `step-cost` (worktree `.worktrees/step-cost`), commits `Diagnostics
+without allocation: written-out 3×3 determinant in mesh_volume / mesh_quality`, `Pardiso: state and sensitivity in one
+solve call`, `[not decided] Stale factorization replaced in the background (L = 3 steps)` + `Background
+refactorization: clear the pending task before waiting on it`, and the final-review fixups (below). Commits are named by
+subject here because the owner-approved squash rewrites their hashes. Not merged, not pushed.
 - **What changed (and why):**
   1. `mesh_volume`/`mesh_quality` use `_jacobian_det`, a written-out 3×3 determinant, instead of `LinearAlgebra.det`
      (it allocated ~1.3 MB per call; the two diagnostics were 23 % of a step and drove the GC pauses).
@@ -2684,8 +2687,10 @@ sensitivities on) with the same results. Branch `step-cost` (worktree `.worktree
      steps later ([not decided]); `sys.background = false` switches it off. Why: the synchronous refactorization made
      a step 28 ms (solve 21 ms) every ~25 steps.
 - **Before/after, measured** (`claud_docs/realtime/step_cost_2026-11-20/phases_c_before_after.log`; Carreau/5, 2900 P2
-  nodes, 535 force-control steps, sensitivities on, `-O3 --threads=auto` = 16 threads, steps 2–535; before = a169f4a in a
-  temporary worktree, after = da15239; runs interleaved in one session, load average at start in brackets):
+  nodes, 535 force-control steps, sensitivities on, `-O3 --threads=auto` = 16 threads, steps 2–535; before = the last
+  commit before the code changes, `notes: accuracy_check.jl fails on a length mismatch`, in a temporary worktree; after =
+  `Background refactorization: clear the pending task before waiting on it`; runs interleaved in one session, load
+  average at start in brackets):
 
   | | before 1 (0.55) | after 1 (3.22) | before 2 (5.19) | after 2 (4.25) |
   |---|---|---|---|---|
@@ -2699,37 +2704,75 @@ sensitivities on) with the same results. Branch `step-cost` (worktree `.worktree
   | rounds per step (median / mean / max) | 1 / 1.1 / 4 | 1 / 1.1 / 4 | 1 / 1.1 / 4 | 1 / 1.1 / 4 |
   | MB per step | 3.40 | 0.51 | 3.40 | 0.51 |
   | steps with GC (ms in all) | 12 (268) | 1 (9) | 13 (252) | 1 (9) |
-  | sync / background refactorizations | 21 / – | 1 / 21 | 21 / – | 1 / 21 |
+  | synchronous refactorizations after step 1 | 21 | 0 | 21 | 0 |
+  | background swaps | – | 21 | – | 21 |
 
+  Refactorizations like for like: before, the steps among 2–535 with `steps_since_factor <= 1` (the old code has no
+  counters); after, the counters' deltas over the whole run (`sync 1`, which is step 1, and 21 swaps). So 21 → 0
+  synchronous refactorizations after step 1.
   Two earlier before runs of the same session (15:08–15:10, load 1.82 and 3.34, 14.5 and 14.7 ms median, 4 and 7 steps
-  > 33 ms) agree with the second before run; the 18.1 ms one was slower with a quiet machine at start (the load rose
-  during it), so machine drift is large, ±20 % on the same code: read the pairs, not single runs. Task 0 baseline
+  > 33 ms) agree with the second before run. The 18.1 ms one was slower although the load average at its start was 0.55.
+  The rise to 3.22 during it is the run's own 16 threads (inferred). Why it was slower is unexplained (not looked into;
+  it was the first run of the final interleaved sequence). So machine drift is large, ±20 % on the same code: read the
+  pairs, not single runs. Task 0 baseline
   (`phases_c_baseline.log`): 15.1 ms median, 15 steps > 33 ms. Headline: median 14.8–18.1 → 9.4–9.8 ms, p95 28–32 →
   15.5–16.5 ms, steps > 33 ms 7–22 → 0–1 of 534 (spec estimate was 12–13 ms median).
 - **Swap steps (measured):** the 21 swap steps have solve median 5.1 ms (max 10.9 and 12.5) against 5.0 / 5.1 on the
   other steps, total 9.7 / 9.9 against 9.4 / 9.7: `fetch` did not wait. No step > 33 ms was a swap step. So L stays 3
   (not tuned; 2 and 4 not tried, because there was nothing to fix). Steps with a task pending at their end: 63 (= 21 × 3),
-  total median 13.3 / 14.1 ms (these steps run the other threads' work beside the factorization: ~4 ms slower); GC inside
-  those windows: 0 steps in run 1, 1 step (9 ms) in run 2, so no stall seen. The one step > 33 ms in the after runs
-  (35.0 ms) is neither a swap nor a pending step (cause not looked into).
+  total median 13.3 / 14.1 ms, ~4 ms above the median step (inferred, not measured: the step's threaded work shares the
+  cores with the factorization); GC inside those windows: 0 steps in run 1, 1 step (9 ms) in run 2, so no stall seen.
+  The one step > 33 ms in the after runs (35.0 ms) is neither a swap nor a pending step (cause not looked into).
+- **GC during a pending window:** Pardiso.jl calls `pardiso` through a plain `ccall` (`src/mkl_pardiso.jl`), which is not
+  GC-safe: Julia 1.13's `@ccall` docstring says only the `gc_safe = true` option "allows the garbage collector to run
+  concurrently with the ccall". So a GC started during a pending window waits for the factorization to return
+  (inferred); the worst case is about the old synchronous step. Seen: 1 GC step (9 ms) in a pending window, no stall.
 - **Accuracy gate (Carreau/5, measured by the Task 3 implementer):** positions 2.97e-11, sensitivities 2.29e-10, plate
-  displacement 1.49e-9 against bars 1e-8 / 1e-6 / 1e-8; h(end) − GT +0.473 mm unchanged.
+  displacement 1.49e-9 against bars 1e-8 / 1e-6 / 1e-8; h(end) − GT +0.473 mm unchanged. Rerun after the final-review
+  fixes (R15, R16): 2.966e-11 / 2.286e-10 / 1.486e-09, h(end) − GT +0.473221 mm, OK, exit 0.
 - **Tests:** `Pkg.test()` 98 470 pass + 5 failures = 98 475 (98 250 before + 220 new squeeze assertions): Aqua stale
   dependencies and 4 × `fit_model with GatedClosestPointCost on φ_s fields`, the known five. Squeeze system 303/303 (was
-  83) at `--threads=auto` and `--threads=1`. `Pkg.test()` needs network access (resolves Aqua): inside the sandbox it
+  83) at `--threads=auto` and `--threads=1`; again 303/303 at both after the final-review fixes. `Pkg.test()` needs network access (resolves Aqua): inside the sandbox it
   fails with a 403 from the proxy, run it outside.
 - **R12 (Pardiso's analysis depends on K's values; measured in Task 3):** the analysis phase scales and matches
   (iparm 11, 13) using K's values, not only the pattern. Handles analysed at different K give solves that differ ~8e-16.
   So `_refactor!` creates the spare together with a Pardiso `lu` (once per system) and factorizes it at the same K; this
-  keeps repeated runs bit-identical. Consequence, already true before: the results of a later `simulate` call depend on
-  the K the system was first analysed at, while repeats of the same call are bit-identical.
-- **R13 (failure path):** the swap and the discard clear the pending task before `fetch`. A failed background
-  factorization throws from the step that waits on it and nothing sticks. If it is discarded at step 1 of the next
-  call, that call throws once and the call after runs normally. Not covered by a test yet.
-- **oneMKL PARDISO documentation:** the reference page could not be read; no statement was found about two handles
-  running at once. Evidence it works: the foreground/background bit-equality test passes, and 4 timed runs + the suite
-  ran without error. Not a guarantee from the vendor.
-- **Open items:** (1) a regression test for the failure path (R13), to propose to the owner; (2) whether L should
+  keeps repeated runs bit-identical. Consequence (inferred), already true before: the results of a later `simulate`
+  call depend on the K the system was first analysed at, while repeats of the same call are bit-identical.
+- **The spare's cost:** a second factor in Pardiso's memory, outside Julia's heap (the Carreau/5 factor is 20.4 MB,
+  evening entry), and one extra factorization on a model's first call (factorize 14–15 ms in isolation, evening entry),
+  even if it never goes stale. It is made with `sys.background = false` too (R17: one code path; the cost is
+  documented, not avoided).
+- **R13 (failure path, swap):** the swap clears the pending task before `fetch`. A failed background factorization
+  throws from the swap step, `lu` stays as it was, and the next call runs normally.
+- **R15 (final review, spare creation):** `_refactor!` makes the Pardiso `lu` and the factorized spare before storing
+  either. Before, a spare whose first factorization failed (Pardiso −2 out of memory, or Ctrl-C) left `lu` set and
+  `spare` empty, and every later call failed at its first stale step (`MethodError: no method matching
+  _copy_values!(::Nothing, ...)`). Now `lu` stays `nothing` and the next call starts over. The background start also
+  requires `sys.spare !== nothing`, else the step takes the synchronous path.
+- **R16 (final review, discard):** `_discard_background_refactor!` (step 1 of the next call, or a synchronous
+  refactorization while a task is pending) waits first, then clears. A failed task only `@warn`s, since its result was
+  going to be dropped; before, it threw `TaskFailedException` at step 1 of the next call, which in `fit_model` aborts a
+  fit with an earlier evaluation's error. An interrupt during the wait leaves the task pending (it may still be writing
+  to the spare); before, it was cleared. R15 and R16 were checked with scratch scripts that fail on the code before the
+  fixes for the reason each tests; no committed test yet (R18).
+- **oneMKL PARDISO documentation (Task 3):**
+  - oneMKL Developer Guide, "Improving Performance with Threading" (fetched),
+    https://www.intel.com/content/www/us/en/docs/onemkl/developer-guide-linux/2025-2/improving-performance-with-threading.html:
+    "Intel® oneAPI Math Kernel Library (oneMKL) is thread-safe, which means that all functions (except the LAPACK
+    deprecated routine ?lacon) work correctly during simultaneous execution by multiple threads." A general statement,
+    not one about PARDISO.
+  - The PARDISO reference page (https://www.intel.com/content/www/us/en/docs/onemkl/developer-reference-c/2025-2/pardiso.html)
+    could not be read. A search engine's summary of it quotes: "do not call the pardiso routine in parallel using the
+    same pt handle" (not checked against the page). Intel staff on the community forum (fetched, 26 Feb 2025,
+    https://community.intel.com/t5/Intel-oneAPI-Math-Kernel-Library/The-wrong-result-when-using-Pardiso-solver-to-solve-linear/m-p/1670458):
+    "Calling oneMKL Pardiso in a parallel region with the same handle pt is not valid usage."
+  - For that reason the design uses separate handles: the task factorizes `spare` while the main thread solves on `lu`.
+    No statement was found about two different handles running at once. Evidence it works: the foreground/background
+    bit-equality test passes, and 4 timed runs + the suite ran without error. Not a guarantee from the vendor.
+- **Open items:** (1) four tests to propose to the owner (R18: none written in the final-review fixes): a unit test that
+  the swap sets `η_factor` from `η_spare`; a failure-path regression test for the swap and the discard; spare-creation
+  failure; `background = false` makes more than one synchronous refactorization; (2) whether L should
   change: not on this machine (no waiting seen); a slower machine or more load may differ; (3) GC inside pending windows:
   none seen in two runs (0 and 1 steps); recheck if a longer run shows a stall; (4) Step 5, owner review of Tasks 1–3 and
   the three commits, is the controller's.
