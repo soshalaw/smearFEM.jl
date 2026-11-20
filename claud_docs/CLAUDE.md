@@ -228,6 +228,8 @@ bags put the specimen on the plate top (Carreau/5: 4.685 mm, perception's `table
   meshes at default settings; with 30 px or raw masks all three do, no inversions; conform: rims and smooth surfaces to
   p95 ≤ 0.11 mm, volume −0.65…+0.36 %, but the L-block's vertical edges stay 0.3–1.3 mm off (open: tilted crossing normals
   near silhouette edges, inferred). Details: memory.md 2026-11-20.
+- **A conform run's `observed.msh` is the mesh before conform:** `_conform_to_observations!` moves the nodes after Gmsh
+  writes the file. View or export the returned mesh, not the file (2026-11-20).
 - Tests: `test/mesh_observed_test.jl` (43, incl. noisy fields; 104 on 2026-11-19 with sharp edges and conform; 121 on
   2026-11-20 with the group, plate and free-count tests) + the
   Gmsh-cap testset in `test/mesh_templates_test.jl`; `Pkg.test()` 274/274 (2026-11-01; 2026-11-19: 98 220 pass + the 5

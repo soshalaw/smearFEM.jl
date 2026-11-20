@@ -2584,6 +2584,14 @@ cavities "Store free-space counts", camera test "Static shapes, t = 0". All code
     normals, so that is the likely cause (inferred, not verified; most vertical edges are some camera's silhouette).
   - Squeeze mesher: the plate error on all three (frustum 29.8 %, blob 8.7 %, L-block 1.1 %: its median column top fell on
     the tall part's bevelled rim, 0.47 mm under its top).
+  - **ParaView files for the blob (owner asked):** `blob/vtk_k30/` (world frame, mm): mesh_plain / mesh_conform.vtu (Tet10,
+    `distance_to_true_surface_mm` on boundary nodes, `tet_quality`), true_surface.vtu, observed_crossings.vtu (`normal`,
+    distance); `blob/blob_closeup.png`; `scripts/blob_vtk.jl`. **Gotcha: a conform run's `observed.msh` holds the nodes
+    before conform** (`_conform_to_observations!` moves them after Gmsh writes it), so both meshes were remade in a scratch
+    folder and checked equal to the saved boundary.obj (control: the plain remake differs from conform's). Free-surface
+    nodes to the true surface p50 / p95 / max: plain 0.12 / 0.38 / 0.59, conform 0.02 / 0.10 / 0.40 mm. Crossings: 139 of
+    18 004 are > 1 mm off (max 3.86), all at table height (z −0.2…0.4 mm) around the foot (radius 18.6–23.7 mm); the
+    Julia distances give perception's `gt_error` p50 / p95 / max exactly.
 - **Correction:** the probe's axis-aligned analytic L-block still has one corner 0.9–1.15 mm off and a 0.005-quality sliver
   after the fix, so that corner was not the group bug (earlier in this session I said it was). The turned one has neither;
   its faces on voxel centres are a guess at the cause, not checked.
