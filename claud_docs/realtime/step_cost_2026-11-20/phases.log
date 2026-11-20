@@ -1,0 +1,246 @@
+Info    : Running '/usr/bin/gmsh observed_cylinder.geo -3 -format msh -order 2 -o observed_cylinder.msh' [Gmsh 4.12.1, 1 node, max. 1 thread]
+Info    : Started on Fri Nov 20 13:01:33 2026
+Info    : Reading 'observed_cylinder.geo'...
+Info    : Reading 'surface.msh'...
+Info    : 47682 nodes
+Info    : 95360 elements
+Info    : Done reading 'surface.msh'
+Info    : Making discrete regions simply connected...
+Info    : Done making discrete regions simply connected
+Info    : Making discrete faces simply connected...
+Info    : Done making discrete faces simply connected
+Info    : Creating topology from mesh...
+Info    : Done creating topology from mesh (Wall 0.110642s, CPU 0.110573s)
+Info    : Creating geometry of discrete curves...
+Info    : Done creating geometry of discrete curves (Wall 0.00114853s, CPU 0.001148s)
+Info    : Creating geometry of discrete surfaces...
+Info    : [  0%] Discrete surface 1 is planar, simplifying parametrization
+Warning : Poor input mesh quality (min gamma = 8.42212e-06) for computing parametrization
+Info    : [ 70%] Discrete surface 3 is planar, simplifying parametrization
+Info    : Done creating geometry of discrete surfaces (Wall 1.93955s, CPU 1.90982s)
+Info    : Reading 'lattice.geo'...
+Info    : Done reading 'lattice.geo'
+Info    : Done reading 'observed_cylinder.geo'
+Info    : Meshing 1D...
+Info    : [  0%] Meshing curve 1 (Discrete curve)
+Info    : [ 50%] Meshing curve 2 (Discrete curve)
+Info    : Done meshing 1D (Wall 0.00832875s, CPU 0.008327s)
+Info    : Meshing 2D...
+Info    : [  0%] Meshing surface 1 (Discrete surface, Frontal-Delaunay)
+Info    : [ 40%] Meshing surface 2 (Discrete surface, Frontal-Delaunay)
+Info    : [ 70%] Meshing surface 3 (Discrete surface, Frontal-Delaunay)
+Info    : Done meshing 2D (Wall 0.332688s, CPU 0.332511s)
+Info    : Meshing 3D...
+Info    : 3D Meshing 1 volume with 1 connected component
+Info    : Tetrahedrizing 361 nodes...
+Info    : Done tetrahedrizing 369 nodes (Wall 0.00227063s, CPU 0.001278s)
+Info    : Reconstructing mesh...
+Info    :  - Creating surface mesh
+Info    :  - Identifying boundary edges
+Info    :  - Recovering boundary
+Info    : Done reconstructing mesh (Wall 0.00473393s, CPU 0.003729s)
+Info    : Found volume 1
+Info    : It. 0 - 0 nodes created - worst tet radius 3.10512 (nodes removed 0 0)
+Info    : 3D refinement terminated (465 nodes total):
+Info    :  - 2 Delaunay cavities modified for star shapeness
+Info    :  - 1 nodes could not be inserted
+Info    :  - 1659 tetrahedra created in 0.00398987 sec. (415802 tets/s)
+Info    : 0 node relocations
+Info    : Done meshing 3D (Wall 0.0146071s, CPU 0.013594s)
+Info    : Optimizing mesh...
+Info    : Optimizing volume 1
+Info    : Optimization starts (volume = 77550.2) with worst = 0.0166558 / average = 0.724268:
+Info    : 0.00 < quality < 0.10 :         8 elements
+Info    : 0.10 < quality < 0.20 :        17 elements
+Info    : 0.20 < quality < 0.30 :        25 elements
+Info    : 0.30 < quality < 0.40 :        36 elements
+Info    : 0.40 < quality < 0.50 :        67 elements
+Info    : 0.50 < quality < 0.60 :       154 elements
+Info    : 0.60 < quality < 0.70 :       301 elements
+Info    : 0.70 < quality < 0.80 :       404 elements
+Info    : 0.80 < quality < 0.90 :       488 elements
+Info    : 0.90 < quality < 1.00 :       159 elements
+Info    : 49 edge swaps, 0 node relocations (volume = 77550.2): worst = 0.135522 / average = 0.74213 (Wall 0.000480385s, CPU 0.00048s)
+Info    : 50 edge swaps, 0 node relocations (volume = 77550.2): worst = 0.304388 / average = 0.742532 (Wall 0.000556689s, CPU 0.000557s)
+Info    : No ill-shaped tets in the mesh :-)
+Info    : 0.00 < quality < 0.10 :         0 elements
+Info    : 0.10 < quality < 0.20 :         0 elements
+Info    : 0.20 < quality < 0.30 :         0 elements
+Info    : 0.30 < quality < 0.40 :        33 elements
+Info    : 0.40 < quality < 0.50 :        64 elements
+Info    : 0.50 < quality < 0.60 :       153 elements
+Info    : 0.60 < quality < 0.70 :       303 elements
+Info    : 0.70 < quality < 0.80 :       404 elements
+Info    : 0.80 < quality < 0.90 :       495 elements
+Info    : 0.90 < quality < 1.00 :       160 elements
+Info    : Done optimizing mesh (Wall 0.0016266s, CPU 0.001623s)
+Info    : Meshing order 2 (curvilinear off)...
+Info    : [  0%] Meshing curve 1 order 2
+Info    : [ 20%] Meshing curve 2 order 2
+Info    : [ 40%] Meshing surface 1 order 2
+Info    : [ 50%] Meshing surface 2 order 2
+Info    : [ 70%] Meshing surface 3 order 2
+Info    : [ 90%] Meshing volume 1 order 2
+Info    : Done meshing order 2 (Wall 0.0052712s, CPU 0.005266s)
+Info    : 2900 nodes 2387 elements
+Info    : Writing 'observed_cylinder.msh'...
+Info    : Done writing 'observed_cylinder.msh'
+Info    : Stopped on Fri Nov 20 13:01:36 2026 (From start: Wall 2.9343s, CPU 2.92008s)
+Info    : Reading '/tmp/jl_cRv6Vb/observed_cylinder.msh'...
+Info    : 8 entities
+Info    : 2900 nodes
+Info    : 2330 elements
+Info    : 3 parametrizations
+Info    : [  0%] Discrete surface 1 is planar, simplifying parametrization
+Info    : [ 40%] Discrete surface 3 is planar, simplifying parametrization
+Info    : Done reading '/tmp/jl_cRv6Vb/observed_cylinder.msh'
+Info    : Clearing all models and views...
+Info    : Done clearing all models and views
+Info    : Running '/usr/bin/gmsh observed_cylinder.geo -3 -format msh -order 2 -o observed_cylinder.msh' [Gmsh 4.12.1, 1 node, max. 1 thread]
+Info    : Started on Fri Nov 20 13:02:10 2026
+Info    : Reading 'observed_cylinder.geo'...
+Info    : Reading 'surface.msh'...
+Info    : 47682 nodes
+Info    : 95360 elements
+Info    : Done reading 'surface.msh'
+Info    : Making discrete regions simply connected...
+Info    : Done making discrete regions simply connected
+Info    : Making discrete faces simply connected...
+Info    : Done making discrete faces simply connected
+Info    : Creating topology from mesh...
+Info    : Done creating topology from mesh (Wall 0.103236s, CPU 0.103198s)
+Info    : Creating geometry of discrete curves...
+Info    : Done creating geometry of discrete curves (Wall 0.00110273s, CPU 0.0011s)
+Info    : Creating geometry of discrete surfaces...
+Info    : [  0%] Discrete surface 1 is planar, simplifying parametrization
+Warning : Poor input mesh quality (min gamma = 8.42212e-06) for computing parametrization
+Info    : [ 70%] Discrete surface 3 is planar, simplifying parametrization
+Info    : Done creating geometry of discrete surfaces (Wall 1.95788s, CPU 1.9311s)
+Info    : Reading 'lattice.geo'...
+Info    : Done reading 'lattice.geo'
+Info    : Done reading 'observed_cylinder.geo'
+Info    : Meshing 1D...
+Info    : [  0%] Meshing curve 1 (Discrete curve)
+Info    : [ 50%] Meshing curve 2 (Discrete curve)
+Info    : Done meshing 1D (Wall 0.00952062s, CPU 0.009523s)
+Info    : Meshing 2D...
+Info    : [  0%] Meshing surface 1 (Discrete surface, Frontal-Delaunay)
+Info    : [ 40%] Meshing surface 2 (Discrete surface, Frontal-Delaunay)
+Info    : [ 70%] Meshing surface 3 (Discrete surface, Frontal-Delaunay)
+Info    : Done meshing 2D (Wall 0.417215s, CPU 0.417101s)
+Info    : Meshing 3D...
+Info    : 3D Meshing 1 volume with 1 connected component
+Info    : Tetrahedrizing 459 nodes...
+Info    : Done tetrahedrizing 467 nodes (Wall 0.00346661s, CPU 0.003466s)
+Info    : Reconstructing mesh...
+Info    :  - Creating surface mesh
+Info    :  - Identifying boundary edges
+Info    :  - Recovering boundary
+Info    : Done reconstructing mesh (Wall 0.00673588s, CPU 0.006735s)
+Info    : Found volume 1
+Info    : It. 0 - 0 nodes created - worst tet radius 3.78222 (nodes removed 0 0)
+Info    : 3D refinement terminated (642 nodes total):
+Info    :  - 6 Delaunay cavities modified for star shapeness
+Info    :  - 4 nodes could not be inserted
+Info    :  - 2443 tetrahedra created in 0.00735676 sec. (332075 tets/s)
+Info    : 0 node relocations
+Info    : Done meshing 3D (Wall 0.0225601s, CPU 0.022551s)
+Info    : Optimizing mesh...
+Info    : Optimizing volume 1
+Info    : Optimization starts (volume = 77677) with worst = 0.00266444 / average = 0.740625:
+Info    : 0.00 < quality < 0.10 :        14 elements
+Info    : 0.10 < quality < 0.20 :        15 elements
+Info    : 0.20 < quality < 0.30 :        33 elements
+Info    : 0.30 < quality < 0.40 :        49 elements
+Info    : 0.40 < quality < 0.50 :        71 elements
+Info    : 0.50 < quality < 0.60 :       191 elements
+Info    : 0.60 < quality < 0.70 :       410 elements
+Info    : 0.70 < quality < 0.80 :       614 elements
+Info    : 0.80 < quality < 0.90 :       762 elements
+Info    : 0.90 < quality < 1.00 :       284 elements
+Info    : 59 edge swaps, 2 node relocations (volume = 77677): worst = 0.287461 / average = 0.755668 (Wall 0.00068183s, CPU 0.000682s)
+Info    : 60 edge swaps, 2 node relocations (volume = 77677): worst = 0.300809 / average = 0.755976 (Wall 0.000795863s, CPU 0.000796s)
+Info    : No ill-shaped tets in the mesh :-)
+Info    : 0.00 < quality < 0.10 :         0 elements
+Info    : 0.10 < quality < 0.20 :         0 elements
+Info    : 0.20 < quality < 0.30 :         0 elements
+Info    : 0.30 < quality < 0.40 :        47 elements
+Info    : 0.40 < quality < 0.50 :        68 elements
+Info    : 0.50 < quality < 0.60 :       188 elements
+Info    : 0.60 < quality < 0.70 :       411 elements
+Info    : 0.70 < quality < 0.80 :       617 elements
+Info    : 0.80 < quality < 0.90 :       776 elements
+Info    : 0.90 < quality < 1.00 :       281 elements
+Info    : Done optimizing mesh (Wall 0.00218048s, CPU 0.002181s)
+Info    : Meshing order 2 (curvilinear off)...
+Info    : [  0%] Meshing curve 1 order 2
+Info    : [ 20%] Meshing curve 2 order 2
+Info    : [ 40%] Meshing surface 1 order 2
+Info    : [ 50%] Meshing surface 2 order 2
+Info    : [ 70%] Meshing surface 3 order 2
+Info    : [ 90%] Meshing volume 1 order 2
+Info    : Done meshing order 2 (Wall 0.00832498s, CPU 0.008313s)
+Info    : 4128 nodes 3359 elements
+Info    : Writing 'observed_cylinder.msh'...
+Info    : Done writing 'observed_cylinder.msh'
+Info    : Stopped on Fri Nov 20 13:02:13 2026 (From start: Wall 3.02778s, CPU 3.01114s)
+Info    : Reading '/tmp/jl_jaqrHA/observed_cylinder.msh'...
+Info    : 8 entities
+Info    : 4128 nodes
+Info    : 3302 elements
+Info    : 3 parametrizations
+Info    : [  0%] Discrete surface 1 is planar, simplifying parametrization
+Info    : [ 40%] Discrete surface 3 is planar, simplifying parametrization
+Info    : Done reading '/tmp/jl_jaqrHA/observed_cylinder.msh'
+Info    : Clearing all models and views...
+Info    : Done clearing all models and views
+[ Info: closed φ_s: 470632 unobserved voxels filled as inside, 904897 as outside, 155103 seen as empty
+[ Info: plate at z = 44.6852 mm (39.9999 mm above the table)
+[ Info: sharp-edge patches: free surface split into 1 patch(es) at edges sharper than 60°
+[ Info: Generated observed_cylinder.geo from observed_cylinder_tet_lattice.geo
+[ Info: Running gmsh CLI: setenv(`/usr/bin/prlimit --as=8206333952 /usr/bin/gmsh observed_cylinder.geo -3 -format msh -order 2 -o observed_cylinder.msh`,["PATH=/usr/bin", "HOME=/home/soshala", "LANG=C"]; dir="/tmp/jl_cRv6Vb")
+[ Info: Mesh generated: /tmp/jl_cRv6Vb/observed_cylinder.msh
+[ Info: conformed to the observations: 961 boundary nodes moved (largest 1.18 mm), 0 halved and 0 undone (inverted elements), 0 without crossings in reach
+[ Info: observed cylinder: h = 39.9999 mm, 2900 nodes (P2), 465 (P1), 1612 tets, 290 plate nodes
+[ Info: [32mSimulating with prescribed force ... | progress: 28.8% of 535 steps| time/iter: 0.015s/iter[39m
+[ Info: [32mSimulating with prescribed force ... | progress: 78.5% of 535 steps| time/iter: 0.016s/iter[39m
+[ Info: [32mSimulating with prescribed force ... | progress: 100.0% of 535 steps| time/iter: 0.017s/iter[39m
+[ Info: [32mSimulating with prescribed force ... | progress: 50.1% of 535 steps| time/iter: 0.017s/iter[39m
+[ Info: [32mSimulating with prescribed force ... | progress: 100.0% of 535 steps| time/iter: 0.016s/iter[39m
+[ Info: closed φ_s: 470632 unobserved voxels filled as inside, 904897 as outside, 155103 seen as empty
+[ Info: plate at z = 44.6852 mm (39.9999 mm above the table)
+[ Info: Generated observed_cylinder.geo from observed_cylinder_tet_lattice.geo
+[ Info: Running gmsh CLI: setenv(`/usr/bin/prlimit --as=8206333952 /usr/bin/gmsh observed_cylinder.geo -3 -format msh -order 2 -o observed_cylinder.msh`,["PATH=/usr/bin", "HOME=/home/soshala", "LANG=C"]; dir="/tmp/jl_jaqrHA")
+[ Info: Mesh generated: /tmp/jl_jaqrHA/observed_cylinder.msh
+[ Info: observed cylinder: h = 39.9999 mm, 4128 nodes (P2), 642 (P1), 2388 tets, 350 plate nodes
+[ Info: [32mSimulating with prescribed force ... | progress: 24.3% of 535 steps| time/iter: 0.036s/iter[39m
+[ Info: [32mSimulating with prescribed force ... | progress: 52.9% of 535 steps| time/iter: 0.028s/iter[39m
+[ Info: [32mSimulating with prescribed force ... | progress: 83.7% of 535 steps| time/iter: 0.03s/iter[39m
+[ Info: [32mSimulating with prescribed force ... | progress: 100.0% of 535 steps| time/iter: 0.028s/iter[39m
+[ Info: [32mSimulating with prescribed force ... | progress: 29.2% of 535 steps| time/iter: 0.031s/iter[39m
+[ Info: [32mSimulating with prescribed force ... | progress: 57.9% of 535 steps| time/iter: 0.03s/iter[39m
+[ Info: [32mSimulating with prescribed force ... | progress: 88.0% of 535 steps| time/iter: 0.031s/iter[39m
+[ Info: [32mSimulating with prescribed force ... | progress: 100.0% of 535 steps| time/iter: 0.028s/iter[39m
+threads 16
+
+conform, 2900 P2 nodes, sensitivities on, steps 2-535: total median 17.1 ms, mean 18.3
+  assemble     median   4.06 mean   4.02 max    6.4 ms  (21.9 % of the time)
+  solve        median   9.02 mean   9.76 max   29.5 ms  (53.3 % of the time)
+  post         median   0.28 mean   0.31 max    0.7 ms  ( 1.7 % of the time)
+  diagnostics  median   3.62 mean   4.23 max   79.0 ms  (23.1 % of the time)
+  store        median   0.01 mean   0.01 max    0.1 ms  ( 0.1 % of the time)
+  gc           median   0.00 mean   0.51 max   75.0 ms  ( 2.8 % of the time)
+  refactor steps 21: total median 32.7 ms (solve 24.5); others: total median 17.0 (solve 9.0)
+  refinement rounds per step: median 1, mean 1.1, max 4 | allocated 3.40 MB/step | steps with GC 12 (271 ms in all)
+  steps > 33 ms: 17, of them refactor 10, GC 6
+
+plain, 4128 P2 nodes, sensitivities on, steps 2-535: total median 29.0 ms, mean 31.6
+  assemble     median   6.60 mean   6.58 max    8.8 ms  (20.8 % of the time)
+  solve        median  16.80 mean  18.86 max   53.3 ms  (59.6 % of the time)
+  post         median   0.34 mean   0.42 max   26.9 ms  ( 1.3 % of the time)
+  diagnostics  median   5.10 mean   5.75 max   84.4 ms  (18.2 % of the time)
+  store        median   0.01 mean   0.01 max    0.1 ms  ( 0.0 % of the time)
+  gc           median   0.00 mean   0.62 max   79.2 ms  ( 1.9 % of the time)
+  refactor steps 34: total median 58.1 ms (solve 45.2); others: total median 28.9 (solve 16.7)
+  refinement rounds per step: median 1, mean 1.1, max 4 | allocated 4.98 MB/step | steps with GC 15 (329 ms in all)
+  steps > 33 ms: 124, of them refactor 34, GC 15

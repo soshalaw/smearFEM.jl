@@ -2644,3 +2644,29 @@ cavities "Store free-space counts", camera test "Static shapes, t = 0". All code
     (5 nodes not inserted).
   - So Gmsh's mesh still depends on the paths for some inputs, against `_run_gmsh`'s docstring ("the same in every
     folder tried": 9 folders, two inputs). The blob, frustum and plain L-block did not change with the folder.
+
+## 2026-11-20 (evening) — 50 Hz with the lattice; where a step's time goes (sensitivities on)
+
+Owner: "check the 50Hz timing", then: conventions for the node count of any shape so the forward sim runs at 30–50 Hz;
+picked "(a) typical step at 50 Hz, every step under 33 ms"; "yes need sensitivities"; "What can be improved in the
+architecture to make things more efficient?". Scripts and logs: `claud_docs/realtime/step_cost_2026-11-20/` (scratch-loaded
+copies of `observed_cylinder_meshes` + template with the lattice, and of `simulate` with phase stamps; no repo edit).
+Case: Carreau/5 step 0 field (`carreau5_drop_nocut_d0.5.h5`), 6.667 mm, 535 force-control steps, `Conditions()`, -O3,
+i7-11800H (8 cores / 16 threads, 24 MB cache).
+- **Lattice vs 50 Hz (sensitivities off, same session):** conform 2900 P2 nodes median 14.7 ms; conform + lattice 4115
+  nodes 25.2 ms (493 of 535 steps > 20 ms); plain 4128 21.9; plain + lattice 4115 23.2. h(end) − GT unchanged by the lattice
+  (+0.466 vs +0.473 mm). Why: Gmsh's own uniform interior at 6.667 mm has mean edge 8.8 mm (334 interior tets); the lattice
+  hits 6.7 mm (940). Same-session timing is slower than 19 Nov (2900 nodes 14.7–15.4 vs 11.4 ms), load or not.
+- **Reference resolution** (owner: "effective volume π·25²·40/(6·6·6)"): structured Hex2 ne = 6 = 216 elements, 2197
+  nodes (Hex1 343), `effect_elem_sze` 7.137 mm. The observed meshes have 1.32× (conform) to 1.9× (lattice, plain) its nodes:
+  6.667 mm < 7.137 mm, and the lattice is denser than one corner node per 363.6 mm³ (that needs cube edge a = 9.0 mm).
+- **Slow steps:** no mesh tried keeps every step < 33 ms. 2900 nodes: sens off 8 of 535 > 33 ms (step 1 always), sens on
+  17–27; 4128 sens on 232. Max 92–148 ms.
+- **Phases** (2900 nodes, sens on, median step 17.1 ms): solve 9.0 ms (53 %, 1 refinement round per step), assembly 4.1
+  (22 %), `mesh_volume` + `mesh_quality` 3.6 (23 %), the rest < 0.3. Refactorization every ~25 steps (21 per run): those
+  steps 33–35 ms. Allocation 3.4 MB/step, of which the two diagnostics 2.95 MB (1.44 + 1.51 MB per call): they drive
+  the GC pauses (12 per run, up to 75–80 ms). Of 17–23 steps > 33 ms: 10–17 refactorization, 5–7 GC.
+- **In isolation the parts are twice as fast** (factorize 14–15 ms; solve pair 4.0 ms (two calls) vs 2.8 ms as one 2-RHS
+  call; residual 0.1; assembly 1.8; volume 1.5; quality 1.8). Cause: memory. Element matrices 13.2 + K 11.0 + Pardiso
+  factor 20.4 MB > 24 MB cache; alternating assembly and solve reproduces the loop (assembly 2.0 → 3.6, solve pair
+  4.7 → 8.1 ms). Not the cause: Julia threads 8 vs 16, MKL spin (`KMP_BLOCKTIME=0`): 17.0–17.3 ms either way.
