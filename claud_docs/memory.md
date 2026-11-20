@@ -2608,3 +2608,39 @@ cavities "Store free-space counts", camera test "Static shapes, t = 0". All code
 - **Correction:** the probe's axis-aligned analytic L-block still has one corner 0.9–1.15 mm off and a 0.005-quality sliver
   after the fix, so that corner was not the group bug (earlier in this session I said it was). The turned one has neither;
   its faces on voxel centres are a guess at the cause, not checked.
+
+## 2026-11-20 (later) — `lattice`: a uniform interior in mesh_from_field
+
+- **Owner:** the interior elements should be uniform. No shape-specific templates or settings: `observed_cylinder_tet.geo`
+  should not exist. The plate is the indenter, the next step. So the lattice is in the general mesher only;
+  `observed_cylinder_meshes` and its template are untouched until then (they still carry the 50 Hz squeeze).
+- **`mesh_from_field(...; lattice=false)` [not decided]:**
+  - `_lattice_points` puts a BCC lattice inside the closed field, at least elem_size / 2 from its surface. The cube edge is
+    a = 3 elem_size / (1 + √3), so its tets (2 edges a, 4 edges √3/2 a) have mean edge elem_size. The distance is taken
+    over the triangles at the 32 nearest vertices (`_distance_to_surface`, `_closest_on_triangle`).
+  - `lattice.geo` is always written (empty when off) with `Point(100000 + i)` and `Point{…} In Volume{1}`.
+    observed_tet.geo includes it after the volume. The option sets uniform_size.
+- **Not every interior tet is a lattice tet.** On the test cylinder (r 30, h 40, 6 mm) 2272 of 2340 are (97 %). At the
+  lattice's border Gmsh joins its points across a cube face (edges 0.87 ×3, 1 ×2, 1.41 a; 34 tets) and adds a few points
+  in the layer (7 points, 34 tets). The tets among lattice points with all 14 neighbours are all BCC (720 of 720).
+- **Tests** (`mesh_observed_test.jl`, 134): lattice points (inside, ≥ margin, BCC spacing, count); uniform interior with
+  and without conform (the tets among fully surrounded lattice points all BCC, > 90 % of interior tets BCC, nothing
+  inverted, uniform_size on); off by default (`lattice.geo` holds no points). Red first (4 errors: no `lattice`). My
+  first test claimed every interior tet is BCC; it failed on the cylinder for the reason above, so I narrowed it.
+- **Camera-test shapes** (6.667 mm, `scripts/lattice_check.jl`; off → on): nodes / interior tets (BCC share) / worst
+  quality after conform:
+  - frustum plain 1781 → 1774, 107 (0 %) → 232 (100 %), 0.257 → 0.249; conform 1290 → 1868, 40 → 232 (100 %), 0.253 → 0.256;
+  - blob plain 1528 → 1123, 99 → 110 (100 %), 0.250 → 0.263; conform 842 → 1123, 25 → 110 (100 %), 0.346 → 0.262;
+  - L-block plain 1929 → 1605, 70 → 145 (93 %), 0.252 → 0.255; conform 1723 → 2149, 27 → 149 (91 %), 0.129 → 0.145.
+  - Nothing inverted, nothing undone by conform; the L-block's halved moves 76 → 81, and Gmsh's "could not be inserted"
+    3 → 6. With conform the lattice adds nodes (+25 to +45 %): without it the uniform-size interior had far fewer tets
+    (frustum 40 vs 232). Without conform it removes some, because the lattice turns on uniform sizing.
+- **Off: 5 of 6 meshes are byte-identical to the saved ones. The 6th (conformed L-block) is Gmsh's folder dependence, not
+  the change.**
+  - In one folder, the template with and without the Include gives byte-identical observed.msh, and surface.msh equals
+    the saved one for all six.
+  - Re-meshing the saved L-block inputs inside their own data folder reproduces the saved mesh (same md5), while any
+    scratch folder gives another (3 nodes not inserted vs 4). Merging the same bytes as `surface_saved.msh` gives a third
+    (5 nodes not inserted).
+  - So Gmsh's mesh still depends on the paths for some inputs, against `_run_gmsh`'s docstring ("the same in every
+    folder tried": 9 folders, two inputs). The blob, frustum and plain L-block did not change with the folder.

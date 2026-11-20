@@ -232,6 +232,14 @@ bags put the specimen on the plate top (Carreau/5: 4.685 mm, perception's `table
   writes the file. View or export the returned mesh, not the file (2026-11-20).
 - **Judge element sizes in ParaView with Crinkle clip:** a plain Clip/Slice cuts each Tet10 into linear sub-tets first
   (~5 polygons per tet, half < 1 mm² on the blob), which looks like small elements that are not there (2026-11-20).
+- **`lattice` (2026-11-20, [not decided], off by default):** `mesh_from_field` embeds a BCC lattice (mean tet edge
+  elem_size) at least elem_size / 2 inside the surface. It goes in `lattice.geo`, which observed_tet.geo includes and is
+  empty when off. 91–100 % of the interior tets come out identical on the camera-test shapes; the rest are at the
+  lattice's border. General mesher only: the owner wants no shape-specific templates. The plate/indenter, and with it
+  retiring observed_cylinder_tet.geo, is the next step. Details: memory.md 2026-11-20 (later).
+- **Gmsh's mesh can depend on the folder path** (2026-11-20). The conformed L-block's observed.msh differs between its
+  data folder and any scratch folder (same .geo, same surface.msh bytes). Compare remade meshes with saved ones in the same
+  folder, or compare against a run of the old template in the same folder.
 - Tests: `test/mesh_observed_test.jl` (43, incl. noisy fields; 104 on 2026-11-19 with sharp edges and conform; 121 on
   2026-11-20 with the group, plate and free-count tests) + the
   Gmsh-cap testset in `test/mesh_templates_test.jl`; `Pkg.test()` 274/274 (2026-11-01; 2026-11-19: 98 220 pass + the 5
