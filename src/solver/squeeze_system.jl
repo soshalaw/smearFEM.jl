@@ -204,9 +204,10 @@ end
 # which the next background start refills.
 function _discard_background_refactor!(sys::SqueezeSystem)
     sys.pending === nothing && return sys
-    fetch(sys.pending)
-    sys.pending = nothing
+    task = sys.pending
+    sys.pending = nothing                 # cleared first, so a failed factorization does not stick
     sys.swap_in = 0
+    fetch(task)
     return sys
 end
 
@@ -244,12 +245,13 @@ end
 function _swap_in_background_factor!(sys::SqueezeSystem)
     sys.swap_in -= 1
     sys.swap_in > 0 && return sys
-    fetch(sys.pending)
+    task = sys.pending
+    sys.pending = nothing                 # cleared first: a failed factorization leaves `lu` as it was
+    fetch(task)
     sys.lu, sys.spare = sys.spare, sys.lu
     sys.η_factor = sys.η_spare
     sys.steps_since_factor = BACKGROUND_SWAP_STEPS     # its K is that many steps old
     sys.stale = false
-    sys.pending = nothing
     sys.background_refactors += 1
     return sys
 end
