@@ -1,0 +1,156 @@
+# phases_c.jl, before (a169f4a) / after (step-cost da15239), interleaved in one session, -O3 --threads=auto; 2026-11-20
+# Final four runs below. Info lines removed. Load average is printed at each start.
+=== run 1 before: 15:14:28 uptime:  15:14:28 up  4:34,  1 user,  load average: 0.55, 1.08, 1.24
+%CPU COMMAND
+ 0.0 3
+ 0.0 bash
+ 0.0 ba.sh
+threads 16
+
+conform, 2900 P2 nodes, sensitivities on, steps 2-535: total median 18.1 ms, mean 19.8
+  assemble     median   3.74 mean   3.96 max    8.9 ms  (19.9 % of the time)
+  solve        median   9.56 mean  10.84 max   36.7 ms  (54.7 % of the time)
+  post         median   0.28 mean   0.38 max   23.8 ms  ( 1.9 % of the time)
+  diagnostics  median   3.97 mean   4.65 max   80.5 ms  (23.4 % of the time)
+  store        median   0.01 mean   0.01 max    0.1 ms  ( 0.1 % of the time)
+  gc           median   0.00 mean   0.50 max   73.0 ms  ( 2.5 % of the time)
+  refactor steps 21: total median 32.6 ms (solve 24.1); others: total median 17.9 (solve 9.3)
+  refinement rounds per step: median 1, mean 1.1, max 4 | allocated 3.40 MB/step | steps with GC 12 (268 ms in all)
+  steps > 33 ms: 22, of them refactor 9, GC 7
+  p95 32.2 ms, max 94.0 ms | steps > 20 ms: 188, > 33 ms: 22
+  refactorizations: no counters in this code (every stale one is synchronous)
+--- uptime after:  15:15:25 up  4:35,  1 user,  load average: 3.22, 1.62, 1.40
+=== run 1 step-cost: 15:15:25 uptime:  15:15:25 up  4:35,  1 user,  load average: 3.22, 1.62, 1.40
+%CPU COMMAND
+ 0.0 3
+ 0.0 bash
+ 0.0 ba.sh
+threads 16
+
+conform, 2900 P2 nodes, sensitivities on, steps 2-535: total median 9.4 ms, mean 10.5
+  assemble     median   2.93 mean   3.03 max    7.0 ms  (28.9 % of the time)
+  solve        median   4.96 mean   5.88 max   23.3 ms  (56.0 % of the time)
+  post         median   0.26 mean   0.28 max    9.3 ms  ( 2.7 % of the time)
+  diagnostics  median   1.27 mean   1.30 max    2.7 ms  (12.4 % of the time)
+  store        median   0.01 mean   0.01 max    0.0 ms  ( 0.1 % of the time)
+  gc           median   0.00 mean   0.02 max    9.0 ms  ( 0.2 % of the time)
+  refactor steps (since <= 1): none
+  refinement rounds per step: median 1, mean 1.1, max 4 | allocated 0.51 MB/step | steps with GC 1 (9 ms in all)
+  steps > 33 ms: 0, of them refactor 0, GC 0
+  p95 15.5 ms, max 28.3 ms | steps > 20 ms: 10, > 33 ms: 0
+  refactorizations in the timed run (deltas): sync 1, background swaps 21
+  swap steps 21: total median 9.7 ms (solve 5.1, max solve 10.9); other steps: total median 9.4 (solve 5.0)
+  steps with a task pending at their end: 63; of them with GC 0 (0.0 ms in all), total median 13.3 ms, max 28.3
+  steps > 33 ms: of them swap 0, pending 0
+--- uptime after:  15:16:17 up  4:36,  1 user,  load average: 5.19, 2.24, 1.62
+=== run 2 before: 15:16:17 uptime:  15:16:17 up  4:36,  1 user,  load average: 5.19, 2.24, 1.62
+%CPU COMMAND
+ 0.0 3
+ 0.0 bash
+ 0.0 ba.sh
+threads 16
+
+conform, 2900 P2 nodes, sensitivities on, steps 2-535: total median 14.8 ms, mean 16.4
+  assemble     median   3.18 mean   3.33 max    7.5 ms  (20.4 % of the time)
+  solve        median   7.63 mean   8.60 max   24.6 ms  (52.6 % of the time)
+  post         median   0.27 mean   0.44 max   40.5 ms  ( 2.7 % of the time)
+  diagnostics  median   3.49 mean   3.99 max   67.6 ms  (24.4 % of the time)
+  store        median   0.01 mean   0.01 max    0.1 ms  ( 0.0 % of the time)
+  gc           median   0.00 mean   0.47 max   64.2 ms  ( 2.9 % of the time)
+  refactor steps 21: total median 30.3 ms (solve 22.0); others: total median 14.7 (solve 7.6)
+  refinement rounds per step: median 1, mean 1.1, max 4 | allocated 3.40 MB/step | steps with GC 13 (252 ms in all)
+  steps > 33 ms: 7, of them refactor 2, GC 6
+  p95 28.4 ms, max 78.2 ms | steps > 20 ms: 62, > 33 ms: 7
+  refactorizations: no counters in this code (every stale one is synchronous)
+--- uptime after:  15:17:12 up  4:37,  1 user,  load average: 4.25, 2.41, 1.71
+=== run 2 step-cost: 15:17:12 uptime:  15:17:12 up  4:37,  1 user,  load average: 4.25, 2.41, 1.71
+%CPU COMMAND
+ 0.0 3
+ 0.0 bash
+ 0.0 ba.sh
+threads 16
+
+conform, 2900 P2 nodes, sensitivities on, steps 2-535: total median 9.8 ms, mean 10.9
+  assemble     median   3.01 mean   3.18 max    7.7 ms  (29.1 % of the time)
+  solve        median   5.15 mean   6.13 max   30.1 ms  (56.1 % of the time)
+  post         median   0.26 mean   0.29 max    9.4 ms  ( 2.6 % of the time)
+  diagnostics  median   1.27 mean   1.32 max    2.4 ms  (12.1 % of the time)
+  store        median   0.01 mean   0.01 max    0.0 ms  ( 0.1 % of the time)
+  gc           median   0.00 mean   0.02 max    9.0 ms  ( 0.2 % of the time)
+  refactor steps (since <= 1): none
+  refinement rounds per step: median 1, mean 1.1, max 4 | allocated 0.51 MB/step | steps with GC 1 (9 ms in all)
+  steps > 33 ms: 1, of them refactor 0, GC 0
+  p95 16.5 ms, max 35.0 ms | steps > 20 ms: 15, > 33 ms: 1
+  refactorizations in the timed run (deltas): sync 1, background swaps 21
+  swap steps 21: total median 9.9 ms (solve 5.1, max solve 12.5); other steps: total median 9.7 (solve 5.1)
+  steps with a task pending at their end: 63; of them with GC 1 (9.0 ms in all), total median 14.1 ms, max 23.4
+  steps > 33 ms: of them swap 0, pending 0
+--- uptime after:  15:18:03 up  4:38,  1 user,  load average: 4.50, 2.66, 1.83
+
+# Earlier attempt, same day, 15:08-15:10 (script crashed on an empty median in the after run; the before runs are complete, the after run stopped after the phase table)
+=== run 1 before: 15:08:01 uptime:  15:08:01 up  4:28,  1 user,  load average: 1.82, 1.35, 1.29
+%CPU COMMAND
+ 0.0 3
+ 0.0 bash
+ 0.0 ba.sh
+threads 16
+
+conform, 2900 P2 nodes, sensitivities on, steps 2-535: total median 14.5 ms, mean 15.7
+  assemble     median   3.13 mean   3.20 max    5.6 ms  (20.3 % of the time)
+  solve        median   7.46 mean   8.17 max   24.7 ms  (52.0 % of the time)
+  post         median   0.27 mean   0.30 max    8.8 ms  ( 1.9 % of the time)
+  diagnostics  median   3.53 mean   4.03 max   66.4 ms  (25.6 % of the time)
+  store        median   0.01 mean   0.01 max    0.0 ms  ( 0.0 % of the time)
+  gc           median   0.00 mean   0.46 max   62.7 ms  ( 2.9 % of the time)
+  refactor steps 21: total median 27.9 ms (solve 20.9); others: total median 14.5 (solve 7.4)
+  refinement rounds per step: median 1, mean 1.1, max 4 | allocated 3.40 MB/step | steps with GC 12 (245 ms in all)
+  steps > 33 ms: 4, of them refactor 0, GC 4
+  p95 25.1 ms, max 77.1 ms | steps > 20 ms: 43, > 33 ms: 4
+  refactorizations: no counters in this code (every stale one is synchronous)
+--- uptime after:  15:09:01 up  4:29,  1 user,  load average: 1.80, 1.41, 1.31
+=== run 1 step-cost: 15:09:01 uptime:  15:09:01 up  4:29,  1 user,  load average: 1.80, 1.41, 1.31
+%CPU COMMAND
+ 0.0 3
+ 0.0 bash
+ 0.0 ba.sh
+threads 16
+
+conform, 2900 P2 nodes, sensitivities on, steps 2-535: total median 9.5 ms, mean 10.5
+  assemble     median   2.93 mean   3.02 max    6.8 ms  (28.9 % of the time)
+  solve        median   5.01 mean   5.87 max   17.7 ms  (56.2 % of the time)
+  post         median   0.26 mean   0.28 max    9.2 ms  ( 2.7 % of the time)
+  diagnostics  median   1.25 mean   1.27 max    2.5 ms  (12.1 % of the time)
+  store        median   0.01 mean   0.01 max    0.0 ms  ( 0.1 % of the time)
+  gc           median   0.00 mean   0.02 max    8.8 ms  ( 0.2 % of the time)
+   @ Statistics ~/.julia/packages/Statistics/gbcbG/src/Statistics.jl:815
+   @ Statistics ~/.julia/packages/Statistics/gbcbG/src/Statistics.jl:860
+   @ ~/SMEAR-PhD/smear-modules/smearFEM.jl/.worktrees/step-cost/claud_docs/realtime/step_cost_2026-11-20/phases_c.jl:107
+   @ Base ./Base.jl:309
+   @ Base ./client.jl:344
+   @ Base ./client.jl:577
+--- uptime after:  15:09:54 up  4:29,  1 user,  load average: 3.34, 1.81, 1.44
+=== run 2 before: 15:09:54 uptime:  15:09:54 up  4:29,  1 user,  load average: 3.34, 1.81, 1.44
+%CPU COMMAND
+ 0.0 3
+ 0.0 bash
+ 0.0 ba.sh
+threads 16
+
+conform, 2900 P2 nodes, sensitivities on, steps 2-535: total median 14.7 ms, mean 15.9
+  assemble     median   3.15 mean   3.22 max    4.8 ms  (20.2 % of the time)
+  solve        median   7.64 mean   8.34 max   27.4 ms  (52.3 % of the time)
+  post         median   0.27 mean   0.33 max    9.3 ms  ( 2.1 % of the time)
+  diagnostics  median   3.55 mean   4.05 max   67.6 ms  (25.4 % of the time)
+  store        median   0.01 mean   0.01 max    0.0 ms  ( 0.0 % of the time)
+  gc           median   0.00 mean   0.45 max   64.0 ms  ( 2.8 % of the time)
+  refactor steps 21: total median 28.1 ms (solve 20.6); others: total median 14.7 (solve 7.6)
+  refinement rounds per step: median 1, mean 1.1, max 4 | allocated 3.40 MB/step | steps with GC 12 (243 ms in all)
+  steps > 33 ms: 7, of them refactor 3, GC 5
+  p95 26.2 ms, max 78.9 ms | steps > 20 ms: 43, > 33 ms: 7
+  refactorizations: no counters in this code (every stale one is synchronous)
+--- uptime after:  15:10:46 up  4:30,  1 user,  load average: 2.49, 1.79, 1.45
+=== run 2 step-cost: 15:10:46 uptime:  15:10:46 up  4:30,  1 user,  load average: 2.49, 1.79, 1.45
+%CPU COMMAND
+ 0.0 3
+ 0.0 bash
+ 0.0 ba.sh

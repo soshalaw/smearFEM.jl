@@ -2670,3 +2670,68 @@ i7-11800H (8 cores / 16 threads, 24 MB cache).
   call; residual 0.1; assembly 1.8; volume 1.5; quality 1.8). Cause: memory. Element matrices 13.2 + K 11.0 + Pardiso
   factor 20.4 MB > 24 MB cache; alternating assembly and solve reproduces the loop (assembly 2.0 → 3.6, solve pair
   4.7 → 8.1 ms). Not the cause: Julia threads 8 vs 16, MKL spin (`KMP_BLOCKTIME=0`): 17.0–17.3 ms either way.
+
+## 2026-11-20 (night) — faster squeeze steps: diagnostics, two-RHS solve, background refactorization
+
+Goal (design `specs/2026-11-20-step-cost-design.md`): cheaper `simulate` steps (Stokes squeeze, force control,
+sensitivities on) with the same results. Branch `step-cost` (worktree `.worktrees/step-cost`), commits 85c7276, 79787ca,
+981b947 + da15239; not merged, not pushed.
+- **What changed (and why):**
+  1. `mesh_volume`/`mesh_quality` use `_jacobian_det`, a written-out 3×3 determinant, instead of `LinearAlgebra.det`
+     (it allocated ~1.3 MB per call; the two diagnostics were 23 % of a step and drove the GC pauses).
+  2. `_solve_pair!` for Pardiso: one call with an n×2 right-hand side through fixed buffers `X2`/`B2` (UMFPACK: two solves).
+  3. A stale Pardiso factorization is replaced on a `Threads.@spawn` task; the swap comes `BACKGROUND_SWAP_STEPS = 3`
+     steps later ([not decided]); `sys.background = false` switches it off. Why: the synchronous refactorization made
+     a step 28 ms (solve 21 ms) every ~25 steps.
+- **Before/after, measured** (`claud_docs/realtime/step_cost_2026-11-20/phases_c_before_after.log`; Carreau/5, 2900 P2
+  nodes, 535 force-control steps, sensitivities on, `-O3 --threads=auto` = 16 threads, steps 2–535; before = a169f4a in a
+  temporary worktree, after = da15239; runs interleaved in one session, load average at start in brackets):
+
+  | | before 1 (0.55) | after 1 (3.22) | before 2 (5.19) | after 2 (4.25) |
+  |---|---|---|---|---|
+  | median total ms | 18.1 | 9.4 | 14.8 | 9.8 |
+  | mean ms | 19.8 | 10.5 | 16.4 | 10.9 |
+  | p95 ms | 32.2 | 15.5 | 28.4 | 16.5 |
+  | max ms | 94.0 | 28.3 | 78.2 | 35.0 |
+  | steps > 20 ms | 188 | 10 | 62 | 15 |
+  | steps > 33 ms | 22 | 0 | 7 | 1 |
+  | assemble / solve / post / diagnostics, median ms | 3.74 / 9.56 / 0.28 / 3.97 | 2.93 / 4.96 / 0.26 / 1.27 | 3.18 / 7.63 / 0.27 / 3.49 | 3.01 / 5.15 / 0.26 / 1.27 |
+  | rounds per step (median / mean / max) | 1 / 1.1 / 4 | 1 / 1.1 / 4 | 1 / 1.1 / 4 | 1 / 1.1 / 4 |
+  | MB per step | 3.40 | 0.51 | 3.40 | 0.51 |
+  | steps with GC (ms in all) | 12 (268) | 1 (9) | 13 (252) | 1 (9) |
+  | sync / background refactorizations | 21 / – | 1 / 21 | 21 / – | 1 / 21 |
+
+  Two earlier before runs of the same session (15:08–15:10, load 1.82 and 3.34, 14.5 and 14.7 ms median, 4 and 7 steps
+  > 33 ms) agree with the second before run; the 18.1 ms one was slower with a quiet machine at start (the load rose
+  during it), so machine drift is large, ±20 % on the same code: read the pairs, not single runs. Task 0 baseline
+  (`phases_c_baseline.log`): 15.1 ms median, 15 steps > 33 ms. Headline: median 14.8–18.1 → 9.4–9.8 ms, p95 28–32 →
+  15.5–16.5 ms, steps > 33 ms 7–22 → 0–1 of 534 (spec estimate was 12–13 ms median).
+- **Swap steps (measured):** the 21 swap steps have solve median 5.1 ms (max 10.9 and 12.5) against 5.0 / 5.1 on the
+  other steps, total 9.7 / 9.9 against 9.4 / 9.7: `fetch` did not wait. No step > 33 ms was a swap step. So L stays 3
+  (not tuned; 2 and 4 not tried, because there was nothing to fix). Steps with a task pending at their end: 63 (= 21 × 3),
+  total median 13.3 / 14.1 ms (these steps run the other threads' work beside the factorization: ~4 ms slower); GC inside
+  those windows: 0 steps in run 1, 1 step (9 ms) in run 2, so no stall seen. The one step > 33 ms in the after runs
+  (35.0 ms) is neither a swap nor a pending step (cause not looked into).
+- **Accuracy gate (Carreau/5, measured by the Task 3 implementer):** positions 2.97e-11, sensitivities 2.29e-10, plate
+  displacement 1.49e-9 against bars 1e-8 / 1e-6 / 1e-8; h(end) − GT +0.473 mm unchanged.
+- **Tests:** `Pkg.test()` 98 470 pass + 5 failures = 98 475 (98 250 before + 220 new squeeze assertions): Aqua stale
+  dependencies and 4 × `fit_model with GatedClosestPointCost on φ_s fields`, the known five. Squeeze system 303/303 (was
+  83) at `--threads=auto` and `--threads=1`. `Pkg.test()` needs network access (resolves Aqua): inside the sandbox it
+  fails with a 403 from the proxy, run it outside.
+- **R12 (Pardiso's analysis depends on K's values; measured in Task 3):** the analysis phase scales and matches
+  (iparm 11, 13) using K's values, not only the pattern. Handles analysed at different K give solves that differ ~8e-16.
+  So `_refactor!` creates the spare together with a Pardiso `lu` (once per system) and factorizes it at the same K; this
+  keeps repeated runs bit-identical. Consequence, already true before: the results of a later `simulate` call depend on
+  the K the system was first analysed at, while repeats of the same call are bit-identical.
+- **R13 (failure path):** the swap and the discard clear the pending task before `fetch`. A failed background
+  factorization throws from the step that waits on it and nothing sticks. If it is discarded at step 1 of the next
+  call, that call throws once and the call after runs normally. Not covered by a test yet.
+- **oneMKL PARDISO documentation:** the reference page could not be read; no statement was found about two handles
+  running at once. Evidence it works: the foreground/background bit-equality test passes, and 4 timed runs + the suite
+  ran without error. Not a guarantee from the vendor.
+- **Open items:** (1) a regression test for the failure path (R13), to propose to the owner; (2) whether L should
+  change: not on this machine (no waiting seen); a slower machine or more load may differ; (3) GC inside pending windows:
+  none seen in two runs (0 and 1 steps); recheck if a longer run shows a stall; (4) Step 5, owner review of Tasks 1–3 and
+  the three commits, is the controller's.
+- Gotcha: `phases_c.jl` writes `observed_cylinder_tet_lattice.geo` into its own folder; never commit it. The script now
+  runs on old and new code (counters guarded with `hasfield`).

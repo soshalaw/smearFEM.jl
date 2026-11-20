@@ -82,7 +82,7 @@ s = replace_once(s, "        _scale_unknowns!(_push_history!(z_hist, z)[1], sys,
 s = replace_once(s, "        mdl.mesh_x.NodeList = nodeList_cached\n" => "        _TP = time_ns()\n        mdl.mesh_x.NodeList = nodeList_cached\n")
 s = replace_once(s, "        push!(quality, _quality_summary(mesh_quality(mdl, cache)))\n" =>
                     "        push!(quality, _quality_summary(mesh_quality(mdl, cache)))\n        _TD = time_ns()\n")
-s = replace_once(s, "        iter += 1\n" => "        push!(PHASES, (assemble=(_TA-_T0)/1e6, solve=(_TS-_TA)/1e6, post=(_TP-_TS)/1e6, diagnostics=(_TD-_TP)/1e6, store=(time_ns()-_TD)/1e6, total=(time_ns()-_T0)/1e6, gc=(Base.gc_time_ns()-_G0)/1e6, MB=(Base.gc_bytes()-_B0)/1e6, rounds=_R, since=sys.steps_since_factor))\n        iter += 1\n")
+s = replace_once(s, "        iter += 1\n" => "        push!(PHASES, (assemble=(_TA-_T0)/1e6, solve=(_TS-_TA)/1e6, post=(_TP-_TS)/1e6, diagnostics=(_TD-_TP)/1e6, store=(time_ns()-_TD)/1e6, total=(time_ns()-_T0)/1e6, gc=(Base.gc_time_ns()-_G0)/1e6, MB=(Base.gc_bytes()-_B0)/1e6, rounds=_R, since=sys.steps_since_factor, bg=hasfield(typeof(sys), :background_refactors) ? sys.background_refactors : 0, pend=hasfield(typeof(sys), :pending) && sys.pending !== nothing))\n        iter += 1\n")
 Core.eval(smearFEM, :(const PHASES = Any[]))
 Core.eval(smearFEM, Meta.parse(s))
 
@@ -90,8 +90,12 @@ println("threads $(Threads.nthreads())")
 for (conform, lattice) in ((true, false),)
     model, scene = squeeze_model(; conform, lattice)
     simulate(model, scene, Conditions(); sensitivities=true)   # compile
+    sys = smearFEM._cached_squeeze_system(model, scene)
+    counters() = hasfield(typeof(sys), :sync_refactors) ? (sys.sync_refactors, sys.background_refactors) : (missing, missing)
     empty!(smearFEM.PHASES); GC.gc()
+    c0 = counters()
     simulate(model, scene, Conditions(); sensitivities=true)
+    c1 = counters()
     P = smearFEM.PHASES[2:end]   # step 1: first factorization
     tot = sum(p.total for p in P)
     @printf("\n%s, %d P2 nodes, sensitivities on, steps 2-%d: total median %.1f ms, mean %.1f\n", conform ? "conform" : "plain", model.mesh_u.nNodes, length(P) + 1, median(p.total for p in P), tot / length(P))
@@ -100,11 +104,30 @@ for (conform, lattice) in ((true, false),)
         @printf("  %-12s median %6.2f mean %6.2f max %6.1f ms  (%4.1f %% of the time)\n", k, median(x), mean(x), maximum(x), 100sum(x) / tot)
     end
     re = [p.since <= 1 for p in P]
-    @printf("  refactor steps %d: total median %.1f ms (solve %.1f); others: total median %.1f (solve %.1f)\n", count(re),
-            median(p.total for p in P[re]), median(p.solve for p in P[re]), median(p.total for p in P[.!re]), median(p.solve for p in P[.!re]))
+    # steps that start from a fresh factorization (synchronous): none with the background replacement
+    any(re) ? @printf("  refactor steps %d: total median %.1f ms (solve %.1f); others: total median %.1f (solve %.1f)\n", count(re),
+            median(p.total for p in P[re]), median(p.solve for p in P[re]), median(p.total for p in P[.!re]), median(p.solve for p in P[.!re])) :
+              println("  refactor steps (since <= 1): none")
     r = [p.rounds for p in P]
     @printf("  refinement rounds per step: median %.0f, mean %.1f, max %d | allocated %.2f MB/step | steps with GC %d (%.0f ms in all)\n",
             median(r), mean(r), maximum(r), mean(p.MB for p in P), count(p.gc > 0 for p in P), sum(p.gc for p in P))
     slow = [i + 1 for (i, p) in enumerate(P) if p.total > 33]
     @printf("  steps > 33 ms: %d, of them refactor %d, GC %d\n", length(slow), count(i -> P[i-1].since <= 1, slow), count(i -> P[i-1].gc > 0, slow))
+    # added for the before/after run (also runs on the old code)
+    tot_ms = [p.total for p in P]
+    @printf("  p95 %.1f ms, max %.1f ms | steps > 20 ms: %d, > 33 ms: %d\n", quantile(tot_ms, 0.95), maximum(tot_ms), count(>(20), tot_ms), count(>(33), tot_ms))
+    if ismissing(c1[1])
+        println("  refactorizations: no counters in this code (every stale one is synchronous)")
+    else
+        @printf("  refactorizations in the timed run (deltas): sync %d, background swaps %d\n", c1[1] - c0[1], c1[2] - c0[2])
+        bgprev = [i == 1 ? c0[2] : P[i-1].bg for i in eachindex(P)]
+        swap = [P[i].bg > bgprev[i] for i in eachindex(P)]
+        @printf("  swap steps %d: total median %.1f ms (solve %.1f, max solve %.1f); other steps: total median %.1f (solve %.1f)\n", count(swap),
+                median(p.total for p in P[swap]), median(p.solve for p in P[swap]), maximum(p.solve for p in P[swap]),
+                median(p.total for p in P[.!swap]), median(p.solve for p in P[.!swap]))
+        pend = [p.pend for p in P]
+        @printf("  steps with a task pending at their end: %d; of them with GC %d (%.1f ms in all), total median %.1f ms, max %.1f\n", count(pend),
+                count(p.gc > 0 for p in P[pend]), sum(p.gc for p in P[pend]), median(p.total for p in P[pend]), maximum(p.total for p in P[pend]))
+        @printf("  steps > 33 ms: of them swap %d, pending %d\n", count(i -> swap[i-1], slow), count(i -> pend[i-1], slow))
+    end
 end

@@ -46,7 +46,8 @@ for the forward parts. Differences from `features/realtime_solver`:
 - Helpers shared by `ElasticSystem` and `SqueezeSystem` live once, in elastic_system.jl (`_gather_lists`
   = squeeze's superset with `src_of`, `_nz_index`, `_inverse_jacobian`, `_slip_faces!`, `_extrapolate!`,
   `_push_history!`): duplicate method definitions break precompilation.
-- `_solve_pair!` is back in sparse_lu.jl as two solves in a row (UMFPACK no longer pairs on a `copy(F)`).
+- `_solve_pair!` is in sparse_lu.jl: Pardiso solves the pair in one call with an n×2 right-hand side (fixed buffers
+  `X2`/`B2`); UMFPACK makes two solves in a row (it no longer pairs on a `copy(F)`).
 - PostProcess.jl keeps only the contour projection chain, `fit_curve`, `get_height`, `project_to_camera_frame`,
   `_rotate_round_z` and the matrix `_set_cam_frame` (the vector one stays in plotting.jl); deps ConvexHulls2d,
   DataInterpolations back. run_example.jl keeps `simulate_single_tstep_stokes`, `stokes_single_step_force`,
@@ -243,7 +244,7 @@ bags put the specimen on the plate top (Carreau/5: 4.685 mm, perception's `table
 - Tests: `test/mesh_observed_test.jl` (43, incl. noisy fields; 104 on 2026-11-19 with sharp edges and conform; 121 on
   2026-11-20 with the group, plate and free-count tests; 134 later that day with the lattice tests) + the
   Gmsh-cap testset in `test/mesh_templates_test.jl`; `Pkg.test()` 274/274 (2026-11-01; 2026-11-19: 98 220 pass + the 5
-  known failures, Aqua stale deps and fit_model_3d on φ_s fields; 2026-11-20 with the lattice: 98 250 + the same 5). Not yet run on CI (branch not pushed);
+  known failures, Aqua stale deps and fit_model_3d on φ_s fields; 2026-11-20 with the lattice: 98 250 + the same 5; 2026-11-20 after the step-cost work: 98 470 + the same 5, squeeze system 303 (was 83)). Not yet run on CI (branch not pushed);
   there every observed-mesh test goes through gmsh_jll 4.15 in-process: `gh workflow run CI.yml --ref
   features/volume_update` after the push.
 - Known, deferred (final review 2026-11-01): a specimen wider than the grid by more than the depth cap meshes
@@ -595,16 +596,29 @@ How `simulate` solves now:
   matrix with μ's row/column set to the identity (`_prescribe_plate_velocity!`).
 - `src/solver/sparse_lu.jl`: the factorization backend — **MKL Pardiso** (`Pardiso` dependency;
   ~10 ms factorization, ~1–2 ms solve) when `Pardiso.mkl_is_available()`, else UMFPACK
-  (~150 ms / 3.6 ms; two solves at once on a `copy(F)` workspace). Pardiso gets K's lower
-  triangle with every diagonal, Int32 indices, `iparm(34)` = thread count (bit-reproducible).
+  (~150 ms / 3.6 ms; two solves in a row). Pardiso gets K's lower triangle with every
+  diagonal, Int32 indices, `iparm(34)` = thread count (bit-reproducible). The state and
+  sensitivity solves are one Pardiso call with two right-hand sides (`_solve_pair!`).
 - Solves the unit force/velocity response `z` and its β-sensitivity `w` together
   (`_lagged_solve!`): cubic extrapolation in time (history kept at unit viscosity), iterative
   refinement against the reused factorization to STATE_TOL 1e-9 / SENS_TOL 1e-8. ∂/∂η comes
   from ∂/∂β by homogeneity (η∂x/∂η + β∂x/∂β = −[u;0] force, [0;p;0] velocity). Sensitivities
   remain the frozen-geometry approximation the old code used (exact at step 1 only).
-- Refactorization: step 1 of every call (results never depend on earlier calls); Pardiso again
-  at the start of the step after one shows staleness (`_stale`, ρ > 0.05); UMFPACK only after
-  > 5 rounds. `simulate(...; sensitivities=false)` for prediction only.
+- Refactorization: step 1 of every call is synchronous (`_refactor!`). With Pardiso, a stale `lu`
+  (`_stale`, ρ > 0.05) is replaced in the background: `_start_background_refactor!` copies K's values
+  into a spare `_Pardiso` and runs its numeric factorization on a `Threads.@spawn` task; that step
+  still refines against the old `lu`. `_swap_in_background_factor!` swaps the spare in
+  `BACKGROUND_SWAP_STEPS = 3` steps later ([not decided]; `fetch` blocks if the task is late), and
+  `steps_since_factor` then starts at 3 because the new factors are that many steps old. The spare
+  is created once per system, together with a Pardiso `lu` and factorized at the same K (Pardiso's
+  analysis depends on K's values, so handles analysed at different K differ ~8e-16 in the solves;
+  this keeps repeated runs bit-identical). The swap and the discard clear `sys.pending` before
+  `fetch`, so a failed background factorization throws once from the step that waits on it and
+  nothing sticks. `sys.background = false` switches it off (synchronous again); UMFPACK is always
+  synchronous (after > 5 rounds). Counters: `sys.sync_refactors`, `sys.background_refactors`.
+  `simulate(...; sensitivities=false)` for prediction only.
+- `mesh_volume` / `mesh_quality` use `_jacobian_det` (a written-out 3×3 determinant) instead of
+  `LinearAlgebra.det`, which allocated ~1.3 MB per call: the per-step diagnostics now allocate almost nothing.
 
 Invariants / gotchas:
 - **K must stay symmetric**: residuals are rhs − Kᵀx (column-parallel).
