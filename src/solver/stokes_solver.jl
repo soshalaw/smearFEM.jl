@@ -35,6 +35,14 @@ that `assemble_system_A` accumulates (so curved P2 elements count as curved).
 mesh_volume(mdl::Stokes, cache::StokesBasisCache)::Float64 =
     mesh_volume(mdl.mesh_x.NodeList, mdl.mesh_x.IEN, cache.bf_volume[6], cache.bf_volume[7])
 
+# `LinearAlgebra.det` factorizes a `Matrix` and allocates: ~1.5 MB per call on a 1612-element mesh.
+function _jacobian_det(J::AbstractMatrix{Float64})::Float64
+    size(J, 1) == 3 || return det(J)
+    return J[1, 1] * (J[2, 2] * J[3, 3] - J[2, 3] * J[3, 2]) -
+           J[1, 2] * (J[2, 1] * J[3, 3] - J[2, 3] * J[3, 1]) +
+           J[1, 3] * (J[2, 1] * J[3, 2] - J[2, 2] * J[3, 1])
+end
+
 """
     mesh_volume(X, IEN, ΔN_x_gp, wpoints) -> Float64
 
@@ -51,7 +59,7 @@ function mesh_volume(X::AbstractMatrix, IEN::AbstractMatrix, ΔN_x_gp, wpoints):
         end
         for gp in eachindex(wpoints)
             mul!(Jac, coords, ΔN_x_gp[gp])
-            vol += wpoints[gp] * abs(det(Jac))
+            vol += wpoints[gp] * abs(_jacobian_det(Jac))
         end
     end
     return vol
@@ -91,7 +99,7 @@ function mesh_quality(X::AbstractMatrix, IEN::AbstractMatrix, ΔN_x_gp)
         end
         for gp in eachindex(ΔN_x_gp)
             mul!(Jac, coords, ΔN_x_gp[gp])
-            d = det(Jac)
+            d = _jacobian_det(Jac)
             q = sign(d) * ndim * abs(d)^(2 / ndim) / sum(abs2, Jac)
             q_min[e], q_max[e] = min(q_min[e], q), max(q_max[e], q)
             d_min[e], d_max[e] = min(d_min[e], d), max(d_max[e], d)

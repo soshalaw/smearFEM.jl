@@ -189,4 +189,16 @@ const SQ = smearFEM
         @test length(quality_t) == nsteps + 1
         @test all(q -> 0 < q.min_mean_ratio <= q.median_mean_ratio <= 1 && 0 < q.min_scaled_jacobian <= 1, quality_t)
     end
+
+    @testset "volume and quality diagnostics allocate almost nothing" begin
+        model, _ = problem(F, "force")
+        cache = smearFEM.StokesBasisCache(model)
+        allocated(f) = (f(); @allocated f())
+        @test allocated(() -> mesh_volume(model, cache)) < 2_000           # today ~1.3 MB
+        @test allocated(() -> mesh_quality(model, cache)) < 50_000         # its per-element arrays only
+        X, IEN = model.mesh_x.NodeList, model.mesh_x.IEN
+        ΔN, w = cache.bf_volume[6], cache.bf_volume[7]
+        reference = sum(w[g] * abs(det(X[:, IEN[:, e]] * ΔN[g])) for e in axes(IEN, 2) for g in eachindex(w))
+        @test mesh_volume(model, cache) ≈ reference rtol=1e-13
+    end
 end
