@@ -1,0 +1,12 @@
+threads 16
+
+conform, 2900 P2 nodes, sensitivities on, steps 2-535: total median 15.1 ms, mean 18.0
+  assemble     median   3.20 mean   3.63 max   12.2 ms  (20.2 % of the time)
+  solve        median   7.70 mean   9.77 max   33.4 ms  (54.3 % of the time)
+  post         median   0.27 mean   0.37 max   15.5 ms  ( 2.1 % of the time)
+  diagnostics  median   3.55 mean   4.23 max   70.8 ms  (23.5 % of the time)
+  store        median   0.01 mean   0.01 max    0.0 ms  ( 0.0 % of the time)
+  gc           median   0.00 mean   0.49 max   67.0 ms  ( 2.7 % of the time)
+  refactor steps 21: total median 28.3 ms (solve 21.3); others: total median 15.0 (solve 7.7)
+  refinement rounds per step: median 1, mean 1.1, max 4 | allocated 3.40 MB/step | steps with GC 12 (262 ms in all)
+  steps > 33 ms: 15, of them refactor 4, GC 5
