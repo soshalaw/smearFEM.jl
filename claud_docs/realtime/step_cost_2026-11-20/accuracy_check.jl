@@ -57,6 +57,14 @@ end
 function compare(file)
     ref = deserialize(file)
     out = run_simulation(ref.model, ref.scene)
+    # zip would silently compare only the common prefix
+    sizes_match = length(out) == length(ref.out) && length(out[4]) == length(ref.out[4]) &&
+                  length(out[7]) == length(ref.out[7])
+    if !sizes_match
+        println("FAILED: output lengths differ from the reference (outputs $(length(out)) vs $(length(ref.out)), ",
+                "positions $(length(out[4])) vs $(length(ref.out[4])), sensitivities $(length(out[7])) vs $(length(ref.out[7])))")
+        exit(1)
+    end
     d_pos = worst_relative_difference(out[4], ref.out[4])
     d_sens = worst_relative_difference(out[7], ref.out[7])
     d_plate = relative_difference(out[1], ref.out[1])
