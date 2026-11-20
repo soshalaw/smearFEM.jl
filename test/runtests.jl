@@ -12,8 +12,10 @@ using Aqua
     include("mesh_observed_test.jl")
     include("squeeze_system_test.jl")
     include("stokes_test.jl")
+    include("field_crossings_test.jl")
     include("cost_functions_test.jl")
     include("stokes_optimization_test.jl")
     include("tikhonov_test.jl")
     include("fit_model_3d_test.jl")
+    include("volume_correspondences_test.jl")
 end

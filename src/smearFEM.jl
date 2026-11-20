@@ -49,6 +49,8 @@ export rearrange, read_csv, sorted_csv_files, write_vtk, write_scene, write_csv,
 # io/perception_link.jl
 export PerceptionGrid, PerceptionStep, PerceptionLink, read_perception_steps, open_perception_link,
        next_step!, close_link, sample_field
+export zero_crossings # io/field_crossings.jl
+export volume_correspondences # optimization/volume_correspondences.jl
 export mesh_from_field, observed_cylinder_meshes # fem/meshes/mesh_observed.jl
 export plot_mesh, animate_fields, set_plot, set_subplot, set_plot_from_config # plotting.jl
 
@@ -73,6 +75,7 @@ include("io/plotting.jl")
 include("io/io.jl")
 include("io/gmsh_utils.jl")
 include("io/perception_link.jl")
+include("io/field_crossings.jl")
 include("fem/meshes/mesh_observed.jl")   # after io/perception_link.jl: uses PerceptionGrid
 
 include("solver/sparse_lu.jl")
@@ -87,6 +90,7 @@ include("solver/run_example.jl")
 
 include("optimization/cost_functions.jl")
 include("optimization/smearOptimize.jl")
+include("optimization/volume_correspondences.jl")
 include("optimization/window_estimation.jl")
 
 include("config.jl")

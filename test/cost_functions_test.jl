@@ -2,6 +2,7 @@
 # Pure geometry — no FEM solve — so this is cheap enough for runtests.jl.
 
 using smearFEM, LinearAlgebra, Random, Test
+include("field_helpers.jl")
 
 @testset "cost_functions" begin
     Random.seed!(1)
@@ -179,15 +180,23 @@ using smearFEM, LinearAlgebra, Random, Test
     end
 
     @testset "GatedClosestPointCost" begin
-        # Observed: a 1 mm grid on the plane z = 0, normals +z. Simulated nodes sit 0.3 mm above
-        # grid points, normals +z, so every accepted pair has residual (0, 0, 0.3).
-        g = 0.0:1.0:20.0
-        plane = reduce(hcat, [[x, y, 0.0] for x in g for y in g])
+        # Observed: the field φ = z, whose zero crossings are a 1 mm grid on the plane z = 0 with
+        # normals +z. Simulated nodes sit 0.3 mm above grid points, normals +z, so every accepted
+        # pair has residual (0, 0, 0.3).
+        obs_f = test_field((x, y, z) -> z, (0.0, 0.0, -2.5), (20.0, 20.0, 2.5), 1.0)
+        plane, _ = zero_crossings(obs_f.phi, obs_f.grid)
         up(n) = repeat([0.0, 0.0, 1.0], 1, n)
-        obs_f = (; points=plane, normals=up(size(plane, 2)))
         gate = GatedClosestPointCost(; patch=5.0, max_angle_deg=5.0)
         q = reduce(hcat, [[x, y, 0.3] for x in 5.0:2.0:15.0 for y in 5.0:2.0:15.0])
         n = size(q, 2)
+
+        @testset "the observed frame is a field; its crossings are what is matched" begin
+            @test size(plane, 2) == 21^2 && all(plane[3, :] .≈ 0.0)
+            c_field, _ = contour_cost([(; points=q, normals=up(n))], [obs_f]; cost=gate)
+            c_pts, _ = contour_cost([(; points=q, normals=up(n))],
+                                    [(; points=plane, normals=up(size(plane, 2)))]; cost=gate)
+            @test c_field == c_pts
+        end
 
         @testset "accepted pairs: paper-1 normalization over them only" begin
             c, _ = contour_cost([(; points=q, normals=up(n))], [obs_f]; cost=gate)
@@ -202,27 +211,35 @@ using smearFEM, LinearAlgebra, Random, Test
             @test cp[1] > c[1]                         # the ungated cost does count it
         end
 
+        @testset "hidden surface (NaN field) gives no pairs there" begin
+            hid = test_field((x, y, z) -> z, (0.0, 0.0, -2.5), (20.0, 20.0, 2.5), 1.0;
+                             hidden=(x, y, z) -> x > 9.5)
+            _, _, _, pairs = contour_cost([(; points=q, normals=up(n))], [hid], [zeros(3, n, 2)]; cost=gate)
+            kept = pairs[1][:, 1]
+            @test all(q[1, kept] .< 9.5 + 2.5)         # nodes farther than half a patch lose their pair
+            @test !isempty(kept) && length(kept) < n
+        end
+
         @testset "the patch is a cube, and the closest point inside it is taken" begin
-            node = (; points=reshape([0.0, 0.0, 0.0], 3, 1), normals=up(1))
+            pairs(pts; g=gate) = smearFEM._gated_pairs(g, zeros(3, 1), up(1), pts, up(size(pts, 2)))
             # (2.4, 2.4, 2.4) is 4.16 mm away but inside the cube; (2.6, 0, 0) is nearer but outside.
-            pts = [2.4 2.6; 2.4 0.0; 2.4 0.0]
-            c, _ = contour_cost([node], [(; points=pts, normals=up(2))]; cost=gate)
-            @test c[1] ≈ 3 * 2.4^2 / 4
+            @test pairs([2.4 2.6; 2.4 0.0; 2.4 0.0]) == [1 1]
             # (2.0, 0, 0) inside and nearer than (2.4, 2.4, 2.4): the nearer one wins.
-            pts2 = [2.4 2.0; 2.4 0.0; 2.4 0.0]
-            c2, _ = contour_cost([node], [(; points=pts2, normals=up(2))]; cost=gate)
-            @test c2[1] ≈ 2.0^2 / 4
+            @test pairs([2.4 2.0; 2.4 0.0; 2.4 0.0]) == [1 2]
+            @test isempty(pairs(reshape([2.6, 0.0, 0.0], 3, 1)))
         end
 
         @testset "radius gate: a ball instead of the cube" begin
             ball = GatedClosestPointCost(; radius=5.0, max_angle_deg=5.0)
-            node = (; points=reshape([0.0, 0.0, 0.0], 3, 1), normals=up(1))
-            inside = (; points=reshape([4.9, 0.0, 0.0], 3, 1), normals=up(1))   # outside the 5 mm cube
-            c, _ = contour_cost([node], [inside]; cost=ball)
+            pairs(pts, g) = smearFEM._gated_pairs(g, zeros(3, 1), up(1), pts, up(size(pts, 2)))
+            @test pairs(reshape([4.9, 0.0, 0.0], 3, 1), ball) == [1 1]   # outside the 5 mm cube
+            @test isempty(pairs(reshape([4.9, 0.0, 0.0], 3, 1), gate))
+            @test isempty(pairs(reshape([3.0, 3.0, 3.0], 3, 1), ball))   # 5.2 mm away
+            # on fields: the plane 4.9 mm below a node is inside the ball, outside the cube
+            node = (; points=reshape([10.0, 10.0, 4.9], 3, 1), normals=up(1))
+            c, _ = contour_cost([node], [obs_f]; cost=ball)
             @test c[1] ≈ 4.9^2 / 4
-            @test_logs (:warn, r"no accepted pairs"i) contour_cost([node], [inside]; cost=gate)
-            outside = (; points=reshape([3.0, 3.0, 3.0], 3, 1), normals=up(1))  # 5.2 mm away
-            @test_logs (:warn, r"no accepted pairs"i) contour_cost([node], [outside]; cost=ball)
+            @test_logs (:warn, r"no accepted pairs"i) contour_cost([node], [obs_f]; cost=gate)
         end
 
         @testset "normals must agree within max_angle_deg" begin
@@ -234,15 +251,19 @@ using smearFEM, LinearAlgebra, Random, Test
                 expected = kept ? (n * 0.3^2 + 0.5^2) / (4 * (n + 1)) : 0.3^2 / 4
                 @test c[1] ≈ expected
             end
+            # a flipped field: normals point the other way, nothing is kept
+            flipped = (; phi=-obs_f.phi, grid=obs_f.grid)
+            @test_logs (:warn, r"no accepted pairs"i) contour_cost([(; points=q, normals=up(n))], [flipped];
+                                                                    cost=gate)
         end
 
         @testset "an observed point without a normal is never accepted" begin
-            nan_n = up(size(plane, 2))
-            nan_n[:, findfirst(i -> plane[1, i] == 10.0 && plane[2, i] == 10.0, 1:size(plane, 2))] .= NaN
-            qq = hcat(q, [10.0, 10.0, 0.5])
-            c, _ = contour_cost([(; points=qq, normals=up(n + 1))], [(; points=plane, normals=nan_n)];
-                                cost=gate)
-            @test c[1] ≈ 0.3^2 / 4
+            nan_n = up(2)
+            nan_n[:, 1] .= NaN
+            pts = [0.0 1.0; 0.0 0.0; 0.0 0.0]           # the nearer one has no normal
+            # the closest point is checked, not the closest one that passes: the node drops out
+            @test isempty(smearFEM._gated_pairs(gate, zeros(3, 1), up(1), pts, nan_n))
+            @test smearFEM._gated_pairs(gate, zeros(3, 1), up(1), pts[:, 2:2], nan_n[:, 2:2]) == [1 1]
         end
 
         @testset "Jacobian rows come from accepted nodes only" begin
@@ -253,8 +274,44 @@ using smearFEM, LinearAlgebra, Random, Test
             _, d, h, pairs = contour_cost([(; points=far, normals=up(n + 1))], [obs_f], [dq]; cost=gate)
             @test d[1][1] ≈ 0.3 / 2                    # Jᵀu/ndiv = n·0.3/(2n)
             @test abs(d[1][2]) < 1e-12
-            @test h[1] ≈ [0.5 0.0; 0.0 0.5]            # JᵀJ/ndiv, the far node absent
+            @test h[1] ≈ [0.5 0.0; 0.0 0.0]            # JᵀJ/ndiv: one row nᵀ∂x/∂θ per pair, the far node
+            @test size(pairs[1], 1) == n               # absent; sliding along the surface is not seen
+        end
+
+        @testset "the residual is the distance along the crossing's normal" begin
+            # nodes shifted along the plane, off the crossings' 1 mm grid: the cost does not change
+            shifted = q .+ [0.37, -0.21, 0.0]
+            c, _ = contour_cost([(; points=shifted, normals=up(n))], [obs_f]; cost=gate)
+            @test c[1] ≈ 0.3^2 / 4
+            _, _, _, pairs = contour_cost([(; points=shifted, normals=up(n))], [obs_f], [zeros(3, n, 2)];
+                                          cost=gate)
             @test size(pairs[1], 1) == n
+        end
+
+        @testset "gradient matches finite differences on a sphere field" begin
+            # sim nodes on a sphere of radius θ₁ shifted by θ₂ along x, the field that of radius 20
+            function sphere(m, r, dx)
+                k = 0:m-1
+                z = 1 .- 2 .* (k .+ 0.5) ./ m
+                ρ = sqrt.(1 .- z .^ 2)
+                φ = π * (3 - sqrt(5)) .* k
+                return permutedims(hcat(dx .+ r .* ρ .* cos.(φ), r .* ρ .* sin.(φ), r .* z))
+            end
+            unit = sphere(300, 1.0, 0.0)
+            sens = zeros(3, 300, 2)
+            sens[:, :, 1] = unit
+            sens[1, :, 2] .= 1.0
+            ball_f = test_field((x, y, z) -> sqrt(x^2 + y^2 + z^2) - 20.0, (-23.0, -23.0, -23.0),
+                                (23.0, 23.0, 23.0), 0.5)
+            frame(p) = (; points=sphere(300, p[1], p[2]), normals=unit)
+            θ, hstep = [19.6, 0.2], 1e-5
+            C(p) = contour_cost([frame(p)], [ball_f]; cost=gate)[1][1]
+            _, dc, _, _ = contour_cost([frame(θ)], [ball_f], [sens]; cost=gate)
+            g_fd = map(eachindex(θ)) do i
+                e = zeros(2); e[i] = hstep * abs(θ[i])
+                (C(θ .+ e) - C(θ .- e)) / (2e[i])
+            end
+            @test isapprox(vec(dc[1]), g_fd; rtol=1e-5)
         end
 
         @testset "a frame without accepted pairs is skipped, with a warning" begin
@@ -274,10 +331,12 @@ using smearFEM, LinearAlgebra, Random, Test
             @test_throws ArgumentError GatedClosestPointCost(; patch=5.0, max_angle_deg=0.0)
             @test_throws ArgumentError GatedClosestPointCost(; patch=5.0, max_angle_deg=181.0)
             @test_throws ArgumentError contour_cost([q], [obs_f]; cost=gate)      # sim frame has no normals
+            @test_throws ArgumentError contour_cost([(; points=q, normals=up(n))], [plane]; cost=gate)  # no field
         end
 
         @testset "frames with points and normals work for the other costs too" begin
-            c1, _ = contour_cost([(; points=q, normals=up(n))], [obs_f])
+            obs_pts = (; points=plane, normals=up(size(plane, 2)))
+            c1, _ = contour_cost([(; points=q, normals=up(n))], [obs_pts])
             c2, _ = contour_cost([q], [plane])
             @test c1 == c2
         end

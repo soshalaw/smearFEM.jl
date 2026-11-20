@@ -59,11 +59,17 @@ Paper 2's estimation cost (handoff §2.6): each simulated surface node is paired
 observed point inside its search region, a cube of edge `patch` [mm] or a ball of `radius` [mm]
 centred on the node (give exactly one), and the pair is kept only if the two normals agree within
 `max_angle_deg`. Nodes without a kept pair are left out, so surface
-nobody saw (the probe's shadow, an occluder) does not pull the fit. Kept pairs are scored as
-[`ClosestPointCost`](@ref) scores its pairs (paper-1 normalization, over kept pairs only).
+nobody saw (the probe's shadow, an occluder) does not pull the fit. A kept pair is scored by the
+node's distance to the plane through the crossing c along its normal n_c, `n_c·(x − c)` (owner,
+2026-11-13): crossings lie on voxel edges, about a voxel apart, so the full vector x − c would score
+the node's offset ALONG the surface from the nearest one, which on a 1 mm grid is ~0.3 mm, more than
+the squeeze changes the surface. Paper-1 normalization over kept pairs, `uᵀu/(2·length(pairs))`.
 
-Frames, simulated and observed, carry `points` and `normals` (3 × n each): a `PerceptionStep`, or
-`(; points, normals)`. An observed point with an undefined (NaN) normal is never kept. Pairs are
+Simulated frames carry `points` and `normals` (3 × n each), `(; points, normals)`. Observed frames
+are perception fields, `(; phi, grid)` (φ_s and its [`PerceptionGrid`](@ref)); the observed points
+are the field's [`zero_crossings`](@ref), extracted once per fit by `fit_model` (`contour_cost`
+also takes frames of crossings, `(; points, normals)`). The volume update pairs its nodes the same
+way ([`volume_correspondences`](@ref)). A crossing with an undefined (NaN) normal is never kept. Pairs are
 re-made at every evaluation, as in paper 1, so a trial step can lower the cost by losing pairs; the
 number kept is logged at every Gauss-Newton iteration. A frame with no kept pair is skipped, with a
 warning.
@@ -183,24 +189,32 @@ observed point inside the node's search region, kept when both normals are defin
 function _gated_pairs(cost::GatedClosestPointCost,
                       sim_t::AbstractMatrix{Float64}, sim_n::AbstractMatrix{Float64},
                       obs_t::AbstractMatrix{Float64}, obs_n::AbstractMatrix{Float64})
+    size(obs_t, 2) == 0 && return zeros(Int, 0, 2)
     cube = !isnothing(cost.patch)
     half = cube ? cost.patch / 2 : 0.0
     # the ball through the cube's corners holds every point of the cube
     search_radius = cube ? half * sqrt(size(sim_t, 1)) : cost.radius
+    inside(i, j) = cube ? all(k -> abs(obs_t[k, j] - sim_t[k, i]) <= half, axes(sim_t, 1)) :
+                          sum(k -> abs2(obs_t[k, j] - sim_t[k, i]), axes(sim_t, 1)) <= cost.radius^2
     min_cos = cosd(cost.max_angle_deg)
     tree = KDTree(obs_t; leafsize=10)
+    nearest, dist = nn(tree, sim_t)
     s, o = Int[], Int[]
     for i in axes(sim_t, 2)
-        x = sim_t[:, i]
-        best, best_d2 = 0, Inf
-        for j in inrange(tree, x, search_radius)
-            Δ = obs_t[:, j] .- x
-            cube && maximum(abs, Δ) > half && continue
-            d2 = sum(abs2, Δ)
-            d2 < best_d2 && ((best, best_d2) = (j, d2))
+        # The nearest point overall, if inside the region, is the nearest inside it. Only a cube
+        # can still hold a farther point in a corner: search it then.
+        best = nearest[i]
+        if !inside(i, best)
+            (cube && dist[i] <= search_radius) || continue
+            best, best_d2 = 0, Inf
+            for j in inrange(tree, sim_t[:, i], search_radius)
+                inside(i, j) || continue
+                d2 = sum(k -> abs2(obs_t[k, j] - sim_t[k, i]), axes(sim_t, 1))
+                d2 < best_d2 && ((best, best_d2) = (j, d2))
+            end
+            best == 0 && continue
         end
-        best == 0 && continue
-        a, b = sim_n[:, i], obs_n[:, best]
+        a, b = view(sim_n, :, i), view(obs_n, :, best)
         dot(a, b) >= min_cos * norm(a) * norm(b) || continue   # false for a NaN normal
         push!(s, i)
         push!(o, best)
@@ -218,16 +232,36 @@ function _frame_normals(f, n::Int)
     return nrm
 end
 
+# An observed frame as the cost reads it: a field's zero crossings for the gated cost.
+_observed_frame(::ContourCost, f) = f
+function _observed_frame(::GatedClosestPointCost, f)
+    if hasproperty(f, :phi) && hasproperty(f, :grid)
+        points, normals = zero_crossings(f.phi, f.grid)
+        return (; points, normals)
+    end
+    hasproperty(f, :points) && hasproperty(f, :normals) && return f   # crossings already extracted
+    throw(ArgumentError("GatedClosestPointCost observes fields: frames (; phi, grid)"))
+end
+_observed_frames(::ContourCost, obs::AbstractVector) = obs
+_observed_frames(cost::GatedClosestPointCost, obs::AbstractVector) = [_observed_frame(cost, f) for f in obs]
+
 # One frame's residuals; `nothing` when the frame has nothing to score (skipped by the caller).
 # Costs that need more than the points (normals) take the frames themselves.
 _frame_residuals(cost::ContourCost, sim_f, obs_f, sim_t, obs_t, du_tdθ) =
     _residuals(cost, sim_t, obs_t, du_tdθ)
 
 function _frame_residuals(cost::GatedClosestPointCost, sim_f, obs_f, sim_t, obs_t, du_tdθ)
-    pairs = _gated_pairs(cost, sim_t, _frame_normals(sim_f, size(sim_t, 2)),
-                         obs_t, _frame_normals(obs_f, size(obs_t, 2)))
+    obs_n = _frame_normals(obs_f, size(obs_t, 2))
+    pairs = _gated_pairs(cost, sim_t, _frame_normals(sim_f, size(sim_t, 2)), obs_t, obs_n)
     isempty(pairs) && return nothing
-    return _pair_residuals(sim_t, obs_t, du_tdθ, pairs)
+    s, o = pairs[:, 1], pairs[:, 2]
+    n = obs_n[:, o]
+    u = vec(sum(n .* (sim_t[:, s] .- obs_t[:, o]); dims=1))
+    u_ref = _stack(obs_t[:, o])
+    # the crossing slides with the node along the surface: only n_c·∂x/∂θ moves the residual
+    J = isnothing(du_tdθ) ? nothing :
+        reduce(vcat, [view(n, :, k)' * du_tdθ[:, s[k], :] for k in eachindex(s)])
+    return u, J, u_ref, length(pairs), pairs
 end
 
 function _residuals(::ChamferCost, sim_t::AbstractMatrix{Float64}, obs_t::AbstractMatrix{Float64}, du_tdθ)
@@ -267,7 +301,7 @@ searches to evaluate a trial step.
 - `sim_frames::AbstractArray` : Vector of simulation point coordinates [d × n_points for each
   frame, d = 2 or 3], or frames with `points` and `normals` ([`GatedClosestPointCost`](@ref) needs them)
 - `obs_frames::AbstractArray` : Vector of observation point coordinates [d × n_points for each
-  frame], or such frames
+  frame], or such frames; fields `(; phi, grid)` for [`GatedClosestPointCost`](@ref)
 
 # Keyword Arguments:
 - `outliers::AbstractArray` : Frame indices to skip
@@ -292,6 +326,7 @@ function contour_cost(sim_frames::AbstractArray, obs_frames::AbstractArray;
             continue
         end
 
+        _obs_t = _observed_frame(cost, _obs_t)
         sim_t = _as_points(_sim_t)
         obs_t = _as_points(_obs_t)
         @argcheck size(sim_t, 1) == size(obs_t, 1) "Simulated and observed points must have the same dimension (2 or 3)"
@@ -350,6 +385,7 @@ function contour_cost(sim_frames::AbstractArray, obs_frames::AbstractArray, dud�
             continue
         end
 
+        _obs_t = _observed_frame(cost, _obs_t)
         sim_t  = _as_points(_sim_t)
         obs_t  = _as_points(_obs_t)
         du_tdθ = _as_dudθ(_du_tdθ)

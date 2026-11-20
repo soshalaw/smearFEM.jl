@@ -23,16 +23,20 @@ end
 # 2 for contours, 3 for surface points.
 _point_dim(obs::AbstractVector) = size(_as_points(first(obs)), 1)
 
-"""
-    _side_normals(model, X, bf=BasisFunctionCache(model.mesh_x)) -> Matrix{Float64}
+# Outward unit normals of the Stokes model's side-surface nodes (see `_boundary_normals`).
+_side_normals(model::Stokes, X::AbstractMatrix, bf::BasisFunctionCache=BasisFunctionCache(model.mesh_x)) =
+    _boundary_normals(model.mesh_x, X, model.mesh_u.side_nodes, bf)
 
-Outward unit normals (3 × n_side) of the side-surface nodes at node positions `X` (3 × nNodes):
+"""
+    _boundary_normals(mesh, X, nodes, bf=BasisFunctionCache(mesh)) -> Matrix{Float64}
+
+Outward unit normals (3 × length(nodes)) of boundary nodes at node positions `X` (3 × nNodes):
 the direction of ∂V/∂x at each node, since moving a boundary node outward grows the volume. Needs
 only the volume elements, so it works for every mesh type, structured or Gmsh, without face lists.
 """
-function _side_normals(model::Stokes, X::AbstractMatrix,
-                       bf::BasisFunctionCache=BasisFunctionCache(model.mesh_x))
-    IEN = model.mesh_x.IEN
+function _boundary_normals(mesh::AbstractMeshgrid, X::AbstractMatrix, nodes::AbstractVector{Int},
+                           bf::BasisFunctionCache=BasisFunctionCache(mesh))
+    IEN = mesh.IEN
     ndim = size(X, 1)
     dV = zeros(ndim, size(X, 2))
     coords = zeros(ndim, size(IEN, 1))
@@ -53,7 +57,7 @@ function _side_normals(model::Stokes, X::AbstractMatrix,
         end
     end
     # Gmsh meshes may come with det J < 0 throughout: the total's sign says which way is out.
-    nrm = sign(signed_volume) .* dV[:, model.mesh_u.side_nodes]
+    nrm = sign(signed_volume) .* dV[:, nodes]
     return nrm ./ sqrt.(sum(abs2, nrm; dims=1))
 end
 
@@ -684,7 +688,8 @@ Optimize model parameters using Levenberg-Marquardt algorithm with adaptive damp
 - `scene::SqueezeFlow` : Squeeze flow scene configuration
 - `conditions::Conditions` : Boundary and initial conditions
 - `obsBorderPts::AbstractVector` : Observed points per time step: 2D contours (2 × n) or
-  3D surface points, which are compared with the side-surface nodes without the camera
+  3D surface points, which are compared with the side-surface nodes without the camera; perception
+  fields `(; phi, grid)` for `cost=GatedClosestPointCost(...)`
 - `θ::Vector{Float64}` : Initial parameters [η, β]
 - `outliers::Vector{Int}` : Frame indices to skip (default: [])
 - `λ::Float64` : Initial damping parameter (default: 1e-3)
@@ -877,6 +882,9 @@ function fit_model(model::Stokes, scene::SqueezeFlow, conditions::Conditions, ob
         line_search_method = get(kwargs, :line_search_method, :armijo)
         @assert line_search_method in [:armijo, :backtrack] "Invalid line search method: $line_search_method. Must be :armijo or :backtrack for Gauss-Newton"
     end
+
+    # a field's crossings once per fit, not at every line-search evaluation
+    obsBorderPts = _observed_frames(get(kwargs, :cost, ClosestPointCost()), obsBorderPts)
 
     # Everything except `method` and `outliers` is forwarded untouched to the chosen
     # implementation, which owns the defaults. Two consequences worth knowing:

@@ -2,6 +2,7 @@
 # Same small problem as tikhonov_test.jl.
 
 using smearFEM, LinearAlgebra, Test
+include("field_helpers.jl")
 
 r, h = 25.0, 40.0
 ndim = 3
@@ -46,24 +47,41 @@ end
     @test maximum(abs.(nrm[3, away])) < 0.05
 end
 
-@testset "fit_model with GatedClosestPointCost" begin
+# φ_s of a simulated frame, as perception would send it: the side as the radius profile R(z)
+# through the side nodes (the squeeze is axisymmetric), the plates as planes, NaN outside the
+# truncation band and where `hidden` holds.
+function surface_field(x; δ=1.0, hidden=(x, y, z) -> false)
+    c = vec(sum(x[1:2, side]; dims=2)) ./ length(side)
+    zs, rs = x[3, side], hypot.(x[1, side] .- c[1], x[2, side] .- c[2])
+    levels = unique(round.(sort(zs); digits=6))
+    R = [sum(rs[abs.(zs .- l) .< 1e-5]) / count(abs.(zs .- l) .< 1e-5) for l in levels]
+    function Rz(z)
+        z <= levels[1] && return R[1]
+        z >= levels[end] && return R[end]
+        k = searchsortedlast(levels, z)
+        t = (z - levels[k]) / (levels[k+1] - levels[k])
+        return (1 - t) * R[k] + t * R[k+1]
+    end
+    top, w = levels[end], maximum(R) + 3
+    f(px, py, pz) = max(hypot(px - c[1], py - c[2]) - Rz(pz), pz - top, -pz)
+    return test_field(f, (c[1] - w, c[2] - w, -3.0), (c[1] + w, c[2] + w, top + 3), δ; hidden)
+end
+
+@testset "fit_model with GatedClosestPointCost on φ_s fields" begin
     gate = GatedClosestPointCost(; patch=5.0, max_angle_deg=5.0)
-    obs_n = [(; points=x[:, side], normals=smearFEM._side_normals(mdl, x)) for x in pos3D]
+    fields = [surface_field(x) for x in pos3D]
 
     m, s = fresh()
-    st = fit_model(m, s, cond, obs_n, copy(θ0); cost=gate)
-    @test isapprox(first(st["η"]), θ_gt[1]; rtol=1e-3)
-    @test isapprox(first(st["β"]), θ_gt[2]; rtol=1e-3)
+    st = fit_model(m, s, cond, fields, copy(θ0); cost=gate)
+    @test isapprox(first(st["η"]), θ_gt[1]; rtol=1e-2)
+    @test isapprox(first(st["β"]), θ_gt[2]; rtol=1e-2)
 
-    # A quarter of the surface hidden (an occluder): its nodes find no observed point in their
-    # patch, drop out, and the rest still identify θ.
+    # A quarter of the surface hidden (an occluder, NaN in φ_s): its nodes find no crossing in
+    # their patch, drop out, and the rest still identify θ.
     c = vec(sum(pos3D[1][1:2, side]; dims=2)) ./ length(side)
-    seen(x) = findall(i -> x[2, side[i]] < c[2] + 10.0, eachindex(side))
-    occluded = [(; points=f.points[:, seen(x)], normals=f.normals[:, seen(x)])
-                for (f, x) in zip(obs_n, pos3D)]
-    @test all(f -> size(f.points, 2) < length(side), occluded)
+    occluded = [surface_field(x; hidden=(px, py, pz) -> py > c[2] + 10.0) for x in pos3D]
     m, s = fresh()
     st = fit_model(m, s, cond, occluded, copy(θ0); cost=gate)
-    @test isapprox(first(st["η"]), θ_gt[1]; rtol=1e-3)
-    @test isapprox(first(st["β"]), θ_gt[2]; rtol=1e-3)
+    @test isapprox(first(st["η"]), θ_gt[1]; rtol=1e-2)
+    @test isapprox(first(st["β"]), θ_gt[2]; rtol=1e-2)
 end
