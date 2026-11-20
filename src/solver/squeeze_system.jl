@@ -40,10 +40,10 @@ mutable struct SqueezeSystem
     steps_since_factor::Int               # lagged solves since it was factorized
     η::Float64                            # viscosity K was last assembled at
     η_factor::Float64                     # viscosity F was factorized at
-    background::Bool                      # replace a stale Pardiso factorization in the background; false
-                                          # means refactorize before the next solve, as UMFPACK does
+    background::Bool                      # replace a stale Pardiso factorization in the background; false:
+                                          # refactorize before the next solve, as Pardiso used to
     spare::Union{Nothing,_Pardiso}        # second factorization: made with `lu`, refilled in the background
-    pending::Union{Nothing,Task}          # its numeric factorization while running
+    pending::Union{Nothing,Task}          # task factorizing `spare`; kept until the swap or the discard
     swap_in::Int                          # steps until `spare` replaces `lu`; 0 means nothing pending
     η_spare::Float64                      # viscosity of the K that `spare` factorizes
     sync_refactors::Int                   # refactorizations that held up a step (tests, timing logs)
@@ -187,9 +187,11 @@ end
 function _refactor!(sys::SqueezeSystem)
     _discard_background_refactor!(sys)
     if sys.lu === nothing
-        sys.lu = _sparse_lu(sys.K)
-        # Pardiso's analysis (scaling, matching) depends on K's values: one K for both, swaps change nothing
-        sys.lu isa _Pardiso && (sys.spare = _factorize!(_Pardiso(sys.K), sys.K))
+        # Pardiso's analysis (scaling, matching) depends on K's values: one K for both, swaps change nothing.
+        # Both are made before either is kept: if the spare fails, the next call starts again from here.
+        lu = _sparse_lu(sys.K)
+        spare = lu isa _Pardiso ? _factorize!(_Pardiso(sys.K), sys.K) : nothing
+        sys.lu, sys.spare = lu, spare
     end
     t = @elapsed _factorize!(sys.lu, sys.K)
     @debug "refactorization after $(sys.steps_since_factor) lagged solves, $(round(1e3 * t, digits=1)) ms"
@@ -200,14 +202,21 @@ function _refactor!(sys::SqueezeSystem)
     return sys
 end
 
-# Drops a pending background factorization, but waits for it: the task still writes to `spare`,
-# which the next background start refills.
+# Drops a pending background factorization once it has finished: until then the task writes to
+# `spare`, which the next background start refills.
 function _discard_background_refactor!(sys::SqueezeSystem)
     sys.pending === nothing && return sys
     task = sys.pending
-    sys.pending = nothing                 # cleared first, so a failed factorization does not stick
+    try
+        wait(task)
+    catch err
+        # interrupted: keep it pending, the task may still be writing to `spare`
+        err isa TaskFailedException || rethrow()
+        # failed: its result was going to be dropped, so report it and carry on with this call
+        @warn "discarded a background factorization that had failed" exception = err
+    end
+    sys.pending = nothing
     sys.swap_in = 0
-    fetch(task)
     return sys
 end
 
@@ -476,7 +485,7 @@ function _lagged_solve!(sys::SqueezeSystem, z::Vector{Float64}, rhs_z::Vector{Fl
     res_z, res_w, dz, dw, tmp_z, tmp_w, rhs_w = eachcol(sys.buf)
     sys.swap_in > 0 && _swap_in_background_factor!(sys)
     if sys.stale && sys.pending === nothing      # while one is pending, its swap clears `stale`
-        if sys.background && sys.lu isa _Pardiso
+        if sys.background && sys.lu isa _Pardiso && sys.spare !== nothing
             _start_background_refactor!(sys)     # this step still refines against the old one
         else
             _refactor!(sys)

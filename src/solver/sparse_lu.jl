@@ -76,7 +76,9 @@ end
 # Touches nothing but `f`, so it may run on another thread (squeeze_system.jl's background
 # refactorization).
 function _factorize_copied!(f::_Pardiso)
-    if !f.analysed           # the pattern never changes: one symbolic analysis per system
+    # Analysed once per handle. The analysis uses K's values too (scaling, matching), not only its
+    # pattern, so a SqueezeSystem analyses its two handles at the same K (`_refactor!`).
+    if !f.analysed
         set_phase!(f.ps, Pardiso.ANALYSIS)
         pardiso(f.ps, f.x, f.A, f.b)
         f.analysed = true
