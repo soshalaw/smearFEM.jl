@@ -272,11 +272,20 @@ Mesh `geo_path` with the `gmsh` CLI and write output to `msh_path`, or with Gmsh
 the CLI is not on PATH. On Linux the CLI's memory is capped (`_memory_capped`).
 `dim` controls the meshing dimension (1, 2, or 3).
 Returns `false` if the mesh is not generated; a failed CLI run is not retried in-process.
+
+The CLI runs in the `.geo`'s folder, on relative file names, with a fixed environment: Gmsh's mesh
+changed with the environment it inherited (the observed meshers' input, once Gmsh.jl had appended to
+PATH and set PYTHONPATH). The observed meshers' mesh also changed with the folder's path while their
+surface file carried physical tags; without them it was the same in every folder tried (9, of 26–157
+characters, two inputs).
 """
 function _run_gmsh(geo_path::String, msh_path::String, mesh_order::Int=2; dim::Int=3)
     gmsh_path = Sys.which("gmsh")
     if gmsh_path !== nothing
-        cmd = _memory_capped(`$gmsh_path $geo_path -$dim -format msh -order $mesh_order -o $msh_path`)
+        dir = dirname(geo_path)
+        cmd = `$gmsh_path $(basename(geo_path)) -$dim -format msh -order $mesh_order -o $(relpath(msh_path, dir))`
+        env = Dict("PATH" => dirname(gmsh_path), "HOME" => homedir(), "LANG" => "C")
+        cmd = setenv(_memory_capped(cmd), env; dir=dir)
         @info "Running gmsh CLI: $cmd"
         p = run(ignorestatus(cmd))
         if success(p)

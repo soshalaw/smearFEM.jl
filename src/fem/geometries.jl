@@ -28,7 +28,7 @@ end
 
 """
     ObservedCylinder(phi, grid, table_z=0.0, out_dir=mktempdir(), curved_boundary=false,
-                     uniform_size=false)
+                     uniform_size=false, conform=false, free=nothing)
 
 [not decided] A specimen as perception observed it at t = 0, under a flat top plate (synthetic
 squeeze runs such as Carreau/5): its fused field φ_s and grid. `set_model` meshes it with
@@ -42,6 +42,9 @@ squeeze runs such as Carreau/5): its fused field φ_s and grid. `set_model` mesh
 - `curved_boundary::Bool`: [not decided] Lateral P2 mid-nodes on the observed surface
   (`observed_cylinder_meshes`).
 - `uniform_size::Bool`: [not decided] Element size from the target size only (`observed_cylinder_meshes`).
+- `conform::Bool`: [not decided] Every boundary node on the camera observations, sharp edges
+  included (`observed_cylinder_meshes`).
+- `free`: Perception's free-space counts (as `phi`), or `nothing` (`observed_cylinder_meshes`).
 """
 mutable struct ObservedCylinder <: AbstractGeometry
     phi::Array{Float64,3}
@@ -50,23 +53,30 @@ mutable struct ObservedCylinder <: AbstractGeometry
     out_dir::String
     curved_boundary::Bool
     uniform_size::Bool
+    conform::Bool
+    free::Union{Nothing,Array{UInt8,3}}
 
     ObservedCylinder(phi::AbstractArray{<:Real,3}, grid::PerceptionGrid, table_z::Real=0.0,
-                     out_dir::String=mktempdir(), curved_boundary::Bool=false, uniform_size::Bool=false) =
-        new(Float64.(phi), grid, Float64(table_z), out_dir, curved_boundary, uniform_size)
+                     out_dir::String=mktempdir(), curved_boundary::Bool=false, uniform_size::Bool=false,
+                     conform::Bool=false, free::Union{Nothing,AbstractArray{<:Integer,3}}=nothing) =
+        new(Float64.(phi), grid, Float64(table_z), out_dir, curved_boundary, uniform_size, conform,
+            isnothing(free) ? nothing : UInt8.(free))
 end
 
 """
-    ObservedCylinder(field_h5; out_dir=mktempdir(), curved_boundary=false, uniform_size=false)
+    ObservedCylinder(field_h5; out_dir=mktempdir(), curved_boundary=false, uniform_size=false,
+                     conform=false)
 
 [not decided] The specimen at t = 0 from perception's field file (step 0 of a
-`reconstruct_bag.py --save-field` file), with the file's `table_z` attribute [m].
+`reconstruct_bag.py --save-field` file), with the file's `table_z` attribute [m] and its free-space
+counts when it has them.
 """
 function ObservedCylinder(field_h5::AbstractString; out_dir::String=mktempdir(),
-                          curved_boundary::Bool=false, uniform_size::Bool=false)
+                          curved_boundary::Bool=false, uniform_size::Bool=false, conform::Bool=false)
     data = read_perception_steps(field_h5)
     table_z = h5open(f -> 1e3 * read(attributes(f)["table_z"]), field_h5)   # m -> mm
-    return ObservedCylinder(data.steps[1].phi, data.grid, table_z, out_dir, curved_boundary, uniform_size)
+    return ObservedCylinder(data.steps[1].phi, data.grid, table_z, out_dir, curved_boundary, uniform_size,
+                            conform, data.steps[1].free)
 end
 
 """

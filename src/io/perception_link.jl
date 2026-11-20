@@ -40,6 +40,8 @@ What perception reports for one FE step, in FE units (mm, kg·mm/s²).
 - `n_views`: cameras that delivered a frame.
 - `phi`: fused field φ_s, (nx, ny, nz), NaN where unobserved.
 - `count`: contributing cameras N(x), same dims.
+- `free`: cameras that saw the voxel as empty space F(x), same dims; `nothing` when perception sent
+  none (the live link, files written before it stored them).
 - `points`, `normals`: (3, P) zero crossings of φ_s and their unit normals (out of the material).
 - `contact`: 1 if |F| exceeded perception's contact threshold, 0 if not, -1 unknown (no threshold
   set, or no F/T sample).
@@ -53,6 +55,7 @@ mutable struct PerceptionStep{M<:AbstractMatrix{Float32}}
     n_views::Int
     phi::Array{Float32,3}
     count::Array{UInt8,3}
+    free::Union{Nothing,Array{UInt8,3}}
     points::M
     normals::M
     contact::Int8
@@ -97,12 +100,14 @@ function read_perception_steps(path::AbstractString)
         contact, wrench, pose = read(f["contact"]), read(f["wrench"]), read(f["probe_pose"])
         points, normals = read(f["points"]), read(f["normals"])
         phi, count = read(f["phi"]), read(f["count"])
+        free = haskey(f, "free") ? read(f["free"]) : nothing
         steps = map(eachindex(t_ns)) do s
             start, len = index[1, s], index[2, s]
             cols = start+1:start+len
+            free_s = isnothing(free) ? nothing : permutedims(free[:, :, :, s], (3, 2, 1))
             _to_fe_units!(PerceptionStep(n[s], t_ns[s], Int(n_views[s]),
                                          permutedims(phi[:, :, :, s], (3, 2, 1)), permutedims(count[:, :, :, s], (3, 2, 1)),
-                                         points[:, cols], normals[:, cols], contact[s], wrench[:, s],
+                                         free_s, points[:, cols], normals[:, cols], contact[s], wrench[:, s],
                                          permutedims(pose[:, :, s])))
         end
         return (; grid, steps, t0_ns=Int64(read(a["t0_ns"])), dt_ns=Int64(read(a["dt_ns"])))
@@ -152,7 +157,7 @@ function PerceptionLink(io::IO)
     nx, ny, nz = grid.shape
     points, normals = Matrix{Float32}(undef, 3, 0), Matrix{Float32}(undef, 3, 0)
     step = PerceptionStep(Int64(0), Int64(0), 0, Array{Float32}(undef, nx, ny, nz), Array{UInt8}(undef, nx, ny, nz),
-                          view(points, :, 1:0), view(normals, :, 1:0), Int8(-1), fill(NaN, 6), fill(NaN, 4, 4))
+                          nothing, view(points, :, 1:0), view(normals, :, 1:0), Int8(-1), fill(NaN, 6), fill(NaN, 4, 4))
     return PerceptionLink(io, grid, meta["t0_ns"], meta["dt_ns"], meta, step, points, normals, zeros(4, 4),
                           Array{Float32}(undef, nz, ny, nx), Array{UInt8}(undef, nz, ny, nx))
 end
