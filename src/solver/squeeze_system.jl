@@ -40,6 +40,14 @@ mutable struct SqueezeSystem
     steps_since_factor::Int               # lagged solves since it was factorized
     η::Float64                            # viscosity K was last assembled at
     η_factor::Float64                     # viscosity F was factorized at
+    background::Bool                      # replace a stale Pardiso factorization in the background; false
+                                          # means refactorize before the next solve, as UMFPACK does
+    spare::Union{Nothing,_Pardiso}        # second factorization: made with `lu`, refilled in the background
+    pending::Union{Nothing,Task}          # its numeric factorization while running
+    swap_in::Int                          # steps until `spare` replaces `lu`; 0 means nothing pending
+    η_spare::Float64                      # viscosity of the K that `spare` factorizes
+    sync_refactors::Int                   # refactorizations that held up a step (tests, timing logs)
+    background_refactors::Int             # factorizations swapped in from the background
     nf::Int                               # free velocity unknowns
     np::Int                               # pressure unknowns
     node_dofs::Matrix{Int}                # (nDof, nNodes) unknown of each nodal velocity, 0 = eliminated
@@ -143,7 +151,7 @@ function _squeeze_system(mdl::Stokes, scene::SqueezeFlow)
                        _gather_lists(pos_visc, nzv; src_of=src_visc)..., _gather_lists(pos_div, nzv)...,
                        to_slip(pos_top), to_slip(pos_btm),
                        zeros(nUd^2, ne), zeros(nP * nUd, ne),
-                       nothing, false, 0, 1.0, 1.0, nf, np,
+                       nothing, false, 0, 1.0, 1.0, true, nothing, nothing, 0, 1.0, 0, 0, nf, np,
                        [red[ID[i, a]] for i in 1:nDof, a in axes(ID, 2)],
                        [k for c in 1:(n - 1) for k in K.colptr[c]:(K.colptr[c+1] - 1) if K.rowval[k] == n],
                        zeros(n, 7), Tuple{Matrix{Float64},Array{Float64,3},Array{Float64,3}}[])
@@ -174,14 +182,75 @@ function _prescribe_plate_velocity!(sys::SqueezeSystem, rhs::Vector{Float64})
     return rhs
 end
 
-# Numeric refactorization at the current K, reusing the symbolic analysis when there is one.
+# Numeric refactorization at the current K, reusing the symbolic analysis when there is one. It
+# holds up the step, and makes a background factorization still pending obsolete.
 function _refactor!(sys::SqueezeSystem)
-    sys.lu === nothing && (sys.lu = _sparse_lu(sys.K))
+    _discard_background_refactor!(sys)
+    if sys.lu === nothing
+        sys.lu = _sparse_lu(sys.K)
+        # Pardiso's analysis (scaling, matching) depends on K's values: one K for both, swaps change nothing
+        sys.lu isa _Pardiso && (sys.spare = _factorize!(_Pardiso(sys.K), sys.K))
+    end
     t = @elapsed _factorize!(sys.lu, sys.K)
     @debug "refactorization after $(sys.steps_since_factor) lagged solves, $(round(1e3 * t, digits=1)) ms"
     sys.stale = false
     sys.steps_since_factor = 0
     sys.η_factor = sys.η
+    sys.sync_refactors += 1
+    return sys
+end
+
+# Drops a pending background factorization, but waits for it: the task still writes to `spare`,
+# which the next background start refills.
+function _discard_background_refactor!(sys::SqueezeSystem)
+    sys.pending === nothing && return sys
+    fetch(sys.pending)
+    sys.pending = nothing
+    sys.swap_in = 0
+    return sys
+end
+
+# Steps from starting a background factorization to swapping it in: its time to finish (~15 ms
+# alone, longer next to the running steps). [not decided]: 3 to start; the timing check decides.
+const BACKGROUND_SWAP_STEPS = 3
+
+"""
+    _start_background_refactor!(sys::SqueezeSystem)
+
+Replace the stale factorization `sys.lu` without holding up a step: copy K into the spare and
+factorize it on another thread; `_swap_in_background_factor!` swaps it in L = BACKGROUND_SWAP_STEPS
+steps later. Until then the solves refine against the old factorization, a round or two more.
+
+    step  k                 k+1               k+2               k+3 = k+L
+          stale -> copy K_k, start factorizing in the background
+          solve with old F  solve with old F  solve with old F  wait, swap: solve with F(K_k)
+
+The swap step follows from step counts alone, never from when the task finishes (a late task is
+waited for), so results do not depend on timing. The task touches only the spare, and the main
+thread leaves the spare alone until it has fetched the task.
+"""
+function _start_background_refactor!(sys::SqueezeSystem)
+    spare = sys.spare                     # made with `lu` (`_refactor!`); the task gets it, never `sys`
+    _copy_values!(spare, sys.K)           # here: the next assembly overwrites K
+    sys.pending = Threads.@spawn _factorize_copied!(spare)
+    sys.swap_in = BACKGROUND_SWAP_STEPS
+    sys.η_spare = sys.η
+    sys.stale = false
+    return sys
+end
+
+# Counts down to the swap step; there, waits for the background factorization if it is still
+# running and makes it the one the solves use. The old one becomes the spare.
+function _swap_in_background_factor!(sys::SqueezeSystem)
+    sys.swap_in -= 1
+    sys.swap_in > 0 && return sys
+    fetch(sys.pending)
+    sys.lu, sys.spare = sys.spare, sys.lu
+    sys.η_factor = sys.η_spare
+    sys.steps_since_factor = BACKGROUND_SWAP_STEPS     # its K is that many steps old
+    sys.stale = false
+    sys.pending = nothing
+    sys.background_refactors += 1
     return sys
 end
 
@@ -393,21 +462,27 @@ Solve `sys.K z = rhs_z` to relative residual STATE_TOL and, when `w` is given, `
 to SENS_TOL, where `rhs_w!(r, z)` builds r from z — it is rebuilt whenever z changes. Both
 are found by iterative refinement against the factorization of an earlier geometry, starting
 from the values in `z` and `w`: the mesh moves little per step, so a stale factorization
-converges in a few cheap triangular solves. When the factorization has been found stale
-(`_stale`, `_refactor_now`), the system is refactorized and solved directly instead. Returns
-the number of refinement rounds.
+converges in a few cheap triangular solves. A factorization found stale (`_stale`) is replaced
+in the background from the next solve on (Pardiso, `_start_background_refactor!`), or else
+refactorized there and the system solved directly; one that refining stops improving
+(`_refactor_now`) is refactorized at once. Returns the number of refinement rounds.
 """
 function _lagged_solve!(sys::SqueezeSystem, z::Vector{Float64}, rhs_z::Vector{Float64},
                         w::Union{Nothing,Vector{Float64}}=nothing, rhs_w! =nothing;
                         max_rounds::Int=10)
     sys.lu === nothing && _refactor!(sys)
     res_z, res_w, dz, dw, tmp_z, tmp_w, rhs_w = eachcol(sys.buf)
-    if sys.stale
-        _refactor!(sys)
-        _solve!(z, sys.lu, rhs_z)
-        if w !== nothing
-            rhs_w!(rhs_w, z)
-            _solve!(w, sys.lu, rhs_w)
+    sys.swap_in > 0 && _swap_in_background_factor!(sys)
+    if sys.stale && sys.pending === nothing      # while one is pending, its swap clears `stale`
+        if sys.background && sys.lu isa _Pardiso
+            _start_background_refactor!(sys)     # this step still refines against the old one
+        else
+            _refactor!(sys)
+            _solve!(z, sys.lu, rhs_z)
+            if w !== nothing
+                rhs_w!(rhs_w, z)
+                _solve!(w, sys.lu, rhs_w)
+            end
         end
     end
     sys.steps_since_factor += 1

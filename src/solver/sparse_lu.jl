@@ -62,12 +62,20 @@ function _Pardiso(K::SparseMatrixCSC{Float64,Int})
     return f
 end
 
-function _factorize!(f::_Pardiso, K::SparseMatrixCSC{Float64,Int})
+_factorize!(f::_Pardiso, K::SparseMatrixCSC{Float64,Int}) = _factorize_copied!(_copy_values!(f, K))
+
+function _copy_values!(f::_Pardiso, K::SparseMatrixCSC{Float64,Int})
     nz, Kz, from = f.A.nzval, K.nzval, f.from
     @inbounds for i in eachindex(from)
         k = from[i]
         nz[i] = k == 0 ? 0.0 : Kz[k]
     end
+    return f
+end
+
+# Touches nothing but `f`, so it may run on another thread (squeeze_system.jl's background
+# refactorization).
+function _factorize_copied!(f::_Pardiso)
     if !f.analysed           # the pattern never changes: one symbolic analysis per system
         set_phase!(f.ps, Pardiso.ANALYSIS)
         pardiso(f.ps, f.x, f.A, f.b)
@@ -124,9 +132,10 @@ _singular(f::_Umfpack) = f.F.info[SparseArrays.LibSuiteSparse.UMFPACK_RCOND + 1]
 
 # Pardiso refactorizes in about three refinement rounds' time, so once a round shows the
 # factorization has gone stale — contracting the residual by less than 20×, which took ~25 steps
-# of mesh deformation on the former Stokes squeeze — it is replaced at the start of the next step, before any
-# round is spent on it. UMFPACK takes ~40 rounds' worth, so it never does that; only a solve that
-# needs more than five rounds refactorizes, there and then (Pardiso: if refining stops working).
+# of mesh deformation on the former Stokes squeeze — it is replaced at the start of the next step,
+# before any round is spent on it (a SqueezeSystem: in the background, squeeze_system.jl). UMFPACK
+# takes ~40 rounds' worth, so it never does that; only a solve that needs more than five rounds
+# refactorizes, there and then (Pardiso: if refining stops working).
 _stale(::_Pardiso, ρ::Float64) = ρ > 0.05
 _stale(::_Umfpack, ρ::Float64) = false
 _refactor_now(::_Pardiso, ρ::Float64, rounds::Int) = ρ > 0.5

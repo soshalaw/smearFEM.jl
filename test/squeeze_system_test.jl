@@ -220,4 +220,63 @@ const SQ = smearFEM
             @test x2 == x && y2 == y                                # repeatable
         end
     end
+
+    @testset "stale factorization replaced in the background" begin
+        # 50 steps: the 10-step model never goes stale (it first does at step ~33)
+        long(cparam, control) = def_problem(Cylinder(r, h), 6, η, :Hex, 2, 3, :Hex, 1, 1, :Hex, 2,
+                                            β, cparam, control, "constant", 5.0, dt; GMESH_MESH=false)
+        force = -9518.61 * ones(50)
+        v = simulate(long(force, "force")..., conditions)[1] ./ dt     # the plate velocity it produced
+        for (cparam, control) in ((force, "force"), (v, "velocity"))
+            SQ.Pardiso.mkl_is_available() || break                 # background path is Pardiso only
+            model, scene = long(cparam, control)
+            sys = SQ._cached_squeeze_system(model, scene)
+            sync0, bg0 = sys.sync_refactors, sys.background_refactors
+            a = simulate(model, scene, conditions)
+            @test sys.sync_refactors - sync0 == 1                  # step 1 only
+            @test sys.background_refactors - bg0 >= 1
+            b = simulate(model, scene, conditions)
+            @test all(a[k] == b[k] for k in eachindex(a))          # deterministic
+            sys.background = false
+            c = simulate(model, scene, conditions)                 # today's synchronous path
+            sys.background = true
+            for t in eachindex(a[4])
+                @test a[4][t] ≈ c[4][t] rtol=1e-8                   # node positions
+                @test a[7][t] ≈ c[7][t] rtol=1e-6 atol=1e-12        # their sensitivities
+            end
+        end
+    end
+
+    @testset "a background factorization equals one made in the foreground" begin
+        model, scene = problem(F, "force")
+        simulate(model, scene, conditions)
+        sys = SQ._cached_squeeze_system(model, scene)
+        if sys.lu isa SQ._Pardiso
+            n = size(sys.K, 1); rhs = randn(n)
+            fore, back = SQ._Pardiso(sys.K), SQ._Pardiso(sys.K)
+            SQ._factorize!(fore, sys.K)
+            SQ._copy_values!(back, sys.K)
+            task = Threads.@spawn SQ._factorize_copied!(back)
+            x = zeros(n)
+            for _ in 1:20
+                SQ._solve!(x, sys.lu, rhs)                         # another handle in use meanwhile
+            end
+            fetch(task)
+            x1, x2 = zeros(n), zeros(n)
+            SQ._solve!(x1, fore, rhs); SQ._solve!(x2, back, rhs)
+            @test x1 == x2
+        end
+    end
+
+    @testset "_refactor! discards a pending background factorization" begin
+        model, scene = problem(F, "force")
+        simulate(model, scene, conditions)
+        sys = SQ._cached_squeeze_system(model, scene)
+        if sys.lu isa SQ._Pardiso
+            SQ._start_background_refactor!(sys)
+            @test sys.pending !== nothing && sys.swap_in == SQ.BACKGROUND_SWAP_STEPS
+            SQ._refactor!(sys)
+            @test sys.pending === nothing && sys.swap_in == 0
+        end
+    end
 end
