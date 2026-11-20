@@ -215,7 +215,21 @@ bags put the specimen on the plate top (Carreau/5: 4.685 mm, perception's `table
   fold > 60° and no node through a plate over the squeeze, 11.4 ms/step median; h(t) end error +0.47 mm (2.4 %, as the
   exact cylinder; bevelled +0.16). Plate/table node sets come from the face connectivity: Gmsh's rim point nodes are in no
   surface group (they were the owner's "kink"). Details: memory.md 2026-11-19 (later).
-- Tests: `test/mesh_observed_test.jl` (43, incl. noisy fields; 104 on 2026-11-19 with sharp edges and conform) + the
+- **surface.msh carries physical tag 0 (2026-11-20, uncommitted):** with the entity as physical tag, Gmsh's imported groups
+  merged with the templates' named ones (Patch i = two surfaces; under a plate with ≥ 2 lateral patches, a side face in Top).
+  Keep it 0. The fix changed the meshes (Carreau/5 2884 nodes, was 2785–2900 by folder) and ended their folder dependence.
+- **Plate (2026-11-20, owner):** `observed_cylinder_meshes` raises `ArgumentError` when > 1 % of the material stands above
+  the plate (the median column top) instead of cutting it off: domes, frustums, L-blocks, blobs need a free-top mesher.
+- **Free-space counts (2026-11-20, owner):** `PerceptionStep.free` (file `free`, `nothing` on the live link) reaches
+  `_close_field`: unobserved voxels a camera saw as empty are outside, so a cavity the cameras looked into closes; an
+  unobserved region next to seen-empty space raises "not closed".
+- **Camera test (2026-11-20, `SMEAR-DataFiles/camera_test_static`):** L-block, frustum, blob rendered with the v6 rig, fused,
+  meshed. Perception's 100 px mask OPEN erases features < ~16 mm (the L-block's step, the blob's dome), so only the frustum
+  meshes at default settings; with 30 px or raw masks all three do, no inversions; conform: rims and smooth surfaces to
+  p95 ≤ 0.11 mm, volume −0.65…+0.36 %, but the L-block's vertical edges stay 0.3–1.3 mm off (open: tilted crossing normals
+  near silhouette edges, inferred). Details: memory.md 2026-11-20.
+- Tests: `test/mesh_observed_test.jl` (43, incl. noisy fields; 104 on 2026-11-19 with sharp edges and conform; 121 on
+  2026-11-20 with the group, plate and free-count tests) + the
   Gmsh-cap testset in `test/mesh_templates_test.jl`; `Pkg.test()` 274/274 (2026-11-01; 2026-11-19: 98 220 pass + the 5
   known failures, Aqua stale deps and fit_model_3d on φ_s fields). Not yet run on CI (branch not pushed);
   there every observed-mesh test goes through gmsh_jll 4.15 in-process: `gh workflow run CI.yml --ref

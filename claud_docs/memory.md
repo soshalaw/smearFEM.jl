@@ -2528,3 +2528,62 @@ Owner: "the mesh should conform with the camera observations even at sharp edges
   `Pkg.test()` outside the sandbox: 98 220 pass, 5 fail = Aqua stale deps + fit_model_3d on φ_s fields (both known; that
   test's Hex mesh cache dates from 07-14, so the Gmsh change did not touch it; its fitted values moved with the uncommitted
   11-13 field work in cost_functions.jl and the tests).
+
+## 2026-11-20 — are the observed meshers general? Group-tag bug fixed; plate error; free-space counts; camera test
+
+Owner: "is the meshing general for all shapes?", then "I am talking about arbotrary shape observations from a camera as
+well". Answer then: not yet. Plan approved ("go ahead"), with the owner's choices: plate height "Error, don't cut",
+cavities "Store free-space counts", camera test "Static shapes, t = 0". All code below is uncommitted (owner commits).
+- **Group-tag bug (fixed):** `_write_surface_msh` wrote each triangle as `t 2 2 entity entity`, so the entity was also an
+  MSH 2.2 physical tag; Gmsh imported unnamed physical groups 1..n and the templates' named groups (Bottom, Free/Lateral,
+  Top, Patch i) took the same tags and merged with them: `mesh_from_field`'s Patch i = surfaces {i+1, i+2};
+  `observed_cylinder_meshes`' Top (tag 3) = the plate only with one lateral patch, so with ≥ 2 (a box under a plate) a
+  side face was in Top and snapped to z = h (inverted tets). Carreau/5 had one lateral patch: the 11-19 deliverable's
+  groups were right. Fix: physical tag 0. Tests: "patch groups: one face each" (L-block, 7 groups, each net normal within
+  5° of an axis), "patch groups under a plate: Top holds only the plate" (box): RED (8 failures) → GREEN. The tests that
+  count entities now read field 5 (`surface_entities`), since field 4 is 0.
+- **The fix changed the meshes and ended their folder dependence (11-19):** Carreau/5 gave 2785, 2822 or 2900 nodes by
+  folder (the 11-19 deliverable: 2900), now 2884 in every folder; the synthetic cylinder 7052 or 6985, now 6985 (4900
+  conformed). 9 folders of 26–157 characters, two inputs; `_run_gmsh`'s docstring says so. Rerunning the driver now gives
+  2884, not 2900.
+- **Plate (owner: error, don't cut):** `observed_cylinder_meshes` takes the plate at the median column top
+  (`_plate_height`) and cut the field there; now > 1 % of the material above it is an `ArgumentError`. Cut share measured
+  (analytic fields, scratch cut_share.jl): Carreau/5 0, cylinder 0, noisy σ 0.1Δ 0, σ 0.3Δ 0.33 %, waisted 0, hex prism 0,
+  dome 12 %, frustum 29.8 %, L-block 33 %. Test: the dome raises. RED → GREEN.
+- **Free-space counts (owner: store them):** perception's `free` (cameras seeing the voxel as empty, written with
+  `--save-field` since before this work) is read by `read_perception_steps` into `PerceptionStep.free` (UInt8 or `nothing`;
+  the live link sends none) and passed by `mesh_from_field(step, grid)`, `ObservedCylinder` (8th field) and the driver.
+  `_close_field(...; free)`: unobserved voxels some camera saw as empty are outside (Δ); enclosed unobserved voxels
+  face-adjacent to them raise "not closed" (an unseen patch or an unseen cavity). Tests: a cup whose cavity was seen meshes
+  (volume within 5 %); an unseen cavity and the side-wall hole still raise; no counts: as before. Carreau/5's file: counts
+  ≤ 2, 155 103 NaN voxels with counts, none with φ < 0; its mesh is identical with and without them (2884 nodes).
+- **Suite:** mesh_observed_test.jl 121/121; `Pkg.test()` outside the sandbox 98 237 pass, 5 fail = the known two (Aqua stale
+  deps; fit_model with GatedClosestPointCost on φ_s fields, 4).
+- **Camera test (owner: static shapes, t = 0):** `SMEAR-DataFiles/camera_test_static/{lblock,frustum,blob}` (475 MB; scripts
+  and logs in `scripts/`). OBJs in the FE frame: the probe's L-block (40 × 30, 15 | 30 mm) turned 20° about z, the probe's
+  frustum (r 25 → 10, h 30), an irregular blob (star-shaped, dimple, overhang 1.1 mm median / 1.8 max at its foot). Rendered
+  one frame with the v6 four-camera scene (`blenderproc run src/render_data.py`, then `renderer.post_process` from
+  smear_ros: `renderer.py` no longer starts in smear_blender, h5py is gone from ~/.local), fused with the mesh-init
+  settings at Δ 0.5 (`--mu 3.137 --cap 7 --free-space-veto --behind-dropoff --save-field`) + the table-plane removal
+  (`--table-margin 10`), meshed at 6.667 mm. Scored with perception's `GroundTruth`: area-uniform GT samples → mesh,
+  GT sharp edges (> 30°) every 0.25 mm → mesh, through the P2 nodes (conform moves mid-nodes up to 0.85 mm off the chords;
+  gt_comparison.jl's corner-only OBJ understates conformed meshes).
+  - With perception's default masks (100 px OPEN/CLOSE) only the frustum meshes: the OPEN keeps only what a 100 × 100 px
+    square fits in (~16 mm here), so it removed the L-block's lower step in cameras 2 and 3 and clipped the blob's dome
+    top and sides in all four; the band then has holes and both fail "not closed" (correctly: the interior is open).
+    With `--mask-kernel 30` or `--no-mask-smoothing` all three mesh, plain and conformed, no inversions.
+  - p95 [mm] GT → mesh surface / table rim / upper edges, volume, plain → conform: frustum (100 px) 0.70 → 0.06, 1.06 →
+    0.02, 1.46 → 0.06, −2.20 → −0.20 %; blob (30 px) 0.49 → 0.11, 0.82 → 0.00, —, −2.75 → −0.65 %; L-block (30 px)
+    0.92 → 0.46, 1.31 → 0.26, convex 2.07 → 1.32 and concave 1.65 → 1.21, −1.70 → +0.24 %. Raw masks alike. Worst
+    quality plain → conform: frustum 0.257 → 0.253, blob 0.250 → 0.346, L-block 0.252 → 0.138 (raw 0.297 → 0.189).
+  - **Open: the L-block's vertical edges do not conform** (median 0.30–1.29 mm off; horizontal edges 0.02–0.04): conform
+    halved 62–80 moves and found no crossings for 20–22 nodes on it (0 halved on the others), and put some nodes 0.5–1.4 mm
+    outside a true face. Not the algorithm on clean data: the analytic L-block turned 20° conforms every edge group to
+    p95 ≤ 0.061 mm (max 0.079). Perception's crossings near those edges are well placed (p50 0.04–0.19 mm within 1.5 mm)
+    but their normals are tilted more than at horizontal edges (median 13–15° vs 7.5°); dual contouring follows the
+    normals, so that is the likely cause (inferred, not verified; most vertical edges are some camera's silhouette).
+  - Squeeze mesher: the plate error on all three (frustum 29.8 %, blob 8.7 %, L-block 1.1 %: its median column top fell on
+    the tall part's bevelled rim, 0.47 mm under its top).
+- **Correction:** the probe's axis-aligned analytic L-block still has one corner 0.9–1.15 mm off and a 0.005-quality sliver
+  after the fix, so that corner was not the group bug (earlier in this session I said it was). The turned one has neither;
+  its faces on voxel centres are a guess at the cause, not checked.
