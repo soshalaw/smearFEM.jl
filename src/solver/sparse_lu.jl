@@ -104,7 +104,7 @@ _solve!(x::AbstractVector{Float64}, f::_Umfpack, b::AbstractVector{Float64}) =
     lock(() -> ldiv!(x, f.F, b), SPARSE_LU_LOCK)
 
 # x = F \ b and y = F \ c: the Stokes squeeze with its sensitivities. Pardiso takes both as one
-# n×2 right-hand side (2.8 ms against 4.0 for two calls at n = 5653).
+# n×2 right-hand side (2.8 ms against 4.0 for two calls; Carreau/5 conformed squeeze, n = 8579).
 function _solve_pair!(x, y, f::_Pardiso, b, c)
     copyto!(view(f.B2, :, 1), b)
     copyto!(view(f.B2, :, 2), c)
