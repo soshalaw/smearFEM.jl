@@ -241,9 +241,9 @@ bags put the specimen on the plate top (Carreau/5: 4.685 mm, perception's `table
   data folder and any scratch folder (same .geo, same surface.msh bytes). Compare remade meshes with saved ones in the same
   folder, or compare against a run of the old template in the same folder.
 - Tests: `test/mesh_observed_test.jl` (43, incl. noisy fields; 104 on 2026-11-19 with sharp edges and conform; 121 on
-  2026-11-20 with the group, plate and free-count tests) + the
+  2026-11-20 with the group, plate and free-count tests; 134 later that day with the lattice tests) + the
   Gmsh-cap testset in `test/mesh_templates_test.jl`; `Pkg.test()` 274/274 (2026-11-01; 2026-11-19: 98 220 pass + the 5
-  known failures, Aqua stale deps and fit_model_3d on φ_s fields). Not yet run on CI (branch not pushed);
+  known failures, Aqua stale deps and fit_model_3d on φ_s fields; 2026-11-20 with the lattice: 98 250 + the same 5). Not yet run on CI (branch not pushed);
   there every observed-mesh test goes through gmsh_jll 4.15 in-process: `gh workflow run CI.yml --ref
   features/volume_update` after the push.
 - Known, deferred (final review 2026-11-01): a specimen wider than the grid by more than the depth cap meshes
