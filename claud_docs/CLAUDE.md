@@ -230,6 +230,8 @@ bags put the specimen on the plate top (Carreau/5: 4.685 mm, perception's `table
   near silhouette edges, inferred). Details: memory.md 2026-11-20.
 - **A conform run's `observed.msh` is the mesh before conform:** `_conform_to_observations!` moves the nodes after Gmsh
   writes the file. View or export the returned mesh, not the file (2026-11-20).
+- **Judge element sizes in ParaView with Crinkle clip:** a plain Clip/Slice cuts each Tet10 into linear sub-tets first
+  (~5 polygons per tet, half < 1 mm² on the blob), which looks like small elements that are not there (2026-11-20).
 - Tests: `test/mesh_observed_test.jl` (43, incl. noisy fields; 104 on 2026-11-19 with sharp edges and conform; 121 on
   2026-11-20 with the group, plate and free-count tests) + the
   Gmsh-cap testset in `test/mesh_templates_test.jl`; `Pkg.test()` 274/274 (2026-11-01; 2026-11-19: 98 220 pass + the 5

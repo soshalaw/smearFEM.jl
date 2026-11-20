@@ -2592,6 +2592,11 @@ cavities "Store free-space counts", camera test "Static shapes, t = 0". All code
     nodes to the true surface p50 / p95 / max: plain 0.12 / 0.38 / 0.59, conform 0.02 / 0.10 / 0.40 mm. Crossings: 139 of
     18 004 are > 1 mm off (max 3.86), all at table height (z −0.2…0.4 mm) around the foot (radius 18.6–23.7 mm); the
     Julia distances give perception's `gt_error` p50 / p95 / max exactly.
+  - **Element sizes: judge them with ParaView's Crinkle clip.** A plain Clip/Slice first splits each Tet10 into linear
+    sub-tets: 5.3–5.6 polygons per crossed tet on the blob, half under 1 mm², which the owner read as small elements. The
+    blob has none (`scripts/element_sizes.jl`, corner edges min / p50 / max, h = 6.67 mm): plain (default sizing, 816 tets)
+    3.06 / 6.35 / 10.65, plain uniform and conform (422 tets) 3.5 / 7.7 / 13.5; no tet's mean edge < h/2. The spread is to
+    the large side (the uniform meshes' median tet is 1.3× a regular tet of edge h). Picture: `blob/blob_cut_vs_crinkle.png`.
 - **Correction:** the probe's axis-aligned analytic L-block still has one corner 0.9–1.15 mm off and a 0.005-quality sliver
   after the fix, so that corner was not the group bug (earlier in this session I said it was). The turned one has neither;
   its faces on voxel centres are a guess at the cause, not checked.
