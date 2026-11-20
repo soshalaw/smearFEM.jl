@@ -165,4 +165,28 @@ const SQ = smearFEM
         @test_throws ArgumentError simulate(model, scene, conditions; μu_btm=1.0)
         @test_throws ArgumentError simulate(model, scene, conditions; μu_side=1.0)
     end
+
+    @testset "mesh quality" begin
+        # a regular P2 tet (smearFEM's Tet2 order = VTK's: vertices, then edges 12 23 13 14 24 34)
+        V = [1.0 1 1; 1 -1 -1; -1 1 -1; -1 -1 1]'
+        X = hcat(V, [(V[:, a] + V[:, b]) / 2 for (a, b) in ((1, 2), (2, 3), (1, 3), (1, 4), (2, 4), (3, 4))]...)
+        tet = set_model(Cylinder(r, h), 2.0, [η], :Tet, 2, 3, :Tet, 1, 1, :Tet, 2)
+        ΔN = smearFEM.StokesBasisCache(tet).bf_volume[6]
+        quality(X, IEN=reshape(1:size(X, 2), :, 1)) = mesh_quality(X, IEN, ΔN)
+        @test quality(X).mean_ratio[1] ≈ 1 && quality(X).scaled_jacobian[1] ≈ 1
+        @test quality(3X).mean_ratio[1] ≈ 1                        # scale-invariant
+        mirrored = X[:, [2, 1, 3, 4, 5, 7, 6, 9, 8, 10]]           # vertices 1, 2 swapped: det J < 0 throughout
+        @test quality(mirrored).mean_ratio[1] ≈ 1
+        @test quality(X .* [1, 1, 0.05]).mean_ratio[1] < 0.3       # flattened
+        bent = copy(X); bent[:, 5] .+= [0, 0, 2]                    # a mid-node pushed out: a curved element
+        @test 0 < quality(bent).scaled_jacobian[1] < 1
+        # one of three elements turned inside out against the mesh's orientation
+        q = quality(hcat(X, X .+ 5, mirrored .+ 10), hcat(1:10, 11:20, 21:30))
+        @test q.mean_ratio[1:2] ≈ [1, 1] && q.mean_ratio[3] ≈ -1
+
+        model, scene = problem(F, "force")
+        quality_t = simulate(model, scene, conditions; sensitivities=false)[9]
+        @test length(quality_t) == nsteps + 1
+        @test all(q -> 0 < q.min_mean_ratio <= q.median_mean_ratio <= 1 && 0 < q.min_scaled_jacobian <= 1, quality_t)
+    end
 end

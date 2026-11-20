@@ -586,7 +586,7 @@ function write_sim_data(_model::AbstractModel, _scene::AbstractScenario, camera_
         rm(string(filepath), recursive=true, force=true) # remove the previous results folder if it exists
     end
     t_start = Dates.now()
-    h_, displacement, surface_pts_3D, pos3D, velocity, pressure, _, volume = simulate(model, scene, conditions)
+    h_, displacement, surface_pts_3D, pos3D, velocity, pressure, _, volume, quality = simulate(model, scene, conditions)
     borderPts2DList, _, pos2D = project_contours(model, pos3D, conditions)
     t_end = Dates.now()
     elapsed_time = t_end - t_start
@@ -606,6 +606,8 @@ function write_sim_data(_model::AbstractModel, _scene::AbstractScenario, camera_
     write_csv(string(filepath,"/data/avg_time"), t_per_step)
     write_csv(string(filepath,"/data/h"), h)
     write_csv(string(filepath,"/data/volume"), volume)   # geometry-mesh volume per entry of h
+    columns = collect(keys(first(quality)))                 # element quality per entry of h
+    write_csv(string(filepath,"/data/quality"), [permutedims(string.(columns)); [q[k] for q in quality, k in columns]])
 
     write_data(string(filepath,"/data/sim_data/node_points"), pos3D)
     write_data(string(filepath,"/data/sim_data/displacement_fields"), displacement)

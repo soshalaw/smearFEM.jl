@@ -58,6 +58,53 @@ function mesh_volume(X::AbstractMatrix, IEN::AbstractMatrix, ΔN_x_gp, wpoints):
 end
 
 """
+    mesh_quality(mdl::Stokes, cache::StokesBasisCache) -> (; mean_ratio, scaled_jacobian)
+
+Shape quality of each geometry-mesh element at its current nodes, from the Jacobian J at the volume
+quadrature points; an element's worst point counts. Both are 1 for an ideal element and ≤ 0 for an inverted one:
+- `mean_ratio`: 3 det(J)^(2/3) / ‖J‖²_F (Knupp 2001). J maps from the master element, the regular
+  tetrahedron or the cube, so the ratio is 1 for that shape and drops towards 0 as the element flattens.
+- `scaled_jacobian`: min det J / max det J: below 1 only for curved (P2/Q2) elements, as they distort.
+Inverted means against the mesh's dominant orientation (Gmsh meshes may come with det J < 0 throughout).
+Sampled at the quadrature points only: a fold between them goes unseen (Johnen et al. 2013 bound it exactly).
+"""
+mesh_quality(mdl::Stokes, cache::StokesBasisCache) =
+    mesh_quality(mdl.mesh_x.NodeList, mdl.mesh_x.IEN, cache.bf_volume[6])
+
+"""
+    mesh_quality(X, IEN, ΔN_x_gp) -> (; mean_ratio, scaled_jacobian)
+
+The same for nodes `X` (ndim × nNodes) and connectivity `IEN`, with the geometry basis gradients of a
+volume quadrature (e.g. a saved VTU mesh).
+"""
+function mesh_quality(X::AbstractMatrix, IEN::AbstractMatrix, ΔN_x_gp)
+    ndim = size(X, 1)
+    coords = zeros(Float64, ndim, size(IEN, 1))
+    Jac = zeros(Float64, ndim, ndim)
+    ne = size(IEN, 2)
+    q_min, q_max = fill(Inf, ne), fill(-Inf, ne)   # signed mean ratio, both ends: the orientation is known last
+    d_min, d_max = fill(Inf, ne), fill(-Inf, ne)
+    signed_volume = 0.0
+    for e in axes(IEN, 2)
+        for (a, n) in enumerate(view(IEN, :, e)), i in 1:ndim
+            coords[i, a] = X[i, n]
+        end
+        for gp in eachindex(ΔN_x_gp)
+            mul!(Jac, coords, ΔN_x_gp[gp])
+            d = det(Jac)
+            q = sign(d) * ndim * abs(d)^(2 / ndim) / sum(abs2, Jac)
+            q_min[e], q_max[e] = min(q_min[e], q), max(q_max[e], q)
+            d_min[e], d_max[e] = min(d_min[e], d), max(d_max[e], d)
+            signed_volume += d
+        end
+    end
+    if signed_volume >= 0
+        return (; mean_ratio=q_min, scaled_jacobian=d_min ./ d_max)
+    end
+    return (; mean_ratio=-q_max, scaled_jacobian=d_max ./ d_min)
+end
+
+"""
     assemble_system_A(mdl::Stokes, cache::StokesBasisCache)
 
 Assembles the finite element system matrix for the velocity field using pre-computed basis functions.
@@ -728,6 +775,8 @@ for ParaView scenes, `ANIMATE` for GIFs of the deforming mesh.
 - `gradList_3d`: Nodal sensitivities `∂x/∂η`, `∂x/∂β` per time step.
 - `volume::Vector{Float64}`: Geometry-mesh volume (`mesh_volume`) before the first step and
   after each step.
+- `quality`: Element quality (`mesh_quality`) at the same instants, one named tuple each:
+  `min_mean_ratio`, `median_mean_ratio`, `min_scaled_jacobian` (worst element, typical element, ≤ 0 = inverted).
 """
 function simulate(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
                   μu_btm::Real=0.0, μu_side::Real=0.0, sensitivities::Bool=true)
@@ -806,6 +855,7 @@ function simulate(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
     # β/η — bulk viscosity changes η every step.
     a = velocity_control ? 1 : 0
     volume = [mesh_volume(mdl, cache)]   # geometry-mesh volume, before each step and after the last
+    quality = [_quality_summary(mesh_quality(mdl, cache))]   # at the same instants
 
     for t in time
         η_t = viscosity_type_cached == "bulk_viscosity" ? η_cached[iter] : η_cached[1]
@@ -857,6 +907,7 @@ function simulate(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
         end
         mdl.mesh_x.NodeList = nodeList_cached
         push!(volume, mesh_volume(mdl, cache))
+        push!(quality, _quality_summary(mesh_quality(mdl, cache)))
 
         push!(output, μ_tp*t_steps_cached)
         push!(velocity, velocity_field)
@@ -881,8 +932,12 @@ function simulate(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
         animate_fields(filepath = string(conditions.filepath,"/Results/images/surface"), Nodes=surface_pts_3D)
     end
 
-    return output, displacement, surface_pts_3D, pos3D, velocity, pressure, gradList_3d, volume
+    return output, displacement, surface_pts_3D, pos3D, velocity, pressure, gradList_3d, volume, quality
 end
+
+# Worst and median element of a `mesh_quality` result: what `simulate` keeps per step.
+_quality_summary(q) = (min_mean_ratio=minimum(q.mean_ratio), median_mean_ratio=median(q.mean_ratio),
+                       min_scaled_jacobian=minimum(q.scaled_jacobian))
 
 """
     project_contours(mdl, pos3D, conditions; grad3D=nothing)

@@ -32,7 +32,7 @@ export reset_model!, update_model! # models.jl
 export fit_curve, extract_borders, project_to, back_project, ∇π, get_height, project_to_camera_frame
 
 export simulate # solver/elastic_squeeze.jl, solver/stokes_solver.jl
-export project_contours, assemble_system_A, assemble_system_B, mesh_volume # solver/stokes_solver.jl
+export project_contours, assemble_system_A, assemble_system_B, mesh_volume, mesh_quality # solver/stokes_solver.jl
 export simulate_single_tstep_stokes, stokes_single_step_force, write_sim_data # solver/run_example.jl
 export write_gt_data # solver/run_example.jl
 export def_problem, set_model # solver/stokes_setup.jl

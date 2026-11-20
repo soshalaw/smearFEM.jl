@@ -203,6 +203,7 @@ the finest-mesh reference, writing the series to CSV for `plot_convergence_mesh`
   results go to `*_observed_curved` folders.
 - `uniform_size::Bool`: [not decided] With `field_h5`: element size h/nz only, as the template
   cylinders (not also from the observed surface); folders get `_uniform`.
+- `element_shape::Symbol`: `:Tet` (P2/P1) or `:Hex` (Q2/Q1), for all three meshes.
 
 # Returns
 - `::String`: Output directory the series were written to, one per element shape.
@@ -211,7 +212,8 @@ function mesh_convergence_analysis(;radius::Float64=25.0, height::Float64=40.0, 
                                   template_mesh_geo_path::String=joinpath(@__DIR__, "mesh.geo"),
                                   nz_list::Vector=Union{Int,Float64}[2, 4, 6, 8],
                                   force::Bool=false, field_h5::Union{Nothing,String}=nothing,
-                                  curved_boundary::Bool=false, uniform_size::Bool=false)
+                                  curved_boundary::Bool=false, uniform_size::Bool=false,
+                                  element_shape::Symbol=:Tet)
 
     height_list = AbstractArray[]
     height_error_list = Float64[]
@@ -224,11 +226,11 @@ function mesh_convergence_analysis(;radius::Float64=25.0, height::Float64=40.0, 
     η::Float64 = 100.0
 
     viscosity_type::String = "constant" # "constant" or "bulk_viscosity"
-    element_shape_x::Symbol = :Tet
+    element_shape_x::Symbol = element_shape
     basis_order_x::Int = 2
-    element_shape_u::Symbol = :Tet
+    element_shape_u::Symbol = element_shape
     basis_order_u::Int = 2
-    element_shape_p::Symbol = :Tet
+    element_shape_p::Symbol = element_shape
     basis_order_p::Int = 1
     control::String = "force" # "force" or "velocity"
 
@@ -312,7 +314,7 @@ function mesh_convergence_analysis(;radius::Float64=25.0, height::Float64=40.0, 
             effective_element_size = (volume / ne)^(1/3)
 
             δh = sqrt(mean(((h_mesh[end] - h_ref) / h_ref).^2))
-            δr = sqrt(mean(((r_cmp - r_int) ./ r_int).^2))
+            δr = sqrt(mean((r_cmp - r_int).^2)) / sqrt(mean(r_int.^2))   # relative RMSE
 
             path = joinpath(out_dir, "plots")
             set_file(path)
