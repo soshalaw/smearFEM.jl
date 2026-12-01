@@ -61,8 +61,9 @@ Ways of building it:
 3. **(Dropped) Diffuse φ_s in the voxel grid, as the papers do.** It fills the field, not the mesh, has no way to
    say "stay at the prediction", and the made-up surface would feed the pairing and the cost.
 
-What the design takes from the papers: Davis's compositing weight becomes v; his band becomes the patch reach;
-the settled state of his iteration is solved directly. Guo's tangent-plane extension is what the existing
+What the design takes from the papers: Davis's split into observed voxels (composited back) and invalid ones (only
+blurred) becomes v = 1 and 0 held, in-between nodes diffused; his band becomes the patch reach; the settled state
+of his iteration is solved directly. Guo's tangent-plane extension is what the existing
 pairing already does for a node next to seen surface (the plane through the crossing, d = n_c·(c − x)).
 Diffusing the displacement rather than positions keeps the predicted shape, sharp edges included, inside a
 filled region (inferred).
@@ -107,12 +108,13 @@ both stay available, to be compared), the crossings are `zero_crossings(φ_s, gr
 |---|---|---|
 | no crossing | 0 | none: the node stays at the FE prediction (owner: "no info is available on this") |
 | a crossing that passes the normal gate (the existing `_gated_pairs` pairing) | 1 | onto the plane through the crossing, along its normal: d = n_c·(c − x), u_obs = d n_c (as `volume_correspondences`) |
-| crossings, none passing the gate | v_mid | part-way, by the diffusion (§4); u_obs = onto the plane through the closest crossing in the patch along the node's own normal, d = n̂·(c − x), u_obs = d n̂ (Claude's call: the crossing's normal failed the gate) |
+| crossings, none passing the gate | in between (0 < v < 1) | none of its own: the diffusion alone places it (owner, 2026-12-01: "the crossing is determined by the diffusion step") |
 
 Owner, on the edge of a hidden region: "the 5x5x5 patch would potentially see a part of the observed surface
 but fail the normal gate. A point like this should get a non-zero v and be updated from diffusion to get a smooth
-surface." v_mid = 0.5 to start, as in the owner's first notes (Claude's call; a ramp on the normal angle only if
-0.5 turns out too crude).
+surface." The value of an in-between v does not enter the fill, since the diffusion alone places the node; it is a
+label (Claude's note: if it should matter later, it could weight how strongly a node follows its seen neighbours
+against the prediction).
 
 **Growing the patch (owner, 2026-12-01: "if 5x5x5 does not give a definitive decision we can increase the patch and
 test, but this should be done efficiently").** The case: the prediction has drifted further from the measured
@@ -122,7 +124,7 @@ Held at v = 0 the node would stay in the wrong place, which is what the volume u
 - No crossing in the patch → read φ_s at the node (`sample_field`, one trilinear lookup).
   - NaN: nothing was measured near this spot (hidden) → v = 0, no growing.
   - Defined: the cameras measured surface within μ of the node → take the nearest crossing if it lies within a cap,
-    then the same normal gate: v = 1 or v_mid, targets as in the table.
+    then the same normal gate: v = 1 (target as in the table) or in between (placed by the diffusion).
 - Efficient: the nearest crossing of every node is already found in one query inside `_gated_pairs`
   (`nn(tree, sim_t)`); its distance is the smallest patch that would hold it, so growing is accepting it within the
   cap, with no repeated searches. For the cube, "smallest cube" is the L∞ distance (a Chebyshev tree, or a check on
@@ -138,7 +140,7 @@ Held at v = 0 the node would stay in the wrong place, which is what the volume u
 probe surface at its measured pose is one more observed surface: nodes the cameras did not match (v < 1 after
 §2) run the same patch test against points on the probe surface, with the probe's outward normal reversed for the
 gate (the material's outward normal faces into the probe). A gated match gives v = 1 with u_obs onto the probe
-surface; probe surface in the patch without a gated match gives v_mid. Cameras lead: a node already matched to a
+surface; probe surface in the patch without a gated match makes the node in between. Cameras lead: a node already matched to a
 crossing keeps that match (§2.5's "the camera leads"). φ_s is fused from depth masked by the material mask, so
 the probe is not in it except through a mask error; a camera crossing on the probe surface would then put the node
 where the probe target puts it anyway, and the push-out below catches one inside the probe.
@@ -169,11 +171,13 @@ right-hand sides; Claude's call: a vector, so that neighbours with different nor
 
 - v = 1: u_i = u_obs,i (fixed).
 - v = 0: u_i = 0 (fixed: the FE prediction).
-- 0 < v < 1: u_i = v_i u_obs,i + (1 − v_i) · mean of u_j over the surface neighbours j of node i.
+- 0 < v < 1: u_i = mean of u_j over the surface neighbours j of node i (no target of its own).
 
-This is the settled state of Davis's blur-and-composite iteration, solved as one sparse linear system rather than
-by repeated passes (Claude's call: same answer as passes run to the end, no pass count to choose). With every
-in-between node having v > 0 the system is strictly diagonally dominant, so it always has a solution.
+This is the settled state of Davis's blur-and-composite iteration (observed voxels composited back, the rest only
+blurred), solved as one sparse linear system rather than by repeated passes (Claude's call: same answer as passes run
+to the end, no pass count to choose). It has a unique solution when every connected group of in-between nodes
+touches a fixed node (v = 1 or 0). A group that touches none (e.g. the gate fails over a whole region) has nothing to
+diffuse from: it is held at the prediction, with a warning naming its size (Claude's call).
 
 ### 5. Internal nodes (step 4)
 
@@ -200,7 +204,7 @@ stay out of it.
 
 ## Parameters (all [not decided], tuned by trial and error)
 
-v_mid (0.5); patch edge or radius and `max_angle_deg` (shared with the cost: 5 mm, 5°); the cap of the grown
+Patch edge or radius and `max_angle_deg` (shared with the cost: 5 mm, 5°); the cap of the grown
 patch (start at μ, 10 mm); perception's contact threshold (open since 2026-10-23); the density of probe-surface
 points for the patch test.
 
