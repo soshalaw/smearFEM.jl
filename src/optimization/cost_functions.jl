@@ -198,18 +198,18 @@ end
 _normals_agree(a, b, min_cos::Float64) = dot(a, b) >= min_cos * norm(a) * norm(b)
 
 """
-    _patch_matches(cost, sim_t, sim_n, obs_t, obs_n) -> (; matched, seen, nearest)
+    _patch_matches(cost, sim_t, sim_n, obs_t, obs_n) -> (; matched, seen)
 
 The patch test of [`GatedClosestPointCost`](@ref) for every simulated node: `matched[i]` the closest
 observed point inside the node's search region when the normals agree (0 otherwise), `seen[i]` whether
-the region holds any observed point, `nearest[i]` the nearest observed point overall (0 without points).
+the region holds any observed point.
 """
 function _patch_matches(cost::GatedClosestPointCost,
                         sim_t::AbstractMatrix{Float64}, sim_n::AbstractMatrix{Float64},
                         obs_t::AbstractMatrix{Float64}, obs_n::AbstractMatrix{Float64})
     n = size(sim_t, 2)
     matched, seen = zeros(Int, n), falses(n)
-    size(obs_t, 2) == 0 && return (; matched, seen, nearest=zeros(Int, n))
+    size(obs_t, 2) == 0 && return (; matched, seen)
     cube = !isnothing(cost.patch)
     half = cube ? cost.patch / 2 : 0.0
     # the ball through the cube's corners holds every point of the cube
@@ -236,7 +236,7 @@ function _patch_matches(cost::GatedClosestPointCost,
         seen[i] = true
         _normals_agree(view(sim_n, :, i), view(obs_n, :, best), min_cos) && (matched[i] = best)
     end
-    return (; matched, seen, nearest)
+    return (; matched, seen)
 end
 
 # A frame's normals, laid out like its points.

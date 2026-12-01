@@ -1,5 +1,6 @@
 # The volume update with hole filling (spec claud_docs/specs/2026-12-01-occlusion-fill-design.md): visibility
-# v from the patch test, diffusion of the displacement, probe push-out, interior solve.
+# v from the search along the node normal and, in contact, the probe; diffusion of the displacement, probe
+# push-out, interior solve.
 
 using smearFEM, LinearAlgebra, Test
 include("field_helpers.jl")
@@ -22,85 +23,113 @@ end
     off_rims(X, nodes) = 1e-6 .< X[3, nodes] .< 40.0 - 1e-6
     field_r(R; μ=1.5, hidden=(x, y, z) -> false) =
         test_field((x, y, z) -> hypot(x, y) - R, (-40.0, -40.0, -3.0), (40.0, 40.0, 43.0), 0.5; μ, hidden)
-    # the closed cylinder r 25, h 40 (exact near its faces, which is all the patch sees)
+    # the closed cylinder r 25, h 40 (exact near its faces, which is all the search sees)
     field_closed(; hidden=(x, y, z) -> false) =
         test_field((x, y, z) -> max(hypot(x, y) - 25.0, z - 40.0), (-30.0, -30.0, -3.0), (30.0, 30.0, 43.0),
                    0.5; hidden)
-    function visibility(mesh, nodes, field; probe=nothing, contact=false, cap=10.0)
+    # step 1; a probe means contact
+    function visibility(mesh, nodes, field; probe=nothing, cap=10.0, partial_patch=10.0)
         X = mesh.NodeList
         n̂ = smearFEM._boundary_normals(mesh, X, nodes)
-        return smearFEM._visibility(gate, X[:, nodes], n̂, field, probe, contact, cap)
+        return smearFEM._visibility(gate, X[:, nodes], n̂, field, probe, cap, partial_patch)
+    end
+    radial_move(X, nodes, u) =
+        vec(sum(u[1:2, :] .* (X[1:2, nodes] ./ hypot.(X[1, nodes], X[2, nodes])'); dims=1))
+
+    @testset "the corridor along the normal" begin
+        # one node at the origin, outward normal +x; observed points P with normals N (columns)
+        ex = [1.0, 0.0, 0.0]
+        corridor(P, N; width=0.5, cap=10.0, partial=0.0) =
+            smearFEM._corridor_visibility(zeros(3, 1), reshape(ex, 3, 1), reduce(hcat, P), reduce(hcat, N),
+                                          width, cap, partial, cosd(5.0))
+        tilted(deg) = [cosd(deg), sind(deg), 0.0]
+
+        # the nearest gated point (a ledge 2.2 mm away) is off the normal line: the surface along it wins
+        v, u = corridor([[1.0, 0.0, 2.0], [3.0, 0.0, 0.0]], [ex, ex])
+        @test v == [1.0] && u ≈ reshape([3.0, 0.0, 0.0], 3, 1)
+        # width: 0.6 mm off the line
+        @test corridor([[2.0, 0.6, 0.0]], [ex]; width=0.5)[1] == [0.0]
+        @test corridor([[2.0, 0.6, 0.0]], [ex]; width=0.7)[1] == [1.0]
+        # both directions, the smallest |t| wins
+        v, u = corridor([[3.0, 0.0, 0.0], [-2.0, 0.0, 0.0]], [ex, ex])
+        @test v == [1.0] && u ≈ reshape([-2.0, 0.0, 0.0], 3, 1)
+        # reach
+        @test corridor([[4.0, 0.0, 0.0]], [ex]; cap=3.9)[1] == [0.0]
+        @test corridor([[4.0, 0.0, 0.0]], [ex]; cap=4.1)[1] == [1.0]
+        # a point facing away (the far side) and a NaN normal are skipped
+        @test corridor([[1.0, 0.0, 0.0], [3.0, 0.0, 0.0]], [-ex, ex])[2] ≈ reshape([3.0, 0.0, 0.0], 3, 1)
+        @test corridor([[1.0, 0.0, 0.0], [3.0, 0.0, 0.0]], [fill(NaN, 3), ex])[2] ≈
+              reshape([3.0, 0.0, 0.0], 3, 1)
+        # the nearest same-facing point fails the gate: in between, no target, even with a gated one
+        # farther on
+        v, u = corridor([[1.0, 0.0, 0.0], [3.0, 0.0, 0.0]], [tilted(10.0), ex])
+        @test v == [0.5] && all(iszero, u)
+        # partial patch: a cube, so a corner point at L∞ 4.9 (6.9 mm away) counts, one at 5.1 does not
+        @test corridor([[0.0, 4.9, 4.9]], [ex]; partial=10.0)[1] == [0.5]
+        @test corridor([[0.0, 4.9, 4.9]], [ex]; partial=0.0)[1] == [0.0]
+        @test corridor([[0.0, 5.1, 0.0]], [ex]; partial=10.0)[1] == [0.0]
+        # the cube's corner lies beyond a short corridor's reach: the search ball must still hold it
+        @test corridor([[4.9, 4.9, 4.9]], [ex]; cap=2.0, partial=10.0)[1] == [0.5]
+        # no points at all
+        @test smearFEM._corridor_visibility(zeros(3, 1), reshape(ex, 3, 1), zeros(3, 0), zeros(3, 0), 0.5,
+                                            10.0, 10.0, cosd(5.0))[1] == [0.0]
     end
 
-    @testset "v and targets" begin
-        @testset "matched nodes as volume_correspondences" begin
+    @testset "v and targets on a mesh" begin
+        @testset "seen side: the same nodes as volume_correspondences" begin
             mesh = cylinder()
             X, side = mesh.NodeList, side_of(mesh.NodeList)
             f = field_r(25.5)
             v, u_obs = visibility(mesh, side, f)
             nodes, normals, d = volume_correspondences(LinearElasticity(mesh=mesh, λ=λ, μ=μ), side, f; gate)
             @test sort(side[v .== 1]) == sort(nodes)
+            # a neighbouring crossing of the patch's: its tangent plane differs by ~0.01 mm
             k = indexin(nodes, side)
-            @test maximum(abs.(u_obs[:, k] .- normals .* d')) < 1e-9
+            @test maximum(abs.(u_obs[:, k] .- normals .* d')) < 0.02
+            on = v .== 1
+            @test maximum(abs.(radial_move(X, side[on], u_obs[:, on]) .- 0.5)) < 0.01
             @test all(iszero, u_obs[:, v .< 1])
-            @test all(v[.!off_rims(X, side)] .== 0.5)   # rims: surface in the patch, normals 45° off
+            # rims: the side crossing along the 45° normal fails the gate
+            @test all(v[.!off_rims(X, side)] .== 0.5)
         end
 
-        @testset "hidden surface: no information, v = 0" begin
+        @testset "hidden surface: in between next to seen surface, else v = 0" begin
             mesh = cylinder()
             X, side = mesh.NodeList, side_of(mesh.NodeList)
             v, u_obs = visibility(mesh, side, field_r(25.5; hidden=(x, y, z) -> y > 10.0))
-            far = X[2, side] .> 10.0 + 2.5 + 0.5        # no seen crossing within half a patch
+            far = X[2, side] .> 15.5                     # seen crossings more than 5 mm away in y
             @test any(far) && all(v[far] .== 0) && all(iszero, u_obs[:, far])
+            mid = 10.5 .< X[2, side] .< 14.0             # hidden along the normal, seen surface in the patch
+            @test any(mid) && all(v[mid] .== 0.5) && all(iszero, u_obs[:, mid])
             seen = (X[2, side] .< 5.0) .& off_rims(X, side)
             @test any(seen) && all(v[seen] .== 1)
+            # no partial patch: the hidden nodes are all v = 0
+            v0, _ = visibility(mesh, side, field_r(25.5; hidden=(x, y, z) -> y > 10.0); partial_patch=0.0)
+            @test all(v0[mid] .== 0)
         end
 
-        @testset "prediction farther off than the patch: the patch grows" begin
+        @testset "behind a hand: seen, in between, unseen" begin
+            # the hand hides 14 < z < 30 of a surface 2.8 mm outside the prediction; nodes every 6.67 mm in z
+            mesh = cylinder()
+            X, side = mesh.NodeList, side_of(mesh.NodeList)
+            v, _ = visibility(mesh, side, field_r(27.8; hidden=(x, y, z) -> 14.0 < z < 30.0))
+            at(z) = abs.(X[3, side] .- z) .< 1e-6
+            @test any(at(40 / 3)) && all(v[at(40 / 3)] .== 1)      # below the hand
+            @test any(at(20.0)) && all(v[at(20.0)] .== 0)          # 6 mm from seen surface
+            @test any(at(80 / 3)) && all(v[at(80 / 3)] .== 0.5)    # 3.3 mm from seen surface
+            @test all(v[at(100 / 3)] .== 1)                         # above the hand
+        end
+
+        @testset "prediction off by more than the patch: the reach along the normal" begin
             mesh = cylinder()
             X, side = mesh.NodeList, side_of(mesh.NodeList)
             f = field_r(31.0; μ=10.0)
-            v, u_obs = visibility(mesh, side, f; cap=10.0)
+            v, u_obs = visibility(mesh, side, f)
             on = off_rims(X, side)
             @test all(v[on] .== 1)
-            radial = X[1:2, side[on]] ./ hypot.(X[1, side[on]], X[2, side[on]])'
-            @test maximum(abs.(vec(sum(u_obs[1:2, on] .* radial; dims=1)) .- 6.0)) < 0.05
-            v0, _ = visibility(mesh, side, f; cap=0.0)
-            @test all(v0 .== 0)
-            # the ball patch grows the same way, by its radius
-            ball = GatedClosestPointCost(; radius=5.0, max_angle_deg=5.0)
-            n̂ = smearFEM._boundary_normals(mesh, X, side)
-            vb, ub = smearFEM._visibility(ball, X[:, side], n̂, f, nothing, false, 10.0)
-            @test all(vb[on] .== 1) && maximum(abs.(ub[:, on] - u_obs[:, on])) < 0.05
-            @test all(smearFEM._visibility(ball, X[:, side], n̂, f, nothing, false, 5.9)[1] .== 0)
-        end
-
-        @testset "no growth where nothing was measured" begin
-            mesh = cylinder()
-            X, side = mesh.NodeList, side_of(mesh.NodeList)
-            v, _ = visibility(mesh, side, field_r(31.0; μ=10.0, hidden=(x, y, z) -> y > 10.0); cap=10.0)
-            @test all(v[X[2, side] .> 10.0] .== 0)
-            seen = (X[2, side] .< 0.0) .& off_rims(X, side)
-            @test all(v[seen] .== 1)
-        end
-
-        @testset "the probe is an observed surface while in contact" begin
-            mesh = cylinder()
-            X = mesh.NodeList
-            top = findall(X[3, :] .> 40.0 - 1e-6)
-            f = field_closed(; hidden=(x, y, z) -> hypot(x, y) < 12.0)
-            probe = sphere_samples([0.0, 0.0, 56.0], 15.0)          # 1 mm above the top
-            centre = findfirst(k -> norm(X[1:2, top[k]]) < 1e-9, eachindex(top))
-            v, u_obs = visibility(mesh, top, f; probe, contact=true)
-            @test v[centre] == 1
-            @test norm(u_obs[:, centre] - [0.0, 0.0, 1.0]) < 0.05
-            v_off, u_off = visibility(mesh, top, f; probe, contact=false)
-            @test v_off[centre] == 0
-            # cameras lead: a node matched to the field keeps its camera target
-            # (top nodes of this mesh sit at radii 0, 8.3, 16.7 and 25 mm)
-            ring = findall(k -> 15.0 < norm(X[1:2, top[k]]) < 20.0, eachindex(top))
-            @test !isempty(ring) && all(v_off[ring] .== 1)
-            @test v[ring] == v_off[ring] && u_obs[:, ring] == u_off[:, ring]
+            @test maximum(abs.(radial_move(X, side[on], u_obs[:, on]) .- 6.0)) < 0.05
+            @test all(visibility(mesh, side, f; cap=5.9)[1] .< 1)
+            @test all(visibility(mesh, side, field_r(37.0))[1] .== 0)     # 12 mm off: beyond reach and patch
         end
 
         @testset "an empty field: every node v = 0, no error" begin
@@ -111,11 +140,47 @@ end
         end
     end
 
+    @testset "the probe, only while in contact" begin
+        mesh = cylinder()
+        X = mesh.NodeList
+        top = findall(X[3, :] .> 40.0 - 1e-6)
+        r_top = hypot.(X[1, top], X[2, top])            # top nodes sit at radii 0, 8.3, 16.7 and 25 mm
+        centre = findfirst(<(1e-9), r_top)
+        on_sphere(c, k, u) = maximum(abs.(norm.(eachcol(X[:, top[k]] + u[:, k] .- c)) .- 15.0))
+
+        @testset "the patch test against the probe surface" begin
+            f = field_closed(; hidden=(x, y, z) -> hypot(x, y) < 12.0)
+            probe = sphere_samples([0.0, 0.0, 56.0], 15.0)          # 1 mm above the top
+            v, u_obs = visibility(mesh, top, f; probe)
+            @test v[centre] == 1 && norm(u_obs[:, centre] - [0.0, 0.0, 1.0]) < 0.05
+            v_off, u_off = visibility(mesh, top, f)                 # not in contact: no probe
+            @test v_off[centre] == 0
+            # cameras lead: a node matched to the field keeps its camera target
+            ring = findall(r -> 15.0 < r < 20.0, r_top)
+            @test !isempty(ring) && all(v_off[ring] .== 1)
+            @test v[ring] == v_off[ring] && u_obs[:, ring] == u_off[:, ring]
+        end
+
+        @testset "inside the probe: v = 1 onto its surface" begin
+            c = [0.0, 0.0, 52.0]
+            probe = sphere_samples(c, 15.0)                         # 3 mm into the top
+            inside = smearFEM._inside_probe(probe, X[:, top]).inside
+            @test count(inside) > 1                                 # the centre and the ring at 8.3 mm
+            v, u_obs = visibility(mesh, top, field_closed(; hidden=(x, y, z) -> hypot(x, y) < 12.0); probe)
+            @test all(v[inside] .== 1) && on_sphere(c, inside, u_obs) < 0.05
+            # cameras lead inside too: the seen ring keeps the measured top
+            v, u_obs = visibility(mesh, top, field_closed(; hidden=(x, y, z) -> hypot(x, y) < 6.0); probe)
+            ring = findall(r -> 5.0 < r < 10.0, r_top)
+            @test all(inside[ring]) && all(v[ring] .== 1) && maximum(norm.(eachcol(u_obs[:, ring]))) < 1e-6
+            @test v[centre] == 1 && on_sphere(c, [centre], u_obs) < 0.05
+        end
+    end
+
     @testset "fill: diffusion and push-out" begin
         free_of(X) = findall((hypot.(X[1, :], X[2, :]) .> 25.0 - 1e-6) .| (X[3, :] .> 40.0 - 1e-6))
-        function fill(mesh, nodes, field; probe=nothing, contact=false)
+        function fill(mesh, nodes, field; probe=nothing)
             X = mesh.NodeList
-            v, u_obs = visibility(mesh, nodes, field; probe, contact)
+            v, u_obs = visibility(mesh, nodes, field; probe)
             nbrs = smearFEM._surface_neighbours(mesh.IEN, nodes)
             u, v = smearFEM._fill(nbrs, v, u_obs, X[:, nodes], probe)
             return u, v, nbrs
@@ -136,9 +201,10 @@ end
             mesh = cylinder()
             X = mesh.NodeList
             top = findall(X[3, :] .> 40.0 - 1e-6)
-            # crossings just above the top, normals pointing down: every top node in between
-            flipped = test_field((x, y, z) -> 40.5 - z, (-30.0, -30.0, 35.0), (30.0, 30.0, 45.0), 0.5)
-            v0, _ = visibility(mesh, top, flipped)
+            # a plane above the top tilted by 10°: every top node finds it along its normal and fails the gate
+            plane = test_field((x, y, z) -> (z - 40.5) * cosd(10) - x * sind(10), (-35.0, -35.0, 34.0),
+                               (35.0, 35.0, 47.0), 0.5)
+            v0, _ = visibility(mesh, top, plane)
             @test all(v0 .== 0.5)
             u, v = @test_logs (:warn, r"held") smearFEM._fill(smearFEM._surface_neighbours(mesh.IEN, top), v0,
                                                               zeros(3, length(top)), X[:, top], nothing)
@@ -151,19 +217,23 @@ end
             nodes = free_of(X)
             centre = [0.0, 0.0, 52.0]
             probe = sphere_samples(centre, 15.0)                       # 3 mm into the top
-            u, v, _ = fill(mesh, nodes, field_closed(; hidden=(x, y, z) -> hypot(x, y) < 12.0); probe)
+            f = field_closed(; hidden=(x, y, z) -> hypot(x, y) < 12.0)
+            u, v, _ = fill(mesh, nodes, f; probe)
             x_new = X[:, nodes] + u
             @test !any(smearFEM._inside_probe(probe, x_new).inside)
             k = findfirst(i -> norm(X[:, i] - [0.0, 0.0, 40.0]) < 1e-9, nodes)
             @test v[k] == 1 && abs(norm(x_new[:, k] - centre) - 15.0) < 0.05
-            # no rounds allowed: the nodes stay inside, and the warning says how many
-            f = field_closed(; hidden=(x, y, z) -> hypot(x, y) < 12.0)
+            # the push-out on its own: step 1 without the probe leaves nodes inside, the rounds move them out
             v1, u_obs1 = visibility(mesh, nodes, f)
             nbrs = smearFEM._surface_neighbours(mesh.IEN, nodes)
-            @test_logs (:warn, r"9 nodes still inside") smearFEM._fill(nbrs, v1, u_obs1, X[:, nodes], probe;
-                                                                       rounds=0)
-            # the same without the probe leaves the top where it was
-            u0, _, _ = fill(mesh, nodes, field_closed(; hidden=(x, y, z) -> hypot(x, y) < 12.0))
+            @test any(smearFEM._inside_probe(probe, X[:, nodes]).inside .& (v1 .< 1))
+            u2, _ = smearFEM._fill(nbrs, v1, u_obs1, X[:, nodes], probe)
+            @test !any(smearFEM._inside_probe(probe, X[:, nodes] + u2).inside)
+            # no rounds allowed: they stay inside, and the warning says how many
+            @test_logs (:warn, r"\d+ nodes still inside") smearFEM._fill(nbrs, v1, u_obs1, X[:, nodes], probe;
+                                                                         rounds=0)
+            # not in contact (no probe): the top stays where it was
+            u0, _, _ = fill(mesh, nodes, f)
             @test norm(u0[:, k]) == 0
         end
     end
@@ -211,11 +281,12 @@ end
             @info "volume fill, r 25 → 31 cylinder" poisson=(p.q, p.dV, p.t) elastic=(e.q, e.dV, e.t)
         end
 
-        @testset "probe pose: NaN means untracked, a pose moves the samples" begin
+        @testset "probe pose and contact flag" begin
             f = field_closed(; hidden=(x, y, z) -> hypot(x, y) < 12.0)
             local_probe = sphere_samples([0.0, 0.0, 0.0], 15.0)
-            run(probe) = (mdl = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ);
-                          volume_update!(mdl, f; gate, nodes=free_of(mdl.mesh.NodeList), probe, contact=true))
+            run(probe; contact=true) = (mdl = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ);
+                                        volume_update!(mdl, f; gate, nodes=free_of(mdl.mesh.NodeList), probe,
+                                                       contact))
             none = run(nothing)
             untracked = run((; local_probe..., pose=fill(NaN, 4, 4)))
             @test untracked.u == none.u && untracked.v == none.v
@@ -224,9 +295,12 @@ end
             X = cylinder().NodeList
             k = findfirst(i -> norm(X[:, i] - [0.0, 0.0, 40.0]) < 1e-9, axes(X, 2))
             @test abs(norm(X[:, k] + pressed.u[:, k] - [0.0, 0.0, 52.0]) - 15.0) < 0.05
+            # contact off: the probe plays no part, the prediction stays inside it
+            apart = run((; local_probe..., pose); contact=false)
+            @test apart.u == none.u && apart.v == none.v && norm(apart.u[:, k]) == 0
         end
 
-        @testset "candidate nodes" begin
+        @testset "candidate nodes and arguments" begin
             mdl = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ)
             f = field_r(25.5)
             @test_throws ArgumentError volume_update!(mdl, f; gate)          # no IEN_free on this mesh
@@ -237,6 +311,8 @@ end
             @test a.u == b.u && a.nodes == b.nodes
             @test_throws ArgumentError volume_update!(mdl, f; gate, nodes, interior=:other)
             @test_throws ArgumentError volume_update!(mdl, f; gate, nodes=Int[])
+            @test_throws ArgumentError volume_update!(mdl, f; gate, nodes, cap=0.0)
+            @test_throws ArgumentError volume_update!(mdl, f; gate, nodes, partial_patch=-1.0)
         end
 
         @testset "observed Tet2 mesh: free-surface nodes by default" begin
@@ -249,9 +325,8 @@ end
             @test min_quality(mdl.mesh) > 0
             X0 = mesh.initial_state
             side = r.nodes[(r.v .== 1) .& (2.0 .< X0[3, r.nodes] .< 38.0)]
-            radial = X0[1:2, side] ./ hypot.(X0[1, side], X0[2, side])'
             # marching cubes puts the nodes up to ~0.3 mm off r 25
-            @test !isempty(side) && maximum(abs.(vec(sum(r.u[1:2, side] .* radial; dims=1)) .- 1.0)) < 0.4
+            @test !isempty(side) && maximum(abs.(radial_move(X0, side, r.u[:, side]) .- 1.0)) < 0.4
         end
     end
 end
