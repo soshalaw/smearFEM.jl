@@ -189,7 +189,27 @@ observed point inside the node's search region, kept when both normals are defin
 function _gated_pairs(cost::GatedClosestPointCost,
                       sim_t::AbstractMatrix{Float64}, sim_n::AbstractMatrix{Float64},
                       obs_t::AbstractMatrix{Float64}, obs_n::AbstractMatrix{Float64})
-    size(obs_t, 2) == 0 && return zeros(Int, 0, 2)
+    matched = _patch_matches(cost, sim_t, sim_n, obs_t, obs_n).matched
+    s = findall(>(0), matched)
+    return hcat(s, matched[s])
+end
+
+# Normals agree within the gate's angle; false for a NaN normal.
+_normals_agree(a, b, min_cos::Float64) = dot(a, b) >= min_cos * norm(a) * norm(b)
+
+"""
+    _patch_matches(cost, sim_t, sim_n, obs_t, obs_n) -> (; matched, seen, nearest)
+
+The patch test of [`GatedClosestPointCost`](@ref) for every simulated node: `matched[i]` the closest
+observed point inside the node's search region when the normals agree (0 otherwise), `seen[i]` whether
+the region holds any observed point, `nearest[i]` the nearest observed point overall (0 without points).
+"""
+function _patch_matches(cost::GatedClosestPointCost,
+                        sim_t::AbstractMatrix{Float64}, sim_n::AbstractMatrix{Float64},
+                        obs_t::AbstractMatrix{Float64}, obs_n::AbstractMatrix{Float64})
+    n = size(sim_t, 2)
+    matched, seen = zeros(Int, n), falses(n)
+    size(obs_t, 2) == 0 && return (; matched, seen, nearest=zeros(Int, n))
     cube = !isnothing(cost.patch)
     half = cube ? cost.patch / 2 : 0.0
     # the ball through the cube's corners holds every point of the cube
@@ -199,7 +219,6 @@ function _gated_pairs(cost::GatedClosestPointCost,
     min_cos = cosd(cost.max_angle_deg)
     tree = KDTree(obs_t; leafsize=10)
     nearest, dist = nn(tree, sim_t)
-    s, o = Int[], Int[]
     for i in axes(sim_t, 2)
         # The nearest point overall, if inside the region, is the nearest inside it. Only a cube
         # can still hold a farther point in a corner: search it then.
@@ -214,12 +233,10 @@ function _gated_pairs(cost::GatedClosestPointCost,
             end
             best == 0 && continue
         end
-        a, b = view(sim_n, :, i), view(obs_n, :, best)
-        dot(a, b) >= min_cos * norm(a) * norm(b) || continue   # false for a NaN normal
-        push!(s, i)
-        push!(o, best)
+        seen[i] = true
+        _normals_agree(view(sim_n, :, i), view(obs_n, :, best), min_cos) && (matched[i] = best)
     end
-    return hcat(s, o)
+    return (; matched, seen, nearest)
 end
 
 # A frame's normals, laid out like its points.

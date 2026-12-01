@@ -18,4 +18,5 @@ using Aqua
     include("tikhonov_test.jl")
     include("fit_model_3d_test.jl")
     include("volume_correspondences_test.jl")
+    include("volume_fill_test.jl")
 end

@@ -91,6 +91,7 @@ include("solver/run_example.jl")
 include("optimization/cost_functions.jl")
 include("optimization/smearOptimize.jl")
 include("optimization/volume_correspondences.jl")
+include("optimization/volume_fill.jl")
 include("optimization/window_estimation.jl")
 
 include("config.jl")
