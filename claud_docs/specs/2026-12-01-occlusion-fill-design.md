@@ -229,7 +229,12 @@ diffuse from: it is held at the prediction, with a warning naming its size (Clau
 Steps 2–3 set every free-surface node's displacement u (v = 1: onto its match, v = 0: zero, in between: the
 diffusion). Table nodes keep u_z = 0 and move freely in the plane of the table, as today.
 
-**A Poisson solve leads** (owner, 2026-12-01: "Poisson solve should be leading; the idea is to phase out the
+**Revised 2026-12-01 (later), owner: the quasi-elastic solve first.** "We did not work out the math of it. This is
+a later step now test with elastic." `interior=:elastic` is the default; the Laplace solve below stays in the code
+as `:poisson`, `[not decided]`, until its formulation is worked out with the owner. The Poisson-against-elastic
+comparison is left out of the first experiment.
+
+*Before the revision:* **A Poisson solve leads** (owner, 2026-12-01: "Poisson solve should be leading; the idea is to phase out the
 pseudo-elastic solve, but this needs testing"): the interior displacement solves a Laplace-type equation, one
 scalar system per component, with the surface displacements as fixed (Dirichlet) values. A diffusivity that stiffens
 small elements is common in mesh moving and left to the builder to try if element quality needs it.

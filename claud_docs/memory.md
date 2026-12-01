@@ -2736,3 +2736,7 @@ indentor; spec amended (status note at its top, §2, §3, parameters, risks). Bu
   agent; opencode could not reach its models from the sandbox): PASS, 3 minor (untested √3 term of the search
   radius → test added; test lines > 110 → wrapped; keep `test/cylinder/` mesh cache out of commits). Code commit
   6f5b526 on `occlusion-fill`, not pushed.
+- **Interior: quasi-elastic by default** (owner, same day: "we did not work out the math of it. This is a later step
+  now test with elastic"). `interior=:elastic` is the default (950ed3d); `:poisson` (`_laplace_extend`) stays as an
+  option, `[not decided]`; the Poisson-against-elastic comparison is out of the first experiment. Both give the same
+  surface (every candidate is prescribed); they differ only inside. Fill tests 75 (2 pin the default).
