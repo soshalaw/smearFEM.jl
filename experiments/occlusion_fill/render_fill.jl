@@ -1,0 +1,248 @@
+# The volume fill on the indentor render (owner's go, 2026-12-01): perception's reconstruction of
+# smear-rendering's indentor run feeds the FE side. Step 0's φ_s is meshed (Gmsh, `mesh_from_field`); no
+# prediction: at every later step `volume_update!` moves the mesh carried from the step before onto that
+# step's observations. Run A takes perception's contact flag, run B forces it off. There is no ground truth
+# (the rendered dough is rigid, the sphere passes into it): the runs show the fill's behaviour against what
+# the cameras measured.
+#
+# usage: julia -O3 --threads=auto --project=<repo> render_fill.jl <recon.h5> <indentor_samples.csv>
+#        <out_dir> [elem_size_mm]
+# recon.h5: smearPerception `reconstruct_bag.py --save-field --contact-threshold F`; indentor_samples.csv:
+# smearPerception `tools/analysis/indentor_gt.py` (the indentor's vertices and outward normals, its frame,
+# mm).
+ENV["GKSwstype"] = get(ENV, "GKSwstype", "100")   # GR without a display
+using smearFEM, CSV, DataFrames, HDF5, LinearAlgebra, NearestNeighbors, Plots, Statistics
+
+const SECTION_FRAMES = (3, 12, 19, 40, 54, 108)
+const GATE = GatedClosestPointCost(; patch=5.0, max_angle_deg=5.0)   # the owner's start values
+const CAP = 10.0             # volume_update!'s defaults, passed explicitly so the camera-only call matches
+const PARTIAL_PATCH = 10.0
+# Candidate nodes by how the fill placed them: v = 1 from a camera crossing, v = 1 from the indentor (contact
+# only), v = 0.5, v = 0.
+const GROUPS = ((:camera, "seen by the cameras", "#1b7837"), (:probe, "on the indentor", "#2166ac"),
+                (:between, "in between", "#e08214"), (:unseen, "unseen", "#762a83"))
+
+"""Probe surface samples and outward normals (3 × P each, mm, the probe's own frame) from `indentor_gt.py`."""
+function read_probe_samples(path::AbstractString)
+    t = CSV.read(path, DataFrame)
+    return (; points=permutedims(Matrix{Float64}(t[:, [:x_mm, :y_mm, :z_mm]])),
+            normals=permutedims(Matrix{Float64}(t[:, [:nx, :ny, :nz]])))
+end
+
+"""The table's height [mm]: the reconstruction's `table_z` attribute (the plate top in a render)."""
+table_z_mm(path::AbstractString) = 1e3 * h5open(f -> read(attributes(f)["table_z"]), path)
+
+"""
+    to_surface(points, normals, x) -> Vector{Float64}
+
+Distance [mm] from each column of `x` to the tangent plane of its nearest crossing (`points`, `normals`;
+crossings with a NaN normal left out). Unlike the distance to the nearest crossing it has no floor from the
+crossings' ~Δ spacing.
+"""
+function to_surface(points, normals, x)
+    size(x, 2) == 0 && return Float64[]
+    ok = vec(all(isfinite, normals; dims=1))
+    P, N = Float64.(points[:, ok]), Float64.(normals[:, ok])
+    nearest, _ = nn(KDTree(P), x)
+    return [abs(dot(view(N, :, j), view(x, :, i) - view(P, :, j))) for (i, j) in enumerate(nearest)]
+end
+
+# v of each candidate from the cameras alone (no probe), as the fill's step 1 computes it on the current mesh.
+function _camera_visibility(mesh, nodes, field)
+    X = mesh.NodeList
+    n̂ = smearFEM._boundary_normals(mesh, X, nodes)
+    return first(smearFEM._visibility(GATE, X[:, nodes], n̂, field, nothing, CAP, PARTIAL_PATCH))
+end
+
+_groups(v, camera_v) = (; camera=camera_v .== 1, probe=(v .== 1) .& (camera_v .!= 1), between=v .== 0.5,
+                        unseen=v .== 0)
+
+_median(x) = isempty(x) ? NaN : median(x)
+_max(x) = isempty(x) ? NaN : maximum(x)
+_p95(x) = isempty(x) ? NaN : quantile(x, 0.95)
+
+"""
+    step_measures(mdl, r, groups, step, X_before, probe, ΔN, seconds, contact) -> NamedTuple
+
+One row of a run's table: the step's force and flags; the candidate nodes per group (`GROUPS`: how many, how
+far they moved); how far the camera-matched nodes end from the measured surface (`to_surface`); how many
+candidates end inside the indentor (NaN without a pose); the worst element; the time of `volume_update!`.
+"""
+function step_measures(mdl, r, groups, step, X_before, probe, ΔN, seconds, contact)
+    X = mdl.mesh.NodeList
+    moved = vec(sqrt.(sum(abs2, X[:, r.nodes] - X_before[:, r.nodes]; dims=1)))
+    gap = to_surface(step.points, step.normals, X[:, r.nodes[groups.camera]])
+    world = smearFEM._probe_in_world(probe)
+    inside = isnothing(world) ? NaN : Float64(count(smearFEM._inside_probe(world, X[:, r.nodes]).inside))
+    q = mesh_quality(X, mdl.mesh.IEN, ΔN)
+    counts = NamedTuple(g => count(groups[g]) for (g, _, _) in GROUPS)
+    move = NamedTuple(Symbol("moved_$(g)_$s") => f(moved[groups[g]])
+                      for (g, _, _) in GROUPS for (s, f) in (("med", _median), ("max", _max)))
+    return (; n=step.n,
+            force_N=norm(step.wrench[1:3]) / 1e3,            # kg·mm/s² → N
+            contact_perception=Int(step.contact),
+            contact_used=Int(contact),
+            counts...,
+            move...,
+            camera_to_surface_med=_median(gap), camera_to_surface_p95=_p95(gap),
+            inside_indentor=inside,
+            worst_mean_ratio=minimum(q.mean_ratio),
+            inverted=count(m -> !(m > 0), q.mean_ratio),       # NaN (non-finite nodes) counts too
+            ms=1e3 * seconds)
+end
+
+"""
+    run_fill(mesh, recon; probe_samples, use_contact, frames=SECTION_FRAMES) -> (; rows, snapshots)
+
+Carry `mesh` (step 0's, not changed) through every later step of `recon` (`read_perception_steps`) with
+`volume_update!`; the contact flag is perception's when `use_contact`, else off. Stops at a step that inverts
+an element or leaves a non-finite one (`@error`). `snapshots[n]` keeps the nodes, candidates, groups,
+crossings and probe pose of the `frames`.
+"""
+function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_FRAMES)
+    λ, μ = lame_parameters(1.0, 0.3)
+    mdl = LinearElasticity(; mesh=deepcopy(mesh), λ, μ)
+    ΔN = BasisFunctionCache(mdl.mesh).ΔN
+    nodes = unique(vec(mdl.mesh.IEN_free))            # volume_update!'s default candidates, same order
+    rows = NamedTuple[]
+    snapshots = Dict{Int,NamedTuple}()
+    for step in recon.steps[2:end]
+        X_before = copy(mdl.mesh.NodeList)
+        field = (; phi=step.phi, recon.grid)
+        camera_v = _camera_visibility(mdl.mesh, nodes, field)
+        probe = (; probe_samples..., pose=step.probe_pose)
+        contact = use_contact && step.contact == 1
+        seconds = @elapsed r = volume_update!(mdl, field; gate=GATE, probe, contact, cap=CAP,
+                                              partial_patch=PARTIAL_PATCH)
+        r.nodes == nodes || error("volume_update! took other candidates than the free surface")
+        groups = _groups(r.v, camera_v)
+        row = step_measures(mdl, r, groups, step, X_before, probe, ΔN, seconds, contact)
+        push!(rows, row)
+        step.n in frames && (snapshots[step.n] = (; X=copy(mdl.mesh.NodeList), r.nodes, groups,
+                                                    points=copy(step.points), pose=copy(step.probe_pose)))
+        if row.inverted > 0
+            @error "step $(step.n): $(row.inverted) elements inverted or not finite " *
+                   "(worst mean ratio $(row.worst_mean_ratio)); run stopped"
+            break
+        end
+    end
+    return (; rows=DataFrame(rows), snapshots)
+end
+
+# Where the plane x = x_c cuts the faces (corner nodes, rows 1:3 of the face connectivity): segments in
+# (y, z), NaN-separated for one plot series.
+function _section_segments(X, faces, x_c)
+    y, z = Float64[], Float64[]
+    for f in axes(faces, 2)
+        corners = faces[1:3, f]
+        cut = Vector{Float64}[]
+        for (i, j) in ((1, 2), (2, 3), (3, 1))
+            a, b = X[:, corners[i]], X[:, corners[j]]
+            (a[1] - x_c) * (b[1] - x_c) < 0 || continue
+            t = (x_c - a[1]) / (b[1] - a[1])
+            push!(cut, a + t * (b - a))
+        end
+        length(cut) == 2 || continue
+        append!(y, [cut[1][2], cut[2][2], NaN])
+        append!(z, [cut[1][3], cut[2][3], NaN])
+    end
+    return (; y, z)
+end
+
+"""
+    plot_section(snap, mesh, probe_samples, x_c; title, path, slab, near=2.0)
+
+Cross-section x = `x_c` of one step: the mesh's boundary after the update, the measured crossings and the
+indentor's samples within `slab` mm of the plane, the candidate nodes within `near` mm of it by group.
+"""
+function plot_section(snap, mesh, probe_samples, x_c; title, path, slab, near=2.0)
+    plt = plot(; aspect_ratio=:equal, xlabel="y [mm]", ylabel="z [mm]", title, legend=:outerbottom,
+               legend_column=3, size=(700, 680), titlefontsize=10)
+    s = _section_segments(snap.X, hcat(mesh.IEN_free, mesh.IEN_bottom), x_c)
+    plot!(plt, s.y, s.z; color=:black, lw=1, label="mesh boundary after the update")
+    keep = abs.(snap.points[1, :] .- x_c) .< slab
+    scatter!(plt, snap.points[2, keep], snap.points[3, keep]; ms=1.5, msw=0, color=:gray55,
+             label="measured crossings")
+    probe = snap.pose[1:3, 1:3] * probe_samples.points .+ snap.pose[1:3, 4]
+    keep = abs.(probe[1, :] .- x_c) .< slab
+    scatter!(plt, probe[2, keep], probe[3, keep]; ms=1.5, msw=0, color="#92c5de", label="indentor")
+    for (g, label, colour) in GROUPS
+        nodes = snap.nodes[snap.groups[g] .& (abs.(snap.X[1, snap.nodes] .- x_c) .< near)]
+        scatter!(plt, snap.X[2, nodes], snap.X[3, nodes]; ms=3, msw=0, color=colour, label="nodes $label")
+    end
+    savefig(plt, path)
+    return path
+end
+
+"""
+    plot_steps(runs, path)
+
+The runs' tables over the steps (`runs`: name => DataFrame): force, node counts per group, how far nodes
+moved, camera-matched nodes to the measured surface, nodes inside the indentor, worst element, time. PDF and
+PNG.
+"""
+function plot_steps(runs, path)
+    longest = argmax(nrow, last.(runs))          # the force does not depend on the run
+    style = Dict(name => (i == 1 ? :solid : :dash) for (i, (name, _)) in enumerate(runs))
+    panel(ylabel) = plot(; xlabel="step", ylabel, legend=:outertopright, guidefontsize=8, legendfontsize=7)
+    force = panel("|F| [N]")
+    plot!(force, longest.n, longest.force_N; color=:black, label="force (k = 1 N/mm: = overlap mm)")
+    counts, moved, gap, inside, quality, time = (panel(l) for l in
+        ("nodes", "moved median [mm]", "to the surface [mm]", "inside indentor", "worst mean ratio", "ms"))
+    for (name, t) in runs, (g, label, colour) in GROUPS
+        plot!(counts, t.n, t[!, g]; color=colour, ls=style[name], label="$name $label")
+        plot!(moved, t.n, t[!, "moved_$(g)_med"]; color=colour, ls=style[name], label="$name $label")
+    end
+    for (name, t) in runs
+        plot!(gap, t.n, t.camera_to_surface_med; color=:black, ls=style[name], label="$name median")
+        plot!(gap, t.n, t.camera_to_surface_p95; color=:gray50, ls=style[name], label="$name p95")
+        plot!(inside, t.n, t.inside_indentor; color="#2166ac", ls=style[name], label=name)
+        plot!(quality, t.n, t.worst_mean_ratio; color=:black, ls=style[name], label=name)
+        plot!(time, t.n, t.ms; color=:black, ls=style[name], label=name)
+    end
+    plt = plot(force, counts, moved, gap, inside, quality, time; layout=(7, 1), size=(900, 1700),
+               left_margin=5Plots.mm)
+    savefig(plt, path * ".pdf")
+    savefig(plt, path * ".png")
+    return path
+end
+
+function main(args)
+    length(args) in (3, 4) ||
+        error("usage: render_fill.jl <recon.h5> <indentor_samples.csv> <out_dir> [elem_size_mm]")
+    recon_path, samples_path, out_dir = args[1:3]
+    elem_size = length(args) == 4 ? parse(Float64, args[4]) : 6.667
+    mkpath(out_dir)
+    recon = read_perception_steps(recon_path)
+    probe_samples = read_probe_samples(samples_path)
+    table_z = table_z_mm(recon_path)
+    s0, s1 = recon.steps[1], recon.steps[2]
+    shift = to_surface(s0.points, s0.normals, Float64.(s1.points))
+    t_mesh = @elapsed mesh = mesh_from_field(s0, recon.grid; table_z, elem_size,
+                                             out_dir=mkpath(joinpath(out_dir, "mesh")))
+    @info "step-0 mesh: $(mesh.nNodes) nodes, $(size(mesh.IEN, 2)) elements, $(round(t_mesh, digits=1)) s"
+    base = mesh.NodeList[1, unique(vec(mesh.IEN_bottom))]
+    x_c = (minimum(base) + maximum(base)) / 2     # through the middle of the dough's footprint
+    runs = Pair{String,DataFrame}[]
+    for (name, use_contact) in (("A", true), ("B", false))
+        res = run_fill(mesh, recon; probe_samples, use_contact)
+        CSV.write(joinpath(out_dir, "run_$name.csv"), res.rows)
+        flag = use_contact ? "contact from perception" : "contact forced off"
+        for (n, snap) in sort(collect(res.snapshots))
+            plot_section(snap, mesh, probe_samples, x_c; slab=0.5 * recon.grid.delta,
+                         title="run $name ($flag), step $n, x = $(round(x_c, digits=1)) mm",
+                         path=joinpath(out_dir, "section_$(name)_$(lpad(n, 3, '0')).png"))
+        end
+        r1 = first(res.rows)
+        mm(x) = round(x, digits=3)
+        @info "run $name step 1 check: camera-matched nodes moved median $(mm(r1.moved_camera_med)), max " *
+              "$(mm(r1.moved_camera_max)) mm; step 1's crossings to step 0's surface: median " *
+              "$(mm(median(shift))), p95 $(mm(quantile(shift, 0.95))) mm"
+        @info "run $name: $(nrow(res.rows)) steps, median $(round(median(res.rows.ms), digits=1)) ms per step"
+        push!(runs, name => res.rows)
+    end
+    plot_steps(runs, joinpath(out_dir, "steps"))
+    return runs
+end
+
+abspath(PROGRAM_FILE) == (@__FILE__) && main(ARGS)
