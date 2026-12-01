@@ -28,7 +28,7 @@
 - Probe pose with NaN (untracked): the probe is ignored entirely (no matching, no push-out), no error — test in Task 4.
 - An in-between group with no fixed neighbour: held at the prediction with a warning naming its size — test in Task 3.
 - A rim node (free surface and table): its final u_z is 0 — test in Task 4.
-- A candidate list with duplicates: treated as unique — test in Task 2.
+- A candidate list with duplicates: treated as unique — test in Task 4.
 - Empty field (no crossings at all): every candidate v = 0, u = 0, no error — test in Task 2.
 
 ---

@@ -16,9 +16,10 @@ end
 
 # Grow the patch of the nodes in `grow` that hold no point: accept the nearest point when it lies within
 # `cap` (as a half-edge for the cube patch, a radius for the ball), then gate it.
-function _grow!(m, cost::GatedClosestPointCost, sim_t::AbstractMatrix{Float64}, sim_n::AbstractMatrix{Float64},
-                obs_t::AbstractMatrix{Float64}, obs_n::AbstractMatrix{Float64}, grow::AbstractVector{Bool},
-                cap::Real)
+function _grow!(m, cost::GatedClosestPointCost,
+                sim_t::AbstractMatrix{Float64}, sim_n::AbstractMatrix{Float64},
+                obs_t::AbstractMatrix{Float64}, obs_n::AbstractMatrix{Float64},
+                grow::AbstractVector{Bool}, cap::Real)
     min_cos = cosd(cost.max_angle_deg)
     for i in axes(sim_t, 2)
         j = m.nearest[i]
@@ -126,7 +127,8 @@ function _diffuse(nbrs::Vector{Vector{Int}}, v::AbstractVector{Float64}, u_fixed
         anchored || append!(held, members)
     end
     if !isempty(held)
-        @warn "volume fill: $(length(held)) in-between nodes touch no seen or unseen node; held at the prediction"
+        @warn "volume fill: $(length(held)) in-between nodes touch no seen or unseen node; " *
+              "held at the prediction"
         v[held] .= 0.0
     end
 
@@ -198,4 +200,88 @@ function _fill(nbrs::Vector{Vector{Int}}, v::AbstractVector{Float64}, u_obs::Abs
     still = count(_inside_probe(probe, x + u).inside)
     still > 0 && @warn "volume fill: $still nodes still inside the probe after $rounds push-out rounds"
     return u, v
+end
+
+# Candidate nodes by default: the free surface of a mesh that names it.
+function _free_surface_nodes(mesh::AbstractMeshgrid)
+    hasproperty(mesh, :IEN_free) ||
+        throw(ArgumentError("this mesh has no free-surface faces (IEN_free): pass the candidate `nodes`"))
+    return unique(vec(mesh.IEN_free))
+end
+
+# Probe samples in the world frame, or nothing without a probe or a tracked pose (NaN until OptiTrack).
+function _probe_in_world(probe)
+    (isnothing(probe) || any(isnan, probe.pose)) && return nothing
+    R, t = probe.pose[1:3, 1:3], probe.pose[1:3, 4]
+    return (; points=R * probe.points .+ t, normals=R * probe.normals)
+end
+
+"""
+    volume_update!(mdl::LinearElasticity, field; gate, nodes, probe=nothing, contact=false, cap=10.0,
+                   interior=:poisson, β_table=0.0) -> (; u, nodes, v)
+
+Volume update of a window start with hole filling (owner's four steps, spec
+`claud_docs/specs/2026-12-01-occlusion-fill-design.md`): (1) each candidate node gets a visibility v from the
+patch test of `gate` against the field's zero crossings (1: a gated match, 0: nothing measured, in between:
+surface in the patch but no gated match), the patch grown up to `cap` where φ_s at the node is defined, and
+the probe surface counts as observed while `contact`; (2) v = 1 nodes move onto the plane through their match,
+v = 0 nodes keep the FE prediction; (3) in-between nodes take the mean displacement of their neighbours (one
+sparse solve), and nodes that end inside the probe are pushed onto it; (4) the interior follows. Table nodes
+(`IEN_bottom`) keep u_z = 0. The estimation cost is not affected: it pairs only gated camera matches.
+
+# Arguments
+- `mdl::LinearElasticity`: Model at its window-start geometry; its mesh is moved (`NodeList` replaced).
+- `field`: Perception's field, anything with `phi` and `grid` (e.g. `(; phi, grid)`), mm.
+- `gate::GatedClosestPointCost`: Patch (cube or ball) and normal gate, shared with the estimation cost.
+- `nodes::AbstractVector{Int}`: Candidate nodes; default the mesh's free surface (`IEN_free`, observed
+  meshes). Duplicates are ignored.
+- `probe`: `nothing` or `(; points, normals, pose)`: probe surface samples and outward normals (3 × P, probe
+  frame, mm) and the pose (4 × 4, probe → world, mm). A pose with NaN (untracked) leaves the probe out.
+- `contact::Bool`: The step's contact flag (|F| above perception's threshold); without it only the push-out
+  uses the probe.
+- `cap::Real`: `[not decided]` Largest grown patch, in mm (half-edge of the cube, radius of the ball); 0
+  turns growing off.
+- `interior::Symbol`: `:poisson` (Laplace solve per component, leading) or `:elastic` (the pseudo-elastic
+  solve of `volume_update!(mdl, nodes, normals, d)` with every candidate fully prescribed, for comparison).
+- `β_table::Real`: Navier slip on the table for `:elastic`, in kPa/mm.
+
+# Returns
+- `u::Matrix{Float64}`: Nodal displacements (3 × nNodes).
+- `nodes::Vector{Int}`: The candidate nodes, unique.
+- `v::Vector{Float64}`: Visibility of each candidate after the push-out: 1, 0 or 0.5 (in between).
+"""
+function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCost,
+                        nodes::AbstractVector{Int}=_free_surface_nodes(mdl.mesh), probe=nothing,
+                        contact::Bool=false, cap::Real=10.0, interior::Symbol=:poisson, β_table::Real=0.0)
+    interior in (:poisson, :elastic) ||
+        throw(ArgumentError("interior must be :poisson or :elastic, got $interior"))
+    mesh = mdl.mesh
+    nN::Int = mesh.nNodes
+    X::Matrix{Float64} = mesh.NodeList
+    nodes = unique(nodes)
+    x = X[:, nodes]
+    probe_world = _probe_in_world(probe)
+    v, u_obs = _visibility(gate, x, _boundary_normals(mesh, X, nodes), field, probe_world, contact, cap)
+    u_surface, v = _fill(_surface_neighbours(mesh.IEN, nodes), v, u_obs, x, probe_world)
+
+    table = unique(vec(mesh.IEN_bottom))
+    u = zeros(3, nN)
+    u[:, nodes] = u_surface
+    u[3, table] .= 0.0              # the table wins over the fill at the rim
+    if interior == :poisson
+        fixed = falses(3, nN)
+        fixed[:, nodes] .= true
+        fixed[3, table] .= true
+        u = _laplace_extend(mesh, X, u, fixed)
+        mesh.NodeList = X + u
+    else
+        on_table = falses(nN)
+        on_table[table] .= true
+        c_nodes, c_normals, c_d = Int[], Vector{Float64}[], Float64[]
+        for a in nodes, i in (on_table[a] ? (1, 2) : (1, 2, 3))   # the table already holds u_z
+            push!(c_nodes, a); push!(c_normals, Float64.(1:3 .== i)); push!(c_d, u[i, a])
+        end
+        u = volume_update!(mdl, c_nodes, reduce(hcat, c_normals), c_d; β_table)
+    end
+    return (; u, nodes, v)
 end
