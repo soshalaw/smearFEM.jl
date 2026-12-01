@@ -173,6 +173,12 @@ right-hand sides; Claude's call: a vector, so that neighbours with different nor
 - v = 0: u_i = 0 (fixed: the FE prediction).
 - 0 < v < 1: u_i = mean of u_j over the surface neighbours j of node i (no target of its own).
 
+**Unobserved areas give the FEM surface to the diffusion (owner, 2026-12-01, "this is important").** In an
+unobserved area (v = 0) the surface is the FE-predicted surface: u = 0 there. A node on the rim of an unobserved
+area is therefore diffused between its observed neighbours (on the measured surface) and its unobserved neighbours
+(on the FEM surface), so the rim is a smooth transition from one to the other. This is why the diffusion works on
+the displacement from the prediction, not on positions.
+
 This is the settled state of Davis's blur-and-composite iteration (observed voxels composited back, the rest only
 blurred), solved as one sparse linear system rather than by repeated passes (Claude's call: same answer as passes run
 to the end, no pass count to choose). It has a unique solution when every connected group of in-between nodes
