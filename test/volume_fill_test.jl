@@ -103,4 +103,60 @@ end
             @test all(v .== 0) && all(iszero, u_obs)
         end
     end
+
+    @testset "fill: diffusion and push-out" begin
+        free_of(X) = findall((hypot.(X[1, :], X[2, :]) .> 25.0 - 1e-6) .| (X[3, :] .> 40.0 - 1e-6))
+        function fill(mesh, nodes, field; probe=nothing, contact=false)
+            X = mesh.NodeList
+            v, u_obs = visibility(mesh, nodes, field; probe, contact)
+            nbrs = smearFEM._surface_neighbours(mesh.IEN, nodes)
+            u, v = smearFEM._fill(nbrs, v, u_obs, X[:, nodes], probe)
+            return u, v, nbrs
+        end
+
+        @testset "seam: an in-between node is the mean of its neighbours" begin
+            mesh = cylinder()
+            nodes = free_of(mesh.NodeList)
+            u, v, nbrs = fill(mesh, nodes, field_r(25.5; hidden=(x, y, z) -> y > 10.0))
+            mid = findall(k -> 0 < v[k] < 1, eachindex(v))
+            @test !isempty(mid) && any(v .== 0) && any(v .== 1)
+            @test maximum(norm(u[:, k] - sum(u[:, nbrs[k]]; dims=2) / length(nbrs[k])) for k in mid) < 1e-10
+            @test maximum(norm.(eachcol(u[:, mid]))) <= maximum(norm.(eachcol(u[:, v .== 1]))) + 1e-12
+            @test all(iszero, u[:, v .== 0])
+        end
+
+        @testset "an in-between group with nothing to diffuse from is held" begin
+            mesh = cylinder()
+            X = mesh.NodeList
+            top = findall(X[3, :] .> 40.0 - 1e-6)
+            # crossings just above the top, normals pointing down: every top node in between
+            flipped = test_field((x, y, z) -> 40.5 - z, (-30.0, -30.0, 35.0), (30.0, 30.0, 45.0), 0.5)
+            v0, _ = visibility(mesh, top, flipped)
+            @test all(v0 .== 0.5)
+            u, v = @test_logs (:warn, r"held") smearFEM._fill(smearFEM._surface_neighbours(mesh.IEN, top), v0,
+                                                              zeros(3, length(top)), X[:, top], nothing)
+            @test all(iszero, u) && all(v .== 0)
+        end
+
+        @testset "push-out: no node ends inside the probe" begin
+            mesh = cylinder()
+            X = mesh.NodeList
+            nodes = free_of(X)
+            centre = [0.0, 0.0, 52.0]
+            probe = sphere_samples(centre, 15.0)                       # 3 mm into the top
+            u, v, _ = fill(mesh, nodes, field_closed(; hidden=(x, y, z) -> hypot(x, y) < 12.0); probe)
+            x_new = X[:, nodes] + u
+            @test !any(smearFEM._inside_probe(probe, x_new).inside)
+            k = findfirst(i -> norm(X[:, i] - [0.0, 0.0, 40.0]) < 1e-9, nodes)
+            @test v[k] == 1 && abs(norm(x_new[:, k] - centre) - 15.0) < 0.05
+            # no rounds allowed: the nodes stay inside, and the warning says how many
+            f = field_closed(; hidden=(x, y, z) -> hypot(x, y) < 12.0)
+            v1, u_obs1 = visibility(mesh, nodes, f)
+            @test_logs (:warn, r"9 nodes still inside") smearFEM._fill(smearFEM._surface_neighbours(mesh.IEN, nodes),
+                                                                       v1, u_obs1, X[:, nodes], probe; rounds=0)
+            # the same without the probe leaves the top where it was
+            u0, _, _ = fill(mesh, nodes, field_closed(; hidden=(x, y, z) -> hypot(x, y) < 12.0))
+            @test norm(u0[:, k]) == 0
+        end
+    end
 end

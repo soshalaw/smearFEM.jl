@@ -5,6 +5,8 @@
 
 # v of a node whose patch holds surface but no gated match: a label only, the diffusion places it.
 const _IN_BETWEEN = 0.5
+# [mm] how far behind a probe sample's tangent plane a point must be to count as inside
+const _INSIDE_TOL = 1e-9
 
 # Displacement of x onto the plane through the observed point c along its normal n: (n̂·(c − x)) n̂.
 function _onto_plane(x::AbstractVector, c::AbstractVector, n::AbstractVector)
@@ -70,4 +72,130 @@ function _visibility(cost::GatedClosestPointCost, x::AbstractMatrix{Float64}, n�
         _assign!(v, u_obs, open, m, x, probe.points, probe.normals)
     end
     return v, u_obs
+end
+
+"""
+    _surface_neighbours(IEN, nodes) -> Vector{Vector{Int}}
+
+For each candidate node, the other candidates it shares a volume element with (indices into `nodes`). Works
+on any mesh; on a body one element thick it would also link opposite faces.
+"""
+function _surface_neighbours(IEN::AbstractMatrix{Int}, nodes::AbstractVector{Int})
+    local_index = zeros(Int, maximum(IEN))
+    local_index[nodes] = eachindex(nodes)
+    nbrs = [Set{Int}() for _ in nodes]
+    for e in axes(IEN, 2)
+        ks = [local_index[a] for a in view(IEN, :, e) if local_index[a] > 0]
+        for k in ks, l in ks
+            k != l && push!(nbrs[k], l)
+        end
+    end
+    return [sort!(collect(s)) for s in nbrs]
+end
+
+"""
+    _diffuse(nbrs, v, u_fixed) -> (u, v)
+
+Step 3: the displacement of each in-between node (0 < v < 1) is the mean of its neighbours' (one sparse
+system, three right-hand sides); v = 1 nodes are fixed at `u_fixed`, v = 0 nodes at 0 (the FE prediction).
+A group of in-between nodes touching no fixed node has nothing to diffuse from: it is held at the
+prediction (v set to 0) with a warning.
+"""
+function _diffuse(nbrs::Vector{Vector{Int}}, v::AbstractVector{Float64}, u_fixed::AbstractMatrix{Float64})
+    v = copy(v)
+    between(k) = 0 < v[k] < 1
+    # connected groups of in-between nodes, and whether each touches a fixed node
+    group = zeros(Int, length(v))
+    held = Int[]
+    for k0 in eachindex(v)
+        (between(k0) && group[k0] == 0) || continue
+        group[k0] = k0
+        stack, members, anchored = [k0], Int[], false
+        while !isempty(stack)
+            k = pop!(stack)
+            push!(members, k)
+            for l in nbrs[k]
+                if !between(l)
+                    anchored = true
+                elseif group[l] == 0
+                    group[l] = k0
+                    push!(stack, l)
+                end
+            end
+        end
+        anchored || append!(held, members)
+    end
+    if !isempty(held)
+        @warn "volume fill: $(length(held)) in-between nodes touch no seen or unseen node; held at the prediction"
+        v[held] .= 0.0
+    end
+
+    u = zeros(3, length(v))
+    fixed = v .== 1
+    u[:, fixed] = u_fixed[:, fixed]
+    free = findall(between, eachindex(v))
+    isempty(free) && return u, v
+    row = zeros(Int, length(v))
+    row[free] = eachindex(free)
+    Is, Js, Vs = Int[], Int[], Float64[]
+    b = zeros(length(free), 3)
+    for (i, k) in enumerate(free)
+        push!(Is, i); push!(Js, i); push!(Vs, length(nbrs[k]))
+        for l in nbrs[k]
+            if row[l] > 0
+                push!(Is, i); push!(Js, row[l]); push!(Vs, -1.0)
+            else
+                b[i, :] .+= view(u, :, l)
+            end
+        end
+    end
+    u[:, free] = permutedims(sparse(Is, Js, Vs, length(free), length(free)) \ b)
+    return u, v
+end
+
+"""
+    _inside_probe(probe, points) -> (; inside, push)
+
+Which `points` (3 × n) lie inside the probe (`(; points, normals)`, outward normals, world frame): behind the
+tangent plane of the closest probe sample. `push` moves each inside point onto that plane (0 elsewhere).
+"""
+function _inside_probe(probe, points::AbstractMatrix{Float64})
+    nearest, _ = nn(KDTree(probe.points), points)
+    inside = falses(size(points, 2))
+    push = zeros(size(points))
+    for i in axes(points, 2)
+        j = nearest[i]
+        δ = _onto_plane(view(points, :, i), view(probe.points, :, j), view(probe.normals, :, j))
+        # the plane is ahead of the point along the outward normal: the point is inside (beyond round-off,
+        # or a node already pushed onto the plane counts as inside again)
+        if dot(δ, view(probe.normals, :, j)) > _INSIDE_TOL * norm(view(probe.normals, :, j))
+            inside[i] = true
+            push[:, i] = δ
+        end
+    end
+    return (; inside, push)
+end
+
+"""
+    _fill(nbrs, v, u_obs, x, probe; rounds=5) -> (u, v)
+
+Step 3 with the push-out: diffuse, then fix every node that ended inside the probe onto its surface (v = 1)
+and diffuse again, until none is inside or after `rounds` rounds (then a warning). `probe` is `nothing` or
+`(; points, normals)` in the world frame; `x` the candidates' positions.
+"""
+function _fill(nbrs::Vector{Vector{Int}}, v::AbstractVector{Float64}, u_obs::AbstractMatrix{Float64},
+               x::AbstractMatrix{Float64}, probe; rounds::Int=5)
+    u, v = _diffuse(nbrs, v, u_obs)
+    isnothing(probe) && return u, v
+    u_obs = copy(u_obs)
+    for _ in 1:rounds
+        (; inside, push) = _inside_probe(probe, x + u)
+        any(inside) || return u, v
+        v[inside] .= 1.0
+        u_obs[:, inside] = u[:, inside] + push[:, inside]
+        u, v = _diffuse(nbrs, v, u_obs)
+    end
+    still = count(_inside_probe(probe, x + u).inside)
+    still > 0 && @warn "volume fill: $still nodes still inside the probe after $rounds push-out rounds"
+    return u, v
 end
