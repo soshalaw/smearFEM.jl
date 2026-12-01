@@ -2670,3 +2670,33 @@ i7-11800H (8 cores / 16 threads, 24 MB cache).
   call; residual 0.1; assembly 1.8; volume 1.5; quality 1.8). Cause: memory. Element matrices 13.2 + K 11.0 + Pardiso
   factor 20.4 MB > 24 MB cache; alternating assembly and solve reproduces the loop (assembly 2.0 → 3.6, solve pair
   4.7 → 8.1 ms). Not the cause: Julia threads 8 vs 16, MKL spin (`KMP_BLOCKTIME=0`): 17.0–17.3 ms either way.
+
+## 2026-12-01 — Volume fill for occlusions: the volume update in the owner's four steps (owner away during the build)
+
+Spec `claud_docs/specs/2026-12-01-occlusion-fill-design.md` (approved), plan `claud_docs/plans/2026-12-01-occlusion-fill.md`.
+Branch `occlusion-fill` (worktree `.worktrees/occlusion-fill`, off features/volume_update; not merged, not pushed).
+- **API:** `volume_update!(mdl, field; gate, nodes=<IEN_free nodes>, probe=nothing, contact=false, cap=10.0,
+  interior=:poisson, β_table=0.0) -> (; u, nodes, v)`, `src/optimization/volume_fill.jl`. The old
+  `volume_update!(mdl, nodes, normals, d)` is unchanged. `probe = (; points, normals, pose)` (probe frame, mm; pose
+  probe → world, NaN = untracked → probe ignored).
+- **Pieces:** `_patch_matches` (cost_functions.jl; `_gated_pairs` now its matched pairs, results identical: the four
+  fit_model φ_s failures give the same numbers before and after) → `_grow!` → `_visibility` (v 1 / 0.5 / 0, targets
+  onto the plane through the match); `_surface_neighbours` (candidates sharing a volume element) → `_diffuse` (one
+  sparse solve, 3 RHS; isolated in-between groups held + warning) → `_fill` (push-out ≤ 5 rounds, `_inside_probe` =
+  behind the closest sample's tangent plane); `_laplace_extend` (volume_update.jl, scalar P1/P2 Laplacian, Cholesky
+  per component pattern).
+- **Decisions in the build:** growth takes the Euclidean-nearest crossing and compares its L∞ (cube) / Euclidean
+  (ball) distance with the cap. The L∞-nearest crossing was tried in the plan and rejected: on a curved surface it
+  sits off to the side (~10° on the r 31 test cylinder) and fails the 5° gate. Inside test needs a 1e-9 mm
+  tolerance: a node pushed exactly onto the plane came back "inside" by round-off (push ~1e-15 mm) and used up all
+  5 rounds.
+- **Numbers:** r 25 → 31 Hex27 cylinder (27 elements): Poisson and elastic give the same surface, min mean ratio 0.575
+  vs 0.579, the same volume (+52 %: the boundary sets it). Observed Tet2 cylinder, 6.667 mm (2662 nodes, 1037
+  candidates), field 0.5 mm wider, top 1 mm lower, probe 2 mm in, contact on: 66 ms warm with Poisson, of it
+  zero_crossings of the 141×141×99 field 45 ms, diffusion + push-out 15, Laplace 18, normals 11 (the elastic
+  timing there included building its cached system on a fresh mesh, not comparable). First call ~9 s (compile).
+  Speed-up left open: a `PerceptionStep` already carries the crossings (`points`, `normals`); using them would save
+  the 45 ms.
+- **Tests:** `test/volume_fill_test.jl` (44, in runtests.jl); `Pkg.test()` 98 294 pass + the 5 known failures.
+- **Worktree setup:** copy the main checkout's `Manifest.toml` into a new worktree (untracked), or precompile fails
+  ("Package Parameters is required but does not seem to be installed").

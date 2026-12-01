@@ -161,6 +161,18 @@ index n (not the paper's within-window j; windows, fixed or sliding, are maps fr
   Socket testset Unix only. `test/perception_link_test.jl` is NOT in `runtests.jl` (never was, on any
   branch; reviewer, 2026-11-01): `Pkg.test()` does not run it, run it directly (50 checks).
 
+## Volume fill for occlusions (2026-12-01) — branch `occlusion-fill`, not merged
+
+The volume update in the owner's four steps (spec `claud_docs/specs/2026-12-01-occlusion-fill-design.md`, approved):
+`volume_update!(mdl, field; gate, nodes, probe, contact, cap=10.0, interior=:poisson)` in
+`src/optimization/volume_fill.jl` gives each candidate free-surface node a visibility v from the cost's patch test
+(1 gated match, 0 nothing measured, 0.5 in between), grows the patch up to `cap` only where φ_s at the node is
+defined, counts the probe as observed while `contact`, diffuses the displacement into the in-between nodes, pushes
+nodes out of the probe, and moves the interior by a Laplace solve (`:elastic` = the old solve, for comparison).
+The old 4-argument `volume_update!` and the estimation cost are unchanged. Worktree `.worktrees/occlusion-fill`;
+details, numbers and gotchas: memory.md 2026-12-01. Ground truth for the indentor render (contact flag from the
+overlap, dough minus indentor): smearPerception branch `indentor-gt`.
+
 ## Initial mesh from φ_s (2026-10-31) — `src/fem/meshes/mesh_observed.jl`
 
 Paper-2 FE mesh at t = 0 from perception's fused field (owner-approved spec:

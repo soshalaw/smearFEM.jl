@@ -28,7 +28,7 @@
 - Probe pose with NaN (untracked): the probe is ignored entirely (no matching, no push-out), no error — test in Task 4.
 - An in-between group with no fixed neighbour: held at the prediction with a warning naming its size — test in Task 3.
 - A rim node (free surface and table): its final u_z is 0 — test in Task 4.
-- A candidate list with duplicates: treated as unique — test in Task 2.
+- A candidate list with duplicates: treated as unique — test in Task 4.
 - Empty field (no crossings at all): every candidate v = 0, u = 0, no error — test in Task 2.
 
 ---
@@ -63,7 +63,8 @@
 
 **Interfaces:**
 - Produces: `_patch_matches(cost, sim_t, sim_n, obs_t, obs_n) -> (; matched::Vector{Int}, seen::BitVector)`: per node, the gated match's index (0 if none) and whether the patch holds any point. `_gated_pairs` returns `hcat(s, matched[s])`, `s = findall(>(0), matched)`.
-- Produces: `_grow!(matched, seen, cost, sim_t, sim_n, obs_t, obs_n, grow::BitVector, cap)`: for nodes with `grow[i] && !seen[i]`, the nearest point by L∞ (cube; `KDTree(obs_t, Chebyshev())`) or Euclidean (ball) distance within `cap`; found → seen, gate → matched.
+- Produces: `_patch_matches` also returns `nearest::Vector{Int}` (the Euclidean-nearest point, from the same `nn` query).
+- Produces: `_grow!(m, cost, sim_t, sim_n, obs_t, obs_n, grow::AbstractVector{Bool}, cap)`: for nodes with `grow[i] && !m.seen[i]`, the Euclidean-nearest point, accepted when its L∞ (cube, compared as a half-edge) or Euclidean (ball) distance is within `cap`; accepted → seen, gate → matched. (Not the L∞-nearest point: on a curved surface that one sits off to the side, ~10° on the r 31 test cylinder, and fails the gate; 2026-12-01.)
 - Produces: `_visibility(cost, X, nodes, n̂, field, probe_world, contact, cap) -> (v::Vector{Float64}, u_obs::Matrix{Float64})`, v ∈ {0, 0.5, 1}, u_obs 3 × length(nodes) (zero unless v = 1), `u_obs = (n_c·(c − x)) n_c` with n_c normalized. `probe_world` is `nothing` or `(; points, normals)` in the world frame [mm].
 
 - [ ] **Step 1: Failing tests** (cylinder `meshgrid_cylinder(25.0, 40.0; element_shape=:Hex, basis_order=2, ne=3)`, fields by `test_field`, gate cube 5 mm, 5°):
@@ -72,7 +73,7 @@
   - `growth`: field r = 31, μ = 10: cap 10 → side nodes off the rims (0 < z < 40) v = 1, radial u ≈ 6 ± 0.05; cap 0 → all v = 0.
   - `NaN blocks growth`: field r = 31, μ = 10, hidden where z > 30 and x > 0: nodes inside the hidden region stay v = 0.
   - `probe contact`: closed-cylinder field `max(hypot(x,y) − 25, z − 40)` hidden where hypot(x, y) < 12; sphere samples (Fibonacci, 2000 points, r 15) centred (0, 0, 56): contact on → the top-centre node v = 1, u_obs ≈ (0, 0, 1) within 0.05; contact off → v = 0.
-  - `duplicates and empty field`: duplicate candidate indices give the same result as unique ones; an all-NaN field gives v = 0 everywhere.
+  - `empty field`: an all-NaN field gives v = 0 everywhere, no error. (Duplicates: Task 4, where the public method takes `nodes`.)
 - [ ] **Step 2:** Run the file; expect `UndefVarError`.
 - [ ] **Step 3:** Implement `_patch_matches`, `_grow!`, `_visibility`. Growth only where `sample_field` at the node is defined; the probe stage only for nodes with v < 1 after the cameras, with reversed probe normals, no growth.
 - [ ] **Step 4:** `volume_fill_test.jl`, `cost_functions_test.jl`, `volume_correspondences_test.jl` pass (cost tests: the 4 known failures unchanged).
@@ -108,7 +109,7 @@
   - `Laplace reproduces linear fields`: all boundary nodes of the cylinder fixed at u = (0.1x + 0.05y + 1, −0.02x + 0.03y, 0.04z), bottom fixed in z only: interior matches to 1e-8.
   - `end to end`: growth case (r 31) with all free-surface candidates (side + top): both `:poisson` and `:elastic` give identical candidate displacements, no inverted element (`mesh_quality(...).mean_ratio .> 0`), rim nodes u_z = 0; print the volume change and min mean ratio of both, and the time of a second call.
   - `NaN pose`: probe with NaN pose and contact on gives the same result as no probe.
-  - `default nodes`: a mesh without `IEN_free` and no `nodes` → `ArgumentError`.
+  - `default nodes`: a mesh without `IEN_free` and no `nodes` → `ArgumentError`; duplicate `nodes` give the same result as unique ones.
 - [ ] **Step 2:** Run; expect failures.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Full `Pkg.test()`; known failures unchanged.
