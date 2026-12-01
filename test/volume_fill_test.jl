@@ -309,6 +309,9 @@ end
             a = volume_update!(model(), f; gate, nodes)
             b = volume_update!(model(), f; gate, nodes=vcat(nodes, nodes[1:5]))
             @test a.u == b.u && a.nodes == b.nodes
+            # the interior is the quasi-elastic solve by default (owner: Poisson later)
+            @test a.u == volume_update!(model(), f; gate, nodes, interior=:elastic).u
+            @test a.u != volume_update!(model(), f; gate, nodes, interior=:poisson).u
             @test_throws ArgumentError volume_update!(mdl, f; gate, nodes, interior=:other)
             @test_throws ArgumentError volume_update!(mdl, f; gate, nodes=Int[])
             @test_throws ArgumentError volume_update!(mdl, f; gate, nodes, cap=0.0)

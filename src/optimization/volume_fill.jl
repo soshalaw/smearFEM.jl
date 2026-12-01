@@ -240,7 +240,7 @@ end
 
 """
     volume_update!(mdl::LinearElasticity, field; gate, nodes, probe=nothing, contact=false, cap=10.0,
-                   partial_patch=10.0, interior=:poisson, β_table=0.0) -> (; u, nodes, v)
+                   partial_patch=10.0, interior=:elastic, β_table=0.0) -> (; u, nodes, v)
 
 Volume update of a window start with hole filling (owner's four steps, spec
 `claud_docs/specs/2026-12-01-occlusion-fill-design.md`): (1) each candidate node gets a visibility v from
@@ -268,8 +268,9 @@ camera matches.
   is one voxel wide.
 - `partial_patch::Real`: `[not decided]` Edge of the cube, centred on a node with no crossing along its
   normal, in which any crossing makes the node in between, in mm; 0 turns it off.
-- `interior::Symbol`: `:poisson` (Laplace solve per component, leading) or `:elastic` (the pseudo-elastic
-  solve of `volume_update!(mdl, nodes, normals, d)` with every candidate fully prescribed, for comparison).
+- `interior::Symbol`: `:elastic` (the pseudo-elastic solve of `volume_update!(mdl, nodes, normals, d)` with
+  every candidate fully prescribed) or `:poisson` (`[not decided]` a Laplace solve per component; its
+  formulation is not worked out with the owner yet).
 - `β_table::Real`: Navier slip on the table for `:elastic`, in kPa/mm.
 
 # Returns
@@ -280,7 +281,7 @@ camera matches.
 function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCost,
                         nodes::AbstractVector{Int}=_free_surface_nodes(mdl.mesh), probe=nothing,
                         contact::Bool=false, cap::Real=10.0, partial_patch::Real=10.0,
-                        interior::Symbol=:poisson, β_table::Real=0.0)
+                        interior::Symbol=:elastic, β_table::Real=0.0)
     interior in (:poisson, :elastic) ||
         throw(ArgumentError("interior must be :poisson or :elastic, got $interior"))
     isempty(nodes) && throw(ArgumentError("no candidate nodes"))
