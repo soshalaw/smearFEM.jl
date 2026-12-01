@@ -2701,3 +2701,38 @@ Branch `occlusion-fill` (worktree `.worktrees/occlusion-fill`, off features/volu
   review fixes, which added 3 fill checks). Level-1 review (Claude agent; opencode had no model): PASS, 3 minor, all fixed.
 - **Worktree setup:** copy the main checkout's `Manifest.toml` into a new worktree (untracked), or precompile fails
   ("Package Parameters is required but does not seem to be installed").
+
+## 2026-12-01 (later) — Volume fill revised after the owner's review of the illustration
+
+The owner reviewed the step-by-step illustration (artifact "Occlusion fill", claude.ai) and changed step 1 and the
+indentor; spec amended (status note at its top, §2, §3, parameters, risks). Built on `occlusion-fill`.
+- **Camera matching along the normal** (`_corridor_visibility`): the owner's objection to the closest gated point
+  in a patch: on a vertical wall a nearby parallel surface off to the side can be closest and agree in normal
+  without being the match. Search x ± t n̂, |t| ≤ `cap` (10 mm), lateral ≤ the voxel size; the nearest same-facing
+  crossing (n̂·n_c > 0, NaN skipped) decides: gate → v = 1 onto its plane, gate fails → 0.5. The owner rejected a
+  band-width parameter L. One `inrange` ball (radius max(hypot(cap, Δ), √3·partial/2)) serves the corridor and the
+  partial patch.
+- **Partial patch** (owner's idea): no corridor crossing but any crossing (any normal) in a 10 mm cube → 0.5, so a
+  hidden region's rim steps measured → in between → prediction. Replaces `_grow!` (removed) and the dropped idea
+  "v = 0 next to v = 1 → in between". `_patch_matches` lost its `nearest` output (only `_grow!` used it).
+- **Indentor only in contact**, push-out included (owner: with the flag off the FE mesh decides; the spec's "push-out,
+  always" is reversed). In contact: unmatched nodes inside the probe → v = 1 onto it (owner: "nodes inside the
+  indentor still considered as seen"); the rest the old 5 mm patch test against the probe. **Open:** how the probe's
+  contact surface is decided (options: corridor to the probe with reach 2.5 or 10 mm, measured contact line, overlap
+  only); owner: "Let's leave as is and see how things test out".
+- `volume_update!`: new keyword `partial_patch=10.0` (0 = off); `cap` is now the reach along the normal and must be
+  > 0 (0 used to switch growth off).
+- **Tests:** `test/volume_fill_test.jl` 72 (corridor unit tests on synthetic points: off-line ledge, width, both
+  directions, reach, far side, NaN normal, gate fail, cube corner; on the mesh: same v = 1 set as
+  `volume_correspondences` with u within 0.02 mm (neighbouring crossing), hidden band, hand band 1 → 0.5 → 0, reach,
+  probe inside rule, cameras lead inside the probe, contact off leaves the prediction inside the probe).
+- **Numbers** (same observed Tet2 case as the first build: 2662 nodes, 1037 candidates, field 0.5 mm wider, top 1 mm
+  lower, probe 2 mm in, contact on; quiet machine): 781 v = 1, 256 in between, 0 v = 0; min mean ratio 0.377.
+  Poisson 120 ms warm (was 66 ms): visibility 80 ms, of it zero_crossings 29, so the corridor search ~51 ms
+  (~1200–1900 crossings per node in the 10 mm ball at Δ 0.5); diffusion + push-out 12, Laplace 16, normals 11.
+  Cheaper search if needed (not built): query a small ball first (a corridor crossing with |t| ≤ r_small found
+  there is the nearest), the big ball only for nodes without one.
+- **Tests after the review:** 73 fill checks; `Pkg.test()` 98 323 pass + the 5 known failures. Level-1 review (Claude
+  agent; opencode could not reach its models from the sandbox): PASS, 3 minor (untested √3 term of the search
+  radius → test added; test lines > 110 → wrapped; keep `test/cylinder/` mesh cache out of commits). Code commit
+  6f5b526 on `occlusion-fill`, not pushed.

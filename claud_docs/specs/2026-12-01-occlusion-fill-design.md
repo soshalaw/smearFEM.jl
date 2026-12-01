@@ -1,7 +1,11 @@
 # Filling occluded surface at the volume update — design
 
 2026-12-01. Status: approved by the owner (2026-12-01: "I think we have everything now"); builder check done, its
-questions answered here or by the owner. Next: the implementation plan.
+questions answered here or by the owner. Built on branch `occlusion-fill`.
+**Revised 2026-12-01 (later), owner, after the illustration** (artifact "Occlusion fill"): camera matching along the
+node's normal instead of the patch, a partial-observation patch instead of patch growth (§2); the indentor only while
+in contact, push-out included (§3). The probe's own matching (patch test) is left as it is until it has been tested
+(owner: "Let's leave as is and see how things test out").
 Conversation: Claude Code session of 2026-11-30/12-01 (owner's notes on a visibility parameter, then the decisions
 quoted below).
 
@@ -102,14 +106,32 @@ constraint as today.
 Owner: "looking at voxels with observed surfaces in the patch. If there is no surface it is 0; if we have a point
 to surface match where the normal gate passes then it is 1; the rest would be between 0 and 1."
 
-The patch is the one of `GatedClosestPointCost` (a cube of edge `patch` or a ball of `radius` centred on the node;
-both stay available, to be compared), the crossings are `zero_crossings(φ_s, grid)`:
+The crossings are `zero_crossings(φ_s, grid)`.
 
-| Node's patch holds | v | Target displacement u_obs |
+**Search along the normal (revised, owner).** Owner, on the closest gated point in a patch: "If the point is matched
+with a vertical wall there could be a point that is closest since that agrees with the normals but still that could
+not be the match. We need to confine the search direction somehow", then "it should be x ± t n", "we could do a
+patch along the normal so a narrow corridor". The owner rejected a band-width parameter L. So the search region of
+node x with outward normal n̂ is the corridor x ± t n̂: crossings c with |t| ≤ cap, t = n̂·(c − x), and a lateral
+distance ‖(c − x) − t n̂‖ ≤ w, the voxel size Δ (Claude's call: about one crossing per Δ² of surface, so the
+corridor holds a few). Of these, the one with the smallest |t| whose normal faces the same way (n̂·n_c > 0) is the
+node's crossing; one facing away is the far side of the body and is skipped, as is a NaN normal.
+
+| Node's corridor holds | v | Target displacement u_obs |
 |---|---|---|
-| no crossing | 0 | none: the node stays at the FE prediction (owner: "no info is available on this") |
-| a crossing that passes the normal gate (the existing `_gated_pairs` pairing) | 1 | onto the plane through the crossing, along its normal: d = n_c·(c − x), u_obs = d n_c (as `volume_correspondences`) |
-| crossings, none passing the gate | in between (0 < v < 1) | none of its own: the diffusion alone places it (owner, 2026-12-01: "the crossing is determined by the diffusion step") |
+| a same-facing crossing that passes the normal gate | 1 | onto the plane through the crossing, along its normal: d = n_c·(c − x), u_obs = d n_c (as `volume_correspondences`) |
+| a same-facing crossing that fails the gate | in between (0 < v < 1) | none of its own: the diffusion alone places it (owner, 2026-12-01: "the crossing is determined by the diffusion step") |
+| none, but a crossing within the partial patch (a cube of edge 10 mm centred on the node) | in between | none: partly observed, the diffusion places it (owner: "this can trigger a search in a 5x5x5 / 10x10x10 patch for neighboring points if there are surfaces then v = 0.5") |
+| none at all | 0 | none: the node stays at the FE prediction (owner: "no info is available on this") |
+
+The gate's angle is the one of `GatedClosestPointCost` (5°); its patch is no longer used for the cameras here. The
+partial patch makes a node next to a hidden region (behind a hand, say) in between, so the surface goes from the
+measured surface to the prediction over one ring of nodes instead of a step. It replaces an earlier idea of making
+a v = 0 node next to a v = 1 node in between (dropped).
+
+*Superseded by the corridor (kept for the record):* the first version used the patch of `GatedClosestPointCost`
+(no crossing: 0; gated closest crossing: 1; crossings, none gated: in between), grown up to a cap where φ_s at the
+node was defined (below).
 
 Owner, on the edge of a hidden region: "the 5x5x5 patch would potentially see a part of the observed surface
 but fail the normal gate. A point like this should get a non-zero v and be updated from diffusion to get a smooth
@@ -117,8 +139,9 @@ surface." The value of an in-between v does not enter the fill, since the diffus
 label (Claude's note: if it should matter later, it could weight how strongly a node follows its seen neighbours
 against the prediction).
 
-**Growing the patch (owner, 2026-12-01: "if 5x5x5 does not give a definitive decision we can increase the patch and
-test, but this should be done efficiently").** The case: the prediction has drifted further from the measured
+**Growing the patch (superseded: the corridor's reach `cap`, 10 mm, covers this case; owner, 2026-12-01: "if 5x5x5
+does not give a definitive decision we can increase the patch and test, but this should be done efficiently").**
+The case: the prediction has drifted further from the measured
 surface than the patch reaches, so the patch holds no crossing although the cameras measured that piece of surface.
 Held at v = 0 the node would stay in the wrong place, which is what the volume update exists to correct. Rule
 (Claude's call on how):
@@ -137,9 +160,18 @@ Held at v = 0 the node would stay in the wrong place, which is what the volume u
 
 ### 3. The indentor
 
+**Only while in contact (revised, owner: "proposed indentor is considered only if the contact flag is on").** With
+the flag off the indentor plays no part at all, push-out included: a node the prediction put inside the indentor
+stays there, since nothing measured says otherwise (owner, on where to push it: "this should be defined by the fem
+mesh").
+
+**Inside the indentor (revised, owner: "nodes inside the indentor still considered as seen because we can match
+them with the indentor surface").** In contact, a node the cameras did not match (v < 1 after §2) that lies inside
+the probe gets v = 1 and u_obs onto the probe surface (the same inside test as the push-out below).
+
 **Contact (owner, 2026-12-01).** While the contact flag of the step is 1 (|F| above perception's threshold), the
 probe surface at its measured pose is one more observed surface: nodes the cameras did not match (v < 1 after
-§2) run the same patch test against points on the probe surface, with the probe's outward normal reversed for the
+§2) and not inside the probe run the patch test of `GatedClosestPointCost` against points on the probe surface, with the probe's outward normal reversed for the
 gate (the material's outward normal faces into the probe). A gated match gives v = 1 with u_obs onto the probe
 surface; probe surface in the patch without a gated match makes the node in between. Cameras lead: a node already matched to a
 crossing keeps that match (§2.5's "the camera leads"). φ_s is fused from depth masked by the material mask, so
@@ -156,14 +188,20 @@ than the probe retracts, "the force experienced by the probe is zero or in the o
 means the material sticks to the probe, so the flag stays |F|-based, either direction (Claude's call; the owner can
 restrict it to a push).
 
-**Push-out, always.** After the diffusion (§4), every free-surface node whose new position x + u lies inside the
+**Which part of the probe is the contact surface (open, owner 2026-12-01: "Let's leave as is and see how things
+test out").** It is not decided explicitly: the nodes inside the probe, plus those whose 5 mm patch reaches the probe
+with normals within 5°, plus the push-out, so the prediction, the patch and the gate decide it. Options discussed:
+the camera corridor along the normal to the probe (reach 2.5 or 10 mm), a measured contact line from seen crossings
+next to the probe, or overlap only. Left as is until tested.
+
+**Push-out, while in contact (revised: was "always").** After the diffusion (§4), every free-surface node whose new position x + u lies inside the
 probe gets u_obs onto the probe surface and v = 1, and the diffusion is solved again with these fixed. Moving
 neighbours can put other nodes inside, so this repeats until no node is inside, at most 5 rounds, with a warning
 naming the count if some remain (Claude's call). This is §2.5's "the probe only prevents penetration", and it
 stops a filled region being pushed into the probe.
 
-Contact flag 0 or −1 (unknown), or no probe pose (NaN until OptiTrack is recorded): only the push-out step, and
-without a pose not even that.
+Contact flag 0 or −1 (unknown), or no probe pose (NaN until OptiTrack is recorded): the probe is not used (revised:
+the first version still pushed out with the flag off).
 
 ### 4. Diffusion of the displacement
 
@@ -211,9 +249,9 @@ stay out of it.
 
 ## Parameters (all [not decided], tuned by trial and error)
 
-Patch edge or radius and `max_angle_deg` (shared with the cost: 5 mm, 5°); the cap of the grown
-patch (start at μ, 10 mm); perception's contact threshold (open since 2026-10-23); the density of probe-surface
-points for the patch test.
+`max_angle_deg` (shared with the cost: 5°); the corridor's reach `cap` along the normal (start at μ, 10 mm) and its
+width (the voxel size); the partial patch (a 10 mm cube); the patch edge or radius for the probe's patch test (shared
+with the cost: 5 mm); perception's contact threshold (open since 2026-10-23); the density of probe-surface points.
 
 ## Constraints
 
@@ -240,14 +278,18 @@ points for the patch test.
 - Nodes on both the table and the free surface (the rim): they get both constraints, as `volume_update!` already
   handles.
 - Regression: with the same candidate nodes as a `volume_correspondences` call and every one of them matched
-  (v = 1), the fill must return the same nodes, normals and d.
+  (v = 1), the fill must return the same nodes, and the same d up to the corridor picking a neighbouring crossing
+  (the closest gated one in the patch before the revision).
 
 ## Risks to check on data
 
-- The seam is smooth only if a hidden node's patch reaches the seen surface: node spacing (~3.3 mm on a 6.7 mm
-  Tet2 mesh, inferred) plus |d| against the cube's ±2.5 mm; the 5 mm ball reaches further. Check element quality
-  at hole edges.
+- The seam is smooth only if a hidden node's partial patch reaches the seen surface: node spacing (~3.3 mm on a
+  6.7 mm Tet2 mesh, inferred) plus |d| against the cube's ±5 mm. Check element quality at hole edges.
+- The corridor holds a crossing only if the surface is sampled within one voxel of the node's normal line; on
+  sparse or noisy crossings a seen node can come out in between. Check the count of v = 1 nodes on data.
 - With contact on, a part of the footprint that has truly lifted off but is within the patch with agreeing normals
-  is pulled back onto the probe.
+  is pulled back onto the probe; a prediction more than 2.5 mm too deep under the probe is not pulled up (the
+  contact surface is open, §3).
+- With contact off, nodes the prediction put inside the probe stay inside (owner's choice: the FE mesh decides).
 - The frictionless table with radial normals leaves the rotation about z free (known, `volume_update!`
   docstring); unchanged by this design.

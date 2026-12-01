@@ -164,11 +164,14 @@ index n (not the paper's within-window j; windows, fixed or sliding, are maps fr
 ## Volume fill for occlusions (2026-12-01) — branch `occlusion-fill`, not merged
 
 The volume update in the owner's four steps (spec `claud_docs/specs/2026-12-01-occlusion-fill-design.md`, approved):
-`volume_update!(mdl, field; gate, nodes, probe, contact, cap=10.0, interior=:poisson)` in
-`src/optimization/volume_fill.jl` gives each candidate free-surface node a visibility v from the cost's patch test
-(1 gated match, 0 nothing measured, 0.5 in between), grows the patch up to `cap` only where φ_s at the node is
-defined, counts the probe as observed while `contact`, diffuses the displacement into the in-between nodes, pushes
-nodes out of the probe, and moves the interior by a Laplace solve (`:elastic` = the old solve, for comparison).
+`volume_update!(mdl, field; gate, nodes, probe, contact, cap=10.0, partial_patch=10.0, interior=:poisson)` in
+`src/optimization/volume_fill.jl`. Revised the same day after the owner's review of the illustration: each candidate
+free-surface node gets a visibility v from a search ALONG ITS NORMAL (`_corridor_visibility`: corridor x ± t n̂,
+|t| ≤ `cap`, one voxel wide; the nearest same-facing crossing decides: gate passes → 1, fails → 0.5; no crossing but
+surface in a 10 mm cube → 0.5; else 0). The probe is used ONLY while `contact` (step 1 and push-out): nodes inside
+it → v = 1 onto it, the rest the old patch test (owner: leave as is, see how it tests). Then the displacement is
+diffused into the in-between nodes, nodes pushed out of the probe (contact only), and the interior moved by a
+Laplace solve (`:elastic` = the old solve, for comparison). `_grow!` is gone.
 The old 4-argument `volume_update!` and the estimation cost are unchanged. Worktree `.worktrees/occlusion-fill`;
 details, numbers and gotchas: memory.md 2026-12-01. Ground truth for the indentor render (contact flag from the
 overlap, dough minus indentor): smearPerception branch `indentor-gt`.
