@@ -2697,6 +2697,7 @@ Branch `occlusion-fill` (worktree `.worktrees/occlusion-fill`, off features/volu
   timing there included building its cached system on a fresh mesh, not comparable). First call ~9 s (compile).
   Speed-up left open: a `PerceptionStep` already carries the crossings (`points`, `normals`); using them would save
   the 45 ms.
-- **Tests:** `test/volume_fill_test.jl` (44, in runtests.jl); `Pkg.test()` 98 294 pass + the 5 known failures.
+- **Tests:** `test/volume_fill_test.jl` (47, in runtests.jl); `Pkg.test()` 98 294 pass + the 5 known failures (before the
+  review fixes, which added 3 fill checks). Level-1 review (Claude agent; opencode had no model): PASS, 3 minor, all fixed.
 - **Worktree setup:** copy the main checkout's `Manifest.toml` into a new worktree (untracked), or precompile fails
   ("Package Parameters is required but does not seem to be installed").
