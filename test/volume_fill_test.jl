@@ -67,6 +67,12 @@ end
             @test maximum(abs.(vec(sum(u_obs[1:2, on] .* radial; dims=1)) .- 6.0)) < 0.05
             v0, _ = visibility(mesh, side, f; cap=0.0)
             @test all(v0 .== 0)
+            # the ball patch grows the same way, by its radius
+            ball = GatedClosestPointCost(; radius=5.0, max_angle_deg=5.0)
+            n̂ = smearFEM._boundary_normals(mesh, X, side)
+            vb, ub = smearFEM._visibility(ball, X[:, side], n̂, f, nothing, false, 10.0)
+            @test all(vb[on] .== 1) && maximum(abs.(ub[:, on] - u_obs[:, on])) < 0.05
+            @test all(smearFEM._visibility(ball, X[:, side], n̂, f, nothing, false, 5.9)[1] .== 0)
         end
 
         @testset "no growth where nothing was measured" begin
@@ -230,6 +236,7 @@ end
             b = volume_update!(model(), f; gate, nodes=vcat(nodes, nodes[1:5]))
             @test a.u == b.u && a.nodes == b.nodes
             @test_throws ArgumentError volume_update!(mdl, f; gate, nodes, interior=:other)
+            @test_throws ArgumentError volume_update!(mdl, f; gate, nodes=Int[])
         end
 
         @testset "observed Tet2 mesh: free-surface nodes by default" begin

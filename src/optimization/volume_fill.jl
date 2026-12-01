@@ -159,7 +159,9 @@ end
     _inside_probe(probe, points) -> (; inside, push)
 
 Which `points` (3 × n) lie inside the probe (`(; points, normals)`, outward normals, world frame): behind the
-tangent plane of the closest probe sample. `push` moves each inside point onto that plane (0 elsewhere).
+tangent plane of the closest probe sample. `push` moves each inside point onto that plane (0 elsewhere). The
+samples must be dense: on a convex patch a point up to ~s²/(2R) outside (spacing s, radius R; 0.04 mm at 2 mm
+on R 15) counts as inside and is pushed by that much.
 """
 function _inside_probe(probe, points::AbstractMatrix{Float64})
     nearest, _ = nn(KDTree(probe.points), points)
@@ -168,8 +170,8 @@ function _inside_probe(probe, points::AbstractMatrix{Float64})
     for i in axes(points, 2)
         j = nearest[i]
         δ = _onto_plane(view(points, :, i), view(probe.points, :, j), view(probe.normals, :, j))
-        # the plane is ahead of the point along the outward normal: the point is inside (beyond round-off,
-        # or a node already pushed onto the plane counts as inside again)
+        # the plane is ahead of the point along the outward normal: the point is inside (by more than
+        # round-off, else a node already pushed onto the plane would count as inside again)
         if dot(δ, view(probe.normals, :, j)) > _INSIDE_TOL * norm(view(probe.normals, :, j))
             inside[i] = true
             push[:, i] = δ
@@ -255,6 +257,7 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
                         contact::Bool=false, cap::Real=10.0, interior::Symbol=:poisson, β_table::Real=0.0)
     interior in (:poisson, :elastic) ||
         throw(ArgumentError("interior must be :poisson or :elastic, got $interior"))
+    isempty(nodes) && throw(ArgumentError("no candidate nodes"))
     mesh = mdl.mesh
     nN::Int = mesh.nNodes
     X::Matrix{Float64} = mesh.NodeList
