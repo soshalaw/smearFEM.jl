@@ -1,6 +1,7 @@
 # Filling occluded surface at the volume update — design
 
-2026-12-01. Status: for the owner's approval (builder check done; its questions answered here or by the owner).
+2026-12-01. Status: approved by the owner (2026-12-01: "I think we have everything now"); builder check done, its
+questions answered here or by the owner. Next: the implementation plan.
 Conversation: Claude Code session of 2026-11-30/12-01 (owner's notes on a visibility parameter, then the decisions
 quoted below).
 
