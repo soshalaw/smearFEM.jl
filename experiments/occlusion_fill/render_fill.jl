@@ -103,6 +103,17 @@ function step_measures(mdl, r, groups, step, X_before, probe, checks, seconds, c
             ms=1e3 * seconds)
 end
 
+# Untimed: the first call of volume_update! compiles it (seconds), so it runs once on a copy of the model,
+# without and with contact, and every timed step is a steady one (run A and B alike).
+function _warm_up(mdl, recon, probe_samples)
+    pressed = something(findfirst(s -> s.contact == 1, recon.steps), 2)
+    for (step, contact) in ((recon.steps[2], false), (recon.steps[pressed], true))
+        volume_update!(deepcopy(mdl), (; phi=step.phi, recon.grid); gate=GATE,
+                       probe=(; probe_samples..., pose=step.probe_pose), contact, cap=CAP,
+                       partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR)
+    end
+end
+
 """
     run_fill(mesh, recon; probe_samples, use_contact, frames=SECTION_FRAMES) -> (; rows, snapshots)
 
@@ -116,6 +127,7 @@ function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_
     mdl = LinearElasticity(; mesh=deepcopy(mesh), λ, μ)
     checks = (; ΔN=BasisFunctionCache(mdl.mesh).ΔN, Gs=smearFEM._tet2_jacobian_gradients())
     nodes = unique(vec(mdl.mesh.IEN_free))            # volume_update!'s default candidates, same order
+    _warm_up(mdl, recon, probe_samples)
     smearFEM._interior_solver(mdl, nodes; interior=:elastic, β_table=0.0)   # first factorization, untimed
     rows = NamedTuple[]
     snapshots = Dict{Int,NamedTuple}()
@@ -155,7 +167,7 @@ function step0_report(mesh; floor=QUALITY_FLOOR)
     on_boundary[vec(mesh.IEN_free)] .= true
     on_boundary[vec(mesh.IEN_bottom)] .= true
     flat = [e for e in axes(mesh.IEN, 2) if all(on_boundary[mesh.IEN[1:4, e]])]
-    low = findall(<(floor), q)
+    low = findall(m -> !(m >= floor), q)              # NaN (non-finite nodes) counts too
     worst(es) = isempty(es) ? "none" :
                 "worst $(round(minimum(q[es]), digits=3)) (element $(es[argmin(q[es])]))"
     @info "step-0 mesh: $(length(low)) elements below the floor $floor, $(worst(low)); $(length(flat)) " *
@@ -166,8 +178,9 @@ end
 """
     timing_summary(ms; budget=BUDGET_MS) -> NamedTuple
 
-Time per step against the budget of one perception step: the first step (it includes compilation) and the
-median, 95th percentile and maximum over all steps, and how many steps took longer than `budget` ms.
+Time per step against the budget of one perception step: the first step and the median, 95th percentile and
+maximum over all steps, and how many steps took longer than `budget` ms (`run_fill` compiles and factorizes
+before its timed loop, so the first step is a steady one too).
 """
 timing_summary(ms; budget=BUDGET_MS) =
     (; steps=length(ms), first_ms=first(ms), median_ms=median(ms), p95_ms=quantile(ms, 0.95),
