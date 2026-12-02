@@ -12,8 +12,8 @@ function _simulate_contours(model::Stokes, scene::SqueezeFlow, conditions::Condi
     μ_list, _, _, pos3D, _, _, grad3D = simulate(model, scene, conditions)
     if _point_dim(obs) == 3
         side = model.mesh_u.side_nodes
-        bf = BasisFunctionCache(model.mesh_x)
-        frames = [(; points=x[:, side], normals=_side_normals(model, x, bf)) for x in pos3D]
+        faces = _boundary_faces(model.mesh_x)
+        frames = [(; points=x[:, side], normals=_side_normals(model, x, faces)) for x in pos3D]
         return μ_list, frames, AbstractArray[g[:, side, :] for g in grad3D]
     end
     simBorderPts, gradList, _ = project_contours(model, pos3D, conditions; grad3D=grad3D)
@@ -23,43 +23,9 @@ end
 # 2 for contours, 3 for surface points.
 _point_dim(obs::AbstractVector) = size(_as_points(first(obs)), 1)
 
-# Outward unit normals of the Stokes model's side-surface nodes (see `_boundary_normals`).
-_side_normals(model::Stokes, X::AbstractMatrix, bf::BasisFunctionCache=BasisFunctionCache(model.mesh_x)) =
-    _boundary_normals(model.mesh_x, X, model.mesh_u.side_nodes, bf)
-
-"""
-    _boundary_normals(mesh, X, nodes, bf=BasisFunctionCache(mesh)) -> Matrix{Float64}
-
-Outward unit normals (3 × length(nodes)) of boundary nodes at node positions `X` (3 × nNodes):
-the direction of ∂V/∂x at each node, since moving a boundary node outward grows the volume. Needs
-only the volume elements, so it works for every mesh type, structured or Gmsh, without face lists.
-"""
-function _boundary_normals(mesh::AbstractMeshgrid, X::AbstractMatrix, nodes::AbstractVector{Int},
-                           bf::BasisFunctionCache=BasisFunctionCache(mesh))
-    IEN = mesh.IEN
-    ndim = size(X, 1)
-    dV = zeros(ndim, size(X, 2))
-    coords = zeros(ndim, size(IEN, 1))
-    J = zeros(ndim, ndim)
-    signed_volume = 0.0
-    for e in axes(IEN, 2)
-        for (a, n) in enumerate(view(IEN, :, e)), i in 1:ndim
-            coords[i, a] = X[i, n]
-        end
-        for gp in eachindex(bf.w)
-            mul!(J, coords, bf.ΔN[gp])
-            detJ = det(J)
-            signed_volume += bf.w[gp] * detJ
-            G = bf.w[gp] * detJ * inv(J)'           # ∂(det J)/∂x_a = det J · J⁻ᵀ ∇ξN_a
-            for (a, n) in enumerate(view(IEN, :, e))
-                dV[:, n] .+= G * view(bf.ΔN[gp], a, :)
-            end
-        end
-    end
-    # Gmsh meshes may come with det J < 0 throughout: the total's sign says which way is out.
-    nrm = sign(signed_volume) .* dV[:, nodes]
-    return nrm ./ sqrt.(sum(abs2, nrm; dims=1))
-end
+# Outward unit normals of the Stokes model's side-surface nodes (`node_normals.jl`).
+_side_normals(model::Stokes, X::AbstractMatrix, faces=_boundary_faces(model.mesh_x)) =
+    _node_normals(X, model.mesh_x.IEN, faces, model.mesh_u.side_nodes)
 
 """
     _armijo_line_search(model, scene, conditions, obsBorderPts, θ_prev, p_damped, ∂d_prev, cost_prev; c=1e-4, max_backtracks=10, outliers=Int[], penalty, ∇penalty)

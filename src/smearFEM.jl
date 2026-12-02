@@ -89,6 +89,7 @@ include("solver/stokes_setup.jl")
 include("solver/run_example.jl")
 
 include("optimization/cost_functions.jl")
+include("optimization/node_normals.jl")
 include("optimization/smearOptimize.jl")
 include("optimization/volume_correspondences.jl")
 include("optimization/volume_fill.jl")
