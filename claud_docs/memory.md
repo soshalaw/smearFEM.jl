@@ -3045,3 +3045,6 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
   mask erosion unchanged from the v9 plan. 17 tests. After: built guard reproduces scratch meshes to 1e-9 mm; erosion
   k check; runs A/B into `fill_guard/`; STL test; ParaView screenshots. Out: sliver fix, P3–P5, step-0-geometry
   interior (~20 ms/step less, different result), corridor speed, GC, SAM 3 (0.3 s/image).
+- **Owner's go, 2026-12-02 (night): "Yes for both. For 2, let's leave this as proposed now and visit back later; note
+  this as a todo."** Build plan v23 approved (5 tasks, 17 tests). **TODO (owner): revisit what "faster than real time"
+  means** — for now one perception step, 0.1 s: fill median < 60 ms, p95 < 100 ms, first step and pauses reported.
