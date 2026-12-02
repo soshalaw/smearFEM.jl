@@ -429,7 +429,9 @@ end
 
         @testset "the guard's arguments" begin
             hex = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ)
-            @test_throws r"Tet2" volume_update!(hex, field_r(25.5); gate, nodes=side_of(hex.mesh.NodeList))
+            on_hex() = volume_update!(hex, field_r(25.5); gate, nodes=side_of(hex.mesh.NodeList))
+            @test_throws ArgumentError on_hex()
+            @test_throws r"Tet2" on_hex()
             @test_throws ArgumentError volume_update!(model(), field_r(25.5); gate, quality_floor=1.0)
             @test_throws ArgumentError volume_update!(model(), field_r(25.5); gate, quality_floor=-0.1)
             @test_throws ArgumentError volume_update!(model(), field_r(25.5); gate, guard_rounds=-1)
@@ -451,7 +453,7 @@ end
             @test smearFEM._orientation([-1.0, 1.0, 1.0] .* X, IEN, Gq) == -smearFEM._orientation(X, IEN, Gq)
             q_only = zeros(ne)
             smearFEM._element_quality!(q_only, nothing, Y, IEN, Gq, Gs, smearFEM._orientation(Y, IEN, Gq))
-            @test q_only == quality(Y).q || maximum(abs.(q_only - quality(Y).q)) < 1e-12
+            @test maximum(abs.(q_only - quality(Y).q)) < 1e-12
             bytes(q, qs, Z, IEN, Gq, Gs, o) = @allocated smearFEM._element_quality!(q, qs, Z, IEN, Gq, Gs, o)
             bytes(q, qs, Y, IEN, Gq, Gs, 1.0)
             @test bytes(q, qs, Y, IEN, Gq, Gs, 1.0) == 0

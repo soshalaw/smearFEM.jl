@@ -461,11 +461,11 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
     solve = _interior_solver(mdl, nodes; interior, β_table)
     if guard
         Gq = get_volume_basis_functions(mesh)[2]
-        (; u, guard) = _guarded_interior(X, mesh.IEN, nodes, u_surface, solve, Gq; quality_floor,
-                                         rounds=guard_rounds)
+        u, report = _guarded_interior(X, mesh.IEN, nodes, u_surface, solve, Gq; quality_floor,
+                                      rounds=guard_rounds)
     else
-        u, guard = solve(u_surface), nothing
+        u, report = solve(u_surface), nothing
     end
     mesh.NodeList = X + u           # a new array: callers may hold the old one
-    return (; u, nodes, v, guard)
+    return (; u, nodes, v, guard=report)
 end
