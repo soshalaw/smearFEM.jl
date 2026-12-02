@@ -228,7 +228,7 @@ function main(args)
         res = run_fill(mesh, recon; probe_samples, use_contact)
         CSV.write(joinpath(out_dir, "run_$name.csv"), res.rows)
         flag = use_contact ? "contact from perception" : "contact forced off"
-        for (n, snap) in sort(collect(res.snapshots))
+        for (n, snap) in sort(collect(res.snapshots); by=first)
             plot_section(snap, mesh, probe_samples, x_c; slab=0.5 * recon.grid.delta,
                          title="run $name ($flag), step $n, x = $(round(x_c, digits=1)) mm",
                          path=joinpath(out_dir, "section_$(name)_$(lpad(n, 3, '0')).png"))
