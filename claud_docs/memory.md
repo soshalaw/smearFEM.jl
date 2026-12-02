@@ -2900,3 +2900,15 @@ https://claude.ai/artifact/J6s8dh5dk2LzM6gto3invm. Depth correction off (a rende
   STL (curved +0.20 %, straight −0.83 %, Gmsh plain −1.05 % against open3d's 166 779 mm³), −0.18 % on the render.
   Gmsh's own Tet10 is straight (`SecondOrderLinear = 1`). Possible later step P1b [not decided]: after the fill, seen
   surface mid-nodes to the observed surface with `_curve_boundary!`'s flip check (exists for step 0).
+
+- 2026-12-02 (night, later), owner chose S1 for the fill (after P1, a whole-surface fit with an identity map to the
+  volume mesh): seen surface nodes on springs (weight α·deg toward their crossing) instead of pins in `_diffuse`'s
+  Laplacian over nodes that share an element; the volume solve unchanged. Scratch experiment (`fill_variants.jl`,
+  `s1_fill.jl`, `s1_trace.jl`; control α = ∞ reproduced today's mesh to 0.0 mm on every mesh and run). S1 keeps the
+  volume and fit (STL still 20 steps: −0.16 % / +0.03 % as today, P1 −1.02 / −0.99 %; render gap median ≤ 0.03 mm,
+  P1 0.06–0.12) but does NOT stop folds alone: 3118-node plain mesh folds at step 94 for α ≥ 1 (a seen mid-node's
+  crossing asks 1.07 mm while its corners move ≤ 0.16; α = 1 passes 0.58), α = 0.3 at 113 (A) / through (B) but −0.84 %
+  volume on the conform mesh in run A; the 3415-node mesh folds element 1766, a Gmsh sliver (quality 0.13 at step 0,
+  4 corners on the surface), at step 29–32 for every α. P1 passes 3118 A/B and 3415 B, folds 3415 A at 50. Conform
+  (2809) and run (3322) meshes pass every variant. Proposed (plan page v13): S1 α = 1 + a per-element guard (that
+  element's surface mid-nodes to midpoints, then halve its corners' moves) + P3/conform; awaiting the owner.
