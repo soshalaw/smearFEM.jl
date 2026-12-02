@@ -64,22 +64,20 @@ _max(x) = isempty(x) ? NaN : maximum(x)
 _p95(x) = isempty(x) ? NaN : quantile(x, 0.95)
 
 """
-    step_measures(mdl, r, groups, step, X_before, probe, checks, seconds, contact) -> NamedTuple
+    step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, contact) -> NamedTuple
 
 One row of a run's table: the step's force and flags; the candidate nodes per group (`GROUPS`: how many, how
 far they moved); how far the camera-matched nodes end from the measured surface (`to_surface`); how many
 candidates end inside the indentor (NaN without a pose); the worst element and the elements inside out, at the
-quadrature points (`checks.ΔN`) and at the 14 points of the guard (`checks.Gs`: corners, mid-edges, quadrature
-points); what the guard did; the time of `volume_update!`.
+quadrature points and at the guard's 14 points (`quality`, from `element_checks`); what the guard did; the
+time of `volume_update!`.
 """
-function step_measures(mdl, r, groups, step, X_before, probe, checks, seconds, contact)
+function step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, contact)
     X = mdl.mesh.NodeList
     moved = vec(sqrt.(sum(abs2, X[:, r.nodes] - X_before[:, r.nodes]; dims=1)))
     gap = to_surface(step.points, step.normals, X[:, r.nodes[groups.camera]])
     world = smearFEM._probe_in_world(probe)
     inside = isnothing(world) ? NaN : Float64(count(smearFEM._inside_probe(world, X[:, r.nodes]).inside))
-    q = mesh_quality(X, mdl.mesh.IEN, checks.ΔN)
-    q14 = mesh_quality(X, mdl.mesh.IEN, checks.Gs)
     counts = NamedTuple(g => count(groups[g]) for (g, _, _) in GROUPS)
     move = NamedTuple(Symbol("moved_$(g)_$s") => f(moved[groups[g]])
                       for (g, _, _) in GROUPS for (s, f) in (("med", _median), ("max", _max)))
@@ -91,10 +89,10 @@ function step_measures(mdl, r, groups, step, X_before, probe, checks, seconds, c
             move...,
             camera_to_surface_med=_median(gap), camera_to_surface_p95=_p95(gap),
             inside_indentor=inside,
-            worst_mean_ratio=minimum(q.mean_ratio),
-            inverted=count(m -> !(m > 0), q.mean_ratio),       # NaN (non-finite nodes) counts too
-            worst_mean_ratio_14=minimum(q14.mean_ratio),
-            inverted_14=count(m -> !(m > 0), q14.mean_ratio),
+            worst_mean_ratio=minimum(quality.q),
+            inverted=count(m -> !(m > 0), quality.q),       # NaN (non-finite nodes) counts too
+            worst_mean_ratio_14=minimum(quality.q14),
+            inverted_14=count(m -> !(m > 0), quality.q14),
             guard_acted=length(r.guard.acted),
             guard_straightened=r.guard.straightened,
             guard_rounds=r.guard.rounds,
@@ -102,6 +100,29 @@ function step_measures(mdl, r, groups, step, X_before, probe, checks, seconds, c
             guard_unresolved=length(r.guard.unresolved),
             ms=1e3 * seconds)
 end
+
+# Each element's mean ratio at the quadrature points (`q`, the check the runs had) and at the guard's 14
+# points (`q14`: corners, mid-edges, quadrature points); ≤ 0 = inside out.
+element_checks(X, IEN, checks) = (; q=mesh_quality(X, IEN, checks.ΔN).mean_ratio,
+                                  q14=mesh_quality(X, IEN, checks.Gs).mean_ratio)
+
+# One step of the ParaView series (`write_series`): the positions; point data v (NaN off the candidates), this
+# step's move and the move since step 0; cell data the two checks and the guard's action (0 untouched, 1 acted
+# on, 2 still bad after its rounds).
+function _scene_step(X, X_before, X0, nodes, v, quality, guard)
+    v_all = fill(NaN, size(X, 2))
+    v_all[nodes] = v
+    action = zeros(Int, length(quality.q))
+    if !isnothing(guard)
+        action[guard.acted] .= 1
+        action[guard.unresolved] .= 2
+    end
+    return (; X=copy(X), v=v_all, move=X - X_before, since_0=X - X0, quality..., guard=action)
+end
+
+# The step's elements inside out at either check (NaN counts as inside out), one row each.
+_folds(n, quality) = [(; n, element=e, at_quadrature=!(quality.q[e] > 0), at_14=!(quality.q14[e] > 0))
+                      for e in eachindex(quality.q) if !(quality.q[e] > 0 && quality.q14[e] > 0)]
 
 # Untimed: the first call of volume_update! compiles it (seconds), so it runs once on a copy of the model,
 # without and with contact, and every timed step is a steady one (run A and B alike).
@@ -115,12 +136,14 @@ function _warm_up(mdl, recon, probe_samples)
 end
 
 """
-    run_fill(mesh, recon; probe_samples, use_contact, frames=SECTION_FRAMES) -> (; rows, snapshots)
+    run_fill(mesh, recon; probe_samples, use_contact, frames=SECTION_FRAMES)
+        -> (; rows, snapshots, scene, folds)
 
 Carry `mesh` (step 0's, not changed) through every later step of `recon` (`read_perception_steps`) with
 `volume_update!`; the contact flag is perception's when `use_contact`, else off. Stops at a step that inverts
 an element at its quadrature points or leaves a non-finite one (`@error`). `snapshots[n]` keeps the nodes,
-candidates, groups, crossings and probe pose of the `frames`.
+candidates, groups, crossings and probe pose of the `frames`; `scene` has one entry per step from step 0
+(`_scene_step`, for `write_series`), `folds` the elements inside out at either check.
 """
 function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_FRAMES)
     λ, μ = lame_parameters(1.0, 0.3)
@@ -131,6 +154,10 @@ function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_
     smearFEM._interior_solver(mdl, nodes; interior=:elastic, β_table=0.0)   # first factorization, untimed
     rows = NamedTuple[]
     snapshots = Dict{Int,NamedTuple}()
+    X0 = copy(mdl.mesh.NodeList)
+    quality = element_checks(X0, mdl.mesh.IEN, checks)
+    scene = [_scene_step(X0, X0, X0, nodes, fill(NaN, length(nodes)), quality, nothing)]
+    folds = _folds(recon.steps[1].n, quality)
     for step in recon.steps[2:end]
         X_before = copy(mdl.mesh.NodeList)
         field = (; phi=step.phi, recon.grid)
@@ -141,8 +168,11 @@ function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_
                                               partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR)
         r.nodes == nodes || error("volume_update! took other candidates than the free surface")
         groups = _groups(r.v, camera_v)
-        row = step_measures(mdl, r, groups, step, X_before, probe, checks, seconds, contact)
+        quality = element_checks(mdl.mesh.NodeList, mdl.mesh.IEN, checks)
+        row = step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, contact)
         push!(rows, row)
+        push!(scene, _scene_step(mdl.mesh.NodeList, X_before, X0, nodes, r.v, quality, r.guard))
+        append!(folds, _folds(step.n, quality))
         step.n in frames && (snapshots[step.n] = (; X=copy(mdl.mesh.NodeList), r.nodes, groups,
                                                     points=copy(step.points), pose=copy(step.probe_pose)))
         if row.inverted > 0
@@ -151,7 +181,26 @@ function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_
             break
         end
     end
-    return (; rows=DataFrame(rows), snapshots)
+    folds = isempty(folds) ? DataFrame(n=Int[], element=Int[], at_quadrature=Bool[], at_14=Bool[]) :
+                             DataFrame(folds)
+    return (; rows=DataFrame(rows), snapshots, scene, folds)
+end
+
+"""
+    write_series(dir, scene, steps, IEN)
+
+A run's ParaView series in `dir/vtkFiles/`: `fill.pvd` (the mesh per step, `scene` from `run_fill`) and
+`crossings.pvd` (the same steps' zero crossings and normals). Open them with `fill_view.py`.
+"""
+function write_series(dir, scene, steps, IEN)
+    ne = size(IEN, 2)
+    write_scene(dir, [s.X for s in scene], IEN, 3, nothing; element_shape=:Tet, basis_order=2, name="fill",
+                point_fields=(; v=[s.v for s in scene], move=[s.move for s in scene],
+                              move_since_0=[s.since_0 for s in scene]),
+                cell_fields=(; mean_ratio=[s.q for s in scene], mean_ratio_14=[s.q14 for s in scene],
+                             guard=[s.guard for s in scene], element=fill(collect(1:ne), length(scene))))
+    shown = steps[eachindex(scene)]                   # a stopped run has fewer steps than the recording
+    write_point_series(dir, [s.points for s in shown], [s.normals for s in shown])
 end
 
 """
@@ -286,6 +335,8 @@ function main(args)
     for (name, use_contact) in (("A", true), ("B", false))
         res = run_fill(mesh, recon; probe_samples, use_contact)
         CSV.write(joinpath(out_dir, "run_$name.csv"), res.rows)
+        CSV.write(joinpath(out_dir, "folds_$name.csv"), res.folds)
+        write_series(joinpath(out_dir, "series_$name"), res.scene, recon.steps, mesh.IEN)
         flag = use_contact ? "contact from perception" : "contact forced off"
         for (n, snap) in sort(collect(res.snapshots); by=first)
             plot_section(snap, mesh, probe_samples, x_c; slab=0.5 * recon.grid.delta,

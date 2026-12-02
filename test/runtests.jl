@@ -20,4 +20,5 @@ using Aqua
     include("volume_correspondences_test.jl")
     include("node_normals_test.jl")
     include("volume_fill_test.jl")
+    include("write_scene_test.jl")
 end
