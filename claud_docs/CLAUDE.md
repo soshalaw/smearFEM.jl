@@ -174,8 +174,10 @@ diffused into the in-between nodes, nodes pushed out of the probe (contact only)
 quasi-elastic solve (default since 950ed3d; owner: the Poisson math is not worked out, "a later step"; `:poisson`
 stays as an option, [not decided]). `_grow!` is gone.
 The old 4-argument `volume_update!` and the estimation cost are unchanged. Worktree `.worktrees/occlusion-fill`;
-details, numbers and gotchas: memory.md 2026-12-01. Ground truth for the indentor render (contact flag from the
-overlap, dough minus indentor): smearPerception branch `indentor-gt`.
+details, numbers and gotchas: memory.md 2026-12-01. Contact flag from the overlap for the indentor render:
+smearPerception branch `indentor-gt` (dough − indentor is NOT a ground truth, owner; behaviour only).
+On the indentor render (`experiments/occlusion_fill/render_fill.jl`, 29e810c) runs A and B stop at step 3: P2
+corner-node normals from ∂V/∂x are arbitrary on flat faces (memory.md 2026-12-02); face-normal fix awaits the owner.
 
 ## Initial mesh from φ_s (2026-10-31) — `src/fem/meshes/mesh_observed.jl`
 
@@ -518,6 +520,10 @@ the REPL) and may depend on packages beyond `Project.toml` (e.g. `CurveFit`, `Di
 scripts use `experiments/ParallelExecution.jl`'s memory-aware scheduler
 (`run_parallel_tasks(param_list, task; max_workers=-1, memory_per_task_mb=512.0)`) rather than
 plain `@threads`/`pmap`.
+
+## Review checks
+
+- Node normals on a P2 (Tet2) surface: check corner nodes on flat faces, not only mid-nodes; ∂V/∂x vanishes there.
 
 ## Known gotchas
 

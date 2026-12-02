@@ -2740,3 +2740,36 @@ indentor; spec amended (status note at its top, §2, §3, parameters, risks). Bu
   now test with elastic"). `interior=:elastic` is the default (950ed3d); `:poisson` (`_laplace_extend`) stays as an
   option, `[not decided]`; the Poisson-against-elastic comparison is out of the first experiment. Both give the same
   surface (every candidate is prescribed); they differ only inside. Fill tests 75 (2 pin the default).
+
+## 2026-12-02 — The fill on the indentor render stops at step 3: P2 corner-node normals are arbitrary on flat faces
+
+- **Driver:** `experiments/occlusion_fill/render_fill.jl` (29e810c on `occlusion-fill`, not pushed). Reads a
+  reconstruction h5 from smearPerception, builds the step-0 mesh (`mesh_from_field`, 3330 nodes, Tet2, 12 s), then
+  `volume_update!` at every step on the carried mesh. No prediction (owner: "Prediction is done later"). Run A uses
+  perception's contact flag, run B forces it off. Per step and per v group (1 / 0.5 / 0): node count, how far they
+  moved, distance of seen nodes to their crossing, nodes inside the indentor, worst element, time; CSV, plots and
+  cross-sections at frames 3, 12, 19, 40, 54, 108. Stops at the first inverted element.
+- **Both runs stop at step 3**, 2 mm before contact, so the flag plays no part. Node 621, a corner node on the top,
+  jumps 8.5 mm outward and down and inverts 4 elements. It had not moved at steps 1 and 2; its normal turned from up
+  to 109° off after step 1 moved its neighbours by at most 0.8 mm. With the wrong normal the corridor search passed
+  over the top (its crossings face up, 115° off) and took a wall crossing 8.5 mm away whose normal agreed.
+- **Cause:** `_boundary_normals` (`smearOptimize.jl:37`, shared with the estimation cost) takes a node's normal
+  from ∂V/∂x. For a P2 surface that derivative vanishes at corner nodes on a flat face: the corner's quadratic shape
+  function integrates to zero over a flat triangle; only the mid-nodes carry it. Measured on the top: 5·10⁻⁸ at the
+  38 corners against 10 at mid-nodes right after meshing (the direction still comes out up by chance); after step 1
+  under 0.01, and 37 of 38 corner normals are > 25° off vertical. Mid-node normals stay right. The estimation cost
+  has the same weak corners (unused there at present).
+- **Proposed fix, awaits the owner:** normals from the boundary faces (area-weighted face normals) in the shared
+  function. Tests proposed: (1) flat-topped P2 mesh with mid-nodes moved 0.05 mm, every top normal within 5° of up
+  (fails today, 37 of 38 corners); (2) cylinder, corner and mid-node normals vs the analytic outward normal on side
+  and top; (3) the fill on a field equal to the mesh's own surface, after such a perturbation, moves no node more
+  than one voxel. Then runs A and B again.
+- **For later:** with the 5° gate, 45–58 % of the surface nodes come out in between (v = 0.5) in steps 1–3 though the
+  cameras see this rigid dough almost everywhere (none unseen). Gate tuning (owner: by trial and error), after the
+  normals are fixed.
+- **Masks:** the box-prompt reconstruction (smearPerception `sam-box`) loses cameras over the whole bag; SAM 3's text
+  prompt fixes it there (smearPerception memory.md 2026-12-02). `recon_first5_box.h5` steps 0–4 are bit-identical to
+  `recon_box.h5`, so A and B were not rerun on it. Depth correction off (a render).
+- **Correction:** dough minus indentor is NOT a ground truth for indentor runs (owner). The `indentor-gt` branch and
+  the 2026-12-01 entries call it one; read "the overlap's contact flag and dough − indentor surface" as a reference
+  for behaviour only.
