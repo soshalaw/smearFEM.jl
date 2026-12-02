@@ -2939,3 +2939,50 @@ https://claude.ai/artifact/J6s8dh5dk2LzM6gto3invm. Depth correction off (a rende
   run; on the conform mesh S1 α ≤ 3 and P1 have none. Any guard must check det J at the nodes (or the exact Bézier
   bound, Johnen et al. 2013). Plan page v18, sections "how a fold happens" and "why springs do not stop it"; fact-checked
   (research-fact-checker; opencode 401), fixes applied.
+
+## 2026-12-02 (night) — The per-element guard tested in scratch; a viewer for the FE mesh (ParaView found)
+
+Owner: "I think guard makes sense." Tested in scratch only (session scratch `occlusion_fill/`: `fill_variants.jl`
+`guarded_interior!`, `s1_fill.jl` with `FILL_VARIANTS` and `GUARD_FLOOR`; log `guard_fill.log`). Nothing built.
+- **The guard:** after the fill and the interior solve, an element is bad when it is inside out at any of the 14
+  points of `_tet2_jacobian_gradients()` (corners, edge midpoints, quadrature points) or when its quadrature quality
+  (mean ratio) is below the floor 0.1 [not decided] and below its value before the step. Bad elements first get
+  their surface mid-nodes onto the midpoint of their edge's corners (proposed positions); still bad: the proposed
+  moves of their surface nodes are halved (s/2 down to 1/16, then 0 = undone), the interior solved again each round,
+  at most 8 rounds. Reuses the sample points and the halve-then-undo rule of `_conform_to_observations!`.
+- **Gotcha found:** in the first version an undo put the corners back but left straightened mid-nodes straight.
+  Element 1541 (3118, run A, today's fill, step 114) stayed inside out at corner 552 with all its surface nodes
+  undone (det J −8.32; `guard_quick.log`, `guard_watch.log`): it needs its curved edges. Now s scales each node's
+  whole proposed move, straightening included, so an undone element's surface nodes are exactly back (its interior
+  mid-node is re-solved); the same run then has no node fold, nothing left bad (`guard_quick2.log`, `guard_fill.log`).
+- **Results** (first fold step, quadrature / 10-node check, both at every step; runs A and B, 121 steps; STL still,
+  20): with the guard (today's fill, S1 α = 1 and 3 alike) no fold of either kind on the 3118, 2809 (conform) and
+  3322 meshes in both runs and on the STL; without it 3118 folds 94 / 1, 2809 A ✓ / 59, 3322 A ✓ / 51. The guard
+  acted in 2–17 steps there (straightening only except 3118 A: up to 5 rounds, 9–36 moves undone), never on the STL,
+  2809 B, 3322 B. **3415 (Gmsh sliver mesh), run A: not resolved** — 64–108 steps, all 8 rounds used in some steps,
+  205–477 moves undone, first inside out at a node at step 53–54 (elements 1515; 685, 1254), 19 / 26 / 136
+  element-steps still bad by the guard's test (α 3 / ∞ / 1). A node is undone after 5 rounds, so the round cap may
+  not be the cause. Run B on 3415: clean, straightening in 98–109 steps, worst held at the floor.
+- **Cost:** where both ran 121 steps (2809 A, 3322 A) gap p95 (0.685 / 1.61 / 1.574 mm) and volume (within
+  0.03 %) match at step 121, node positions don't (single coordinates up to 0.6–1.1 mm apart). 3415 has no unguarded
+  run past step 29; with the guard run A ends at gap p95 1.68 / 2.26 / 2.10 mm (today / α 1 / α 3) against run B
+  1.77–1.78, cause (undone moves or contact) not separated. Time: +20 to +55 % per step in all 12 pairs with the same
+  run without the guard, also where it never acted (the check costs, inferred); single runs, a repeat of 3118 A with
+  the guard took 257 against 82 ms/step (3×).
+- **Next, proposed (plan page v20, "#guard"):** trace 1515 on 3415 A (why the rounds don't fix it), then a build plan
+  S1 + guard (α, floor [not decided]) + conform at step 0, replacing P1. Awaiting the owner.
+- **Viewer:** owner asked to see the FE mesh deform through the update, from any angle and cut in half (suggested
+  Open3D), then: "paraview is installed in the laptop". Two installs: `/opt/ParaView` 5.13.2 (bin: paraview,
+  pvbatch, pvpython) and `~/ParaView` 6.2.0, neither on PATH; the GUI has `--script`; inside Claude's sandbox the GUI
+  cannot start (no display), pvbatch works. Crinkle clip keeps every cell with at least one node on the kept side, not
+  by its centre (5.13.2, one P2 tet, scratch `crinkle_test.py`; the fact-checker found it on a linear tet). `write_scene` (io.jl) writes curved P2 cells (VTK Lagrange tet, same node order)
+  as a PVD series but only one point field `p` and fixed file names (`timestep_i`, `displacement.pvd`). Proposed
+  (v20): extend `write_scene` with per-step point/cell fields and a series name, `write_point_series` for the
+  crossings, a series per run from `render_fill.jl` (v, moves, quality at quadrature points and nodes, guard action,
+  `folds_<run>.csv`), a pvpython setup script (`fill_view.py`: Crinkle clip, colour, Nonlinear Subdivision ≥ 2);
+  5 tests (ReadVTK.jl as a test-only dependency). Size estimate ~54 MB per run before compression (float64, 3118
+  nodes, 1766 elements, 121 steps). Open3D (`view_fe_mesh.py` + HDF5, ~13 MB) kept as option A. Awaiting the go.
+- **Level 1 fact check** (research-fact-checker; opencode exit 3, Spike 401): 12 findings, all verified and fixed on
+  page v21 (Crinkle rule, the second install, the 3415 A-vs-B comparison is not a guard cost, the fix's log predated
+  the code, time repeats 3× not 2×, "conform needed it least" unsupported, rounds/halving [not decided], first-fold
+  wording, α list, the mock's step, size bases).
