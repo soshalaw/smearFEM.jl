@@ -82,7 +82,7 @@ Not brought back: replicate statistics (analysis/experiment_tree.jl, statistical
 2D and 3D (2026-11-12, b254f7c, bb960eb, 83e8b1b): frames are 2 × n contours, 3 × n points, or objects with `points`
 and `normals` (`(; points, normals)`, a `PerceptionStep`). `fit_model` takes the 3D path when the observations are
 3D: side-surface nodes (`mesh_u.side_nodes`) with outward normals from ∂V/∂x (`_side_normals`, volume elements
-only, any mesh type), no camera. Divisors unchanged, so a 2D contour at z = 0 costs the same in 3D. SignedDistanceCost
+only, any mesh type; on branch `occlusion-fill` since 3a8706a from the boundary faces instead), no camera. Divisors unchanged, so a 2D contour at z = 0 costs the same in 3D. SignedDistanceCost
 removed (owner: never used). **Paper-2 estimation cost = `GatedClosestPointCost(; patch, max_angle_deg)`** (handoff
 §2.6): closest observed point inside a CUBE patch (`patch`, edge) or a BALL (`radius`) centred on the node, exactly
 one (owner: try a 5×5×5 mm patch and a 5 mm radius; the handoff had radius L; radius added the same day), kept only if normals agree within max_angle_deg (owner's start: 5 mm, 5°; tune by trial and error,
@@ -176,8 +176,13 @@ stays as an option, [not decided]). `_grow!` is gone.
 The old 4-argument `volume_update!` and the estimation cost are unchanged. Worktree `.worktrees/occlusion-fill`;
 details, numbers and gotchas: memory.md 2026-12-01. Contact flag from the overlap for the indentor render:
 smearPerception branch `indentor-gt` (dough − indentor is NOT a ground truth, owner; behaviour only).
-On the indentor render (`experiments/occlusion_fill/render_fill.jl`, 29e810c) runs A and B stop at step 3: P2
-corner-node normals from ∂V/∂x are arbitrary on flat faces (memory.md 2026-12-02); face-normal fix awaits the owner.
+Node normals (3a8706a, owner's method): `src/optimization/node_normals.jl`, its own file as part of the node-to-surface
+matching; each node's normal is the sum of the unit corner cross products of the boundary faces around it (faces that
+only one element has; each oriented away from its element's centre; equal weights), replacing ∂V/∂x, which vanishes at
+P2 corner nodes on flat faces. On the indentor render (`experiments/occlusion_fill/render_fill.jl`) with SAM 3's masks,
+runs A and B go through all 121 steps on the 3322-node mesh. But another Gmsh mesh of the same field (scratch folder)
+folds a surface sliver at step 29 (nothing in the fill guards against it), and after each press A and B no longer agree
+(memory.md 2026-12-02 later). Both await the owner.
 
 ## Initial mesh from φ_s (2026-10-31) — `src/fem/meshes/mesh_observed.jl`
 
@@ -524,6 +529,10 @@ plain `@threads`/`pmap`.
 ## Review checks
 
 - Node normals on a P2 (Tet2) surface: check corner nodes on flat faces, not only mid-nodes; ∂V/∂x vanishes there.
+- Code that indexes element tables by `volume_element_shape` must check `size(IEN, 1)`: the structured generators
+  build hexes when asked for `:Tet`.
+- A result on one observed mesh is checked on a second Gmsh mesh of the same field (another folder): a surface sliver
+  in one and not the other decided whether the fill ran through.
 
 ## Known gotchas
 

@@ -2773,3 +2773,55 @@ indentor; spec amended (status note at its top, §2, §3, parameters, risks). Bu
 - **Correction:** dough minus indentor is NOT a ground truth for indentor runs (owner). The `indentor-gt` branch and
   the 2026-12-01 entries call it one; read "the overlap's contact flag and dough − indentor surface" as a reference
   for behaviour only.
+
+## 2026-12-02 (later) — Normals from the boundary faces; runs A and B on SAM 3's masks go through; two findings
+
+- **Normals (owner's method, approved; 3a8706a on `occlusion-fill`, not pushed):** `src/optimization/node_normals.jl`,
+  its own file as part of the node-to-surface matching (owner: "getting normals should be its own function";
+  "this is a part of the node to surface matching step"). `_element_faces(shape, order)` (Tet: corners + P2 edge
+  nodes in `_basis_tet`'s order; Hex: nodes on the face's plane via `_HEX_LOCAL_NODES`); `_boundary_faces(mesh)`
+  (faces only one element has, keyed by sorted corners; ArgumentError when `size(IEN, 1)` does not fit the label:
+  the structured generators label hexes `:Tet`); `_node_normals(X, IEN, faces, nodes)` (each face's corner cross
+  product, triangle (c2−c1)×(c3−c1), quad the diagonals; unit; oriented away from its element's centre; summed per
+  node and normalised; ArgumentError for a node on no face); `_boundary_normals(mesh, X, nodes)` composes them.
+  `_side_normals` (Stokes 3D cost) builds the faces once per `_simulate_contours`. The ∂V/∂x version is gone.
+- **Equal weights, not area:** area weighting gave 5.15° on the coarse 12-element structured cylinder (unequal 36.8° /
+  26.6° spans; failed 4 old tests at the 5° gate); equal or angle weighting 2.58°.
+- **Tests** `test/node_normals_test.jl` (in runtests.jl before volume_fill_test.jl): four cylinders r 25 h 40 (Gmsh Tet
+  P1/P2 elem_size 10, structured Hex P1/P2 ne = 8; ne = 4 left only 2 nodes off the rims), boundary moved ≤ 0.05 mm,
+  nodes more than one element from a rim within 5° (worst Tet P1 0.95°, Tet P2 2.36°, Hex P1 0.71°, Hex P2 0.97°;
+  old code: Tet P2 179.6°); mirrored Tet P2 (old: 80.7°); the fill on its own surface moves < Δ (0.051 mm). Test 3
+  also passes on the old code (no jump at 0.05–0.8 mm in one synthetic step): a guard only. Pkg.test 98 331 pass +
+  the 5 known failures. Level 1: opencode exit 3 (Spike 401), code-task-reviewer: node-count check, message, line
+  wraps. Four more tests proposed (face counts of one Tet10/Hex27; two glued tets; the two errors; mirrored Hex P2).
+- **render_fill.jl crash after run A:** `sort(collect(dict))` on `Int => NamedTuple` pairs: Base's `isless(::Pair,
+  ::Pair)` uses `ifelse`, so it compares the values too, and matrices have no `isless`. b944865: `by=first`.
+- **Runs A and B on `recon_text.h5`** (smearPerception SAM 3 text prompt "orange play dough", depth correction off: a
+  render). Output `SMEAR-DataFiles/output/occlusion_fill/carreau5_rigid_top_py_my/fill_text2/` (`fill_text/` = the
+  crashed first try). Step-0 mesh 3322 nodes, 1905 Tet2, 9.5 s. Both 121 of 121 steps, 0 inverted; worst mean ratio
+  0.273 → 0.250 (A, step 116) / 0.263 (B, step 90); contact 42 steps (6–19, 48–61, 102–115); A 1–49 nodes on the
+  indentor, nodes inside it only at step 101 (3; force ~0, below 0.1 N); B up to 54 inside at 44 steps (18 of the 54
+  unseen at step 12); seen nodes p95 0.015–0.030 mm off the measured surface (by construction); 52 / 49 ms per step
+  median (~6 s a run + ~6 s compile); in between ~45 % (39–50 %).
+- **Finding: after a press A and B no longer agree** (steps without contact; the dough is rigid, both see the same):
+  surface nodes > 0.5 mm apart 34–40 after press 1, 67–76 after press 2, 111 at the end (49 > 1 mm; max 1.57 → 1.13,
+  3.11 → 2.11, 2.67 mm). After press 1 a pure slide along the surface (median 0.78, max 1.13 mm; normal part 0.00).
+  After press 3 half keep ≥ 0.3 mm along the normal; median offset from the measured surface 0.29 (A) vs 0.04 mm (B),
+  but p95 1.92 vs 3.05 mm: B leaves far nodes among them too, so the gap is not A's alone. Mechanism: a seen node is
+  moved onto its match's plane, which corrects only the normal part (measured); in-between nodes take their
+  neighbours' mean move, ~0 once those are back (inferred).
+- **Finding: the result depends on the mesh.** The same field meshed in a scratch folder (identical surface.msh and
+  .geo) gave 3415 nodes, 1940 Tet2, worst mean ratio 0.132 (vs 0.273; four-corner surface tets 38 vs 43). Both runs
+  then invert element 1766 at step 29 (no contact): a sliver with all four corners on the wall, worst at steps 27–29
+  (0.09, 0.074, −0.083), very likely the 0.132 one at step 0. The folding move: mid-node 1383, 0.17 mm inward along its
+  normal. Nothing in the fill guards against it.
+- In-between nodes sit p95 1.7–1.9 mm off the measured surface in both runs from step 1 (78 > 1 mm at step 1, 45 of
+  them within 3 mm of a rim, some in the top rim's bevel): the step-0 mesh and the 5° gate, not the fill over time.
+- Level 1 research check (research-fact-checker; opencode exit 3): 13 problems, all wording or selective figures, no
+  wrong number; fixed on the page. Its suggested check went into ~/.claude/review/research-checks.md.
+- Throwaway diagnostics in the session scratchpad `occlusion_fill/` (residual_offset.jl, step29.jl, slivers.jl,
+  dent_residue.jl, dent_split.jl); `fill_text2/residual_offset.csv` on the SSD.
+- **Awaiting the owner** (plan page https://claude.ai/artifact/J6s8dh5dk2LzM6gto3invm, v4): (1) slivers: halve and undo
+  inverting moves in the fill as `_conform_to_observations!` does (recommended), or a better step-0 mesh; (2) a normal
+  gate sweep 5/10/15/20° on A and B (recommended), or leave it; the four normals tests; the two sam-box tests; an
+  OPEN/CLOSE on SAM 3's mask; next: render the indentor run with the rig's ZED cameras.
