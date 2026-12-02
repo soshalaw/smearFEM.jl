@@ -2912,3 +2912,30 @@ https://claude.ai/artifact/J6s8dh5dk2LzM6gto3invm. Depth correction off (a rende
   4 corners on the surface), at step 29–32 for every α. P1 passes 3118 A/B and 3415 B, folds 3415 A at 50. Conform
   (2809) and run (3322) meshes pass every variant. Proposed (plan page v13): S1 α = 1 + a per-element guard (that
   element's surface mid-nodes to midpoints, then halve its corners' moves) + P3/conform; awaiting the owner.
+
+- 2026-12-02 (night, latest), owner asked whether the 3118 fold comes from the matching step. Traced (scratch
+  `fold_explain.jl`, element 1541, run B, step 94): yes. Mid-node 1345's own corridor match: at steps 90–93 its
+  crossings sit ~1 mm out (14–16° off at 93, gate fails, in between); at 94 the voxels around them are NaN and the
+  crossings left at the rim pass the 5° gate (2–4°) for that one step → seen, 1.07 mm; in between again from 95. Its
+  edge (4.92 mm) then leaves corner 549 40.5° off the chord (atan 4δ/L) and the element inverts along edge 549–552,
+  where its two surface faces meet (det J at 549 −141). Not a slow decay (`hinge_trace.jl`): det J along that edge held
+  at ~63–64 to step 83; at step 84 two of its nodes (corner 552, mid 1195) were matched 0.91/0.74 mm inward in one
+  step, which already inverted it at the nodes (det J −46.2, missed by the quadrature check) and left the faces at
+  178–179° (det J 1.6–3.9) from 85. The step-94 offset alone also folds the step-0 element (det J −89), so either jump
+  folds it on its own. S1 α = 1 / 0.3 does not prevent the step-84 event (α = 1: −7.7 at 85, −1.0 at 86; 4.2 / 1.9 at
+  93): springs on each step's move have no memory and do not see orientation (a mirrored thin element keeps its edge
+  lengths); only a det J barrier or a guard does. Counterfactual: the same step with 1345 kept in between leaves it
+  valid (min det J at its nodes 2.0). Putting
+  only 1345 back on its chord after the fill is not enough (corner 552 stays −8.6: the diffusion carried part of the
+  jump to its neighbour 1195). The rendered wall is rigid; why the field there is 1 mm out and then NaN is not traced.
+- **The runs' fold check misses corner folds** (`mesh_quality` samples quadrature points; see Known gotchas). Re-check
+  with det J at the 10 nodes as well (scratch: `mesh_quality` with Tet10 gradients at the nodes, `NODE_G` in
+  `fill_variants.jl`; `s1_fill_nodes.log`; quadrature results reproduce `s1_fill.log`): today's fill folds at a node in
+  6 of 8 render runs, 4 from step 1 (3118: element 900 inside out at a corner from step 1 to 93, quadrature quality
+  0.126); the run's own 3322 mesh in run A at step 51 for one step (elements 718, 1882 at corner 587, valid at 52), so
+  the earlier "runs A/B through 121 steps, 0 inverted" holds only at the quadrature points. STL still field: none.
+  S1 delays node folds (3415: step 1/3/7/15–16 for α 10/3/1/0.3) and removes the conform mesh's at α ≤ 3, not the
+  3322 mesh's; P1 removes all but 3415 A (50) and 3118 A (1541 at 106, its interior mid-node). No variant passes every
+  run; on the conform mesh S1 α ≤ 3 and P1 have none. Any guard must check det J at the nodes (or the exact Bézier
+  bound, Johnen et al. 2013). Plan page v18, sections "how a fold happens" and "why springs do not stop it"; fact-checked
+  (research-fact-checker; opencode 401), fixes applied.

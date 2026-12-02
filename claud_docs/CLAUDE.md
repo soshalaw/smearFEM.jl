@@ -547,6 +547,10 @@ plain `@threads`/`pmap`.
 
 ## Known gotchas
 
+- **`mesh_quality` samples det J at the quadrature points only**, so on a curved P2 mesh it misses an element folded at
+  a corner (its docstring says so). The fill runs' "0 inverted" used it; with det J at the 10 nodes as well, today's
+  fill folds at a node in 6 of 8 render runs (2026-12-02, `memory.md`). Check fold claims with both.
+
 - **`mesh_from_field` deletes `observed.msh` in `out_dir` before meshing** (to make `_get_mesh_data` mesh again): never
   pass a folder whose mesh a run depends on; read an existing mesh with `_get_mesh_data(path; ...)` instead (2026-12-02).
 
