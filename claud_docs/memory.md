@@ -2996,3 +2996,41 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
   plan now: today's fill + guard + conform at step 0, replacing P1 (after tracing element 1515 on 3415 A). Plan page
   v22, restructured on the owner's request ("update the artifacts ... it is a mess now"): status and decisions on top,
   older sections as a closed record.
+
+## 2026-12-02 (night, later) — Owner's decisions on the guard build; element 1515 traced; fill + guard timing
+
+- **Owner:** "1. Paraview is good enough. 2. Replace 01 [read as: replace P1], 3. Sounds good. Keep in mind things
+  should be faster than realtime." So: ParaView viewer (option B); the build replaces P1 with the guard; guard settings
+  as tested (floor 0.1, ≤ 8 rounds, halve 4× then undo). Real time taken as the reconstruction's step, dt = 0.1 s
+  (`recon_text.h5` attribute `dt_ns`, 10 Hz) [not decided; asked on plan page v23].
+- **Trace of 1515** (3415-node Gmsh mesh `residual/mesh`, run A, today's fill + guard; scratch `guard_watch.jl`,
+  `trace_1515.log`, `sliver_check.jl`): 1515 is not a sliver (q0 0.80). Its neighbour 1766 is the mesh's only sliver
+  (q0 0.132, next worst 0.352), all four corners and 9 of 10 nodes on the surface; they share node 594. 1766 is bad at
+  every step from 1: straightening alone fixes it through step 48; from step 49 (second press, contact 48–61) the
+  guard undoes all 9 of its surface nodes every step. 594 lags the dent; 1515 starts each step flatter (q 0.80 → 0.50
+  before steps 49–53; det J at corner 551 after the guard 219, 152, 89, 9.1); step 53 halving 594 inverts it at 551
+  (−10.1), undoing all six of its surface nodes leaves −7.6 (its interior nodes are solved from the moves around it);
+  step 54 −19.6. Cause: a surface sliver that cannot follow any surface move; holding it pins the surface. Floor 0 or
+  0.05 instead of 0.1 makes 3415 A worse (190 / 225 element-steps unresolved vs 26, worst 0.035); 3118, 2809, 3322
+  unchanged (`guard_floor0.0.log`, `guard_floor0.05.log`). Fix ideas for later (not in the build): step-0 check for
+  elements with four surface corners below the floor; or undone nodes follow their element's mean move.
+- **Timing, fill + guard as tested** (scratch `guard_timing.jl`, `guard_speed.jl`; quiet laptop, -O3, 1 Julia thread,
+  BLAS 8; 121 steps after a warm-up on a copy): median 73/71 (3322 A/B), 61/58 (2809), 69/66 (3118), 130/125 ms
+  (3415); steps > 100 ms 8/2, 5/1, 18/6, 108/109 of 121. Median step 3322 B: interior 37 (assembly ~7, Pardiso
+  factorization ~17, one refined solve ~5.5; `interior_bench*.log`), check 12 (three `mesh_quality` passes; it
+  allocates), corridor 12, normals 3, crossings 3, fill 1. A guard round = another full interior solve + check (~50
+  ms). First step 183–283 ms (first factorization of the run's mesh); other ~200 ms spikes [inferred GC].
+- **Prototypes, same final mesh to ≤ 2.8e-14 mm:** fused allocation-free check (hand 3×3 det) 1.5–2.3 ms instead of
+  10–13; the step's factorization reused for the guard's rounds: guard work 10–11 instead of ~50 ms (3415). My first
+  solve was slower (42–54 ms) from a type instability (a function barrier fixes it; parts add up to ~31 ms). Keeping
+  the factorization across steps (refinement against an old factor, as `simulate`) was slower (41–62 ms): dropped.
+  Estimate after the build ~50–56 ms median on these meshes.
+- **Build plan proposed (plan page v23 "#build", awaiting the go):** (1) guard in `volume_update!(mdl, field; guard=true,
+  quality_floor=0.1, guard_rounds=8)` returning `guard` stats, Tet10 only (ArgumentError otherwise; Hex2 tests pass
+  guard=false), both interiors; (2) `_element_quality!` + factorize once per step (`_prescribed_system`,
+  `_solve_prescribed`; the estimation's `volume_update!(mdl, nodes, normals, d)` untouched; no state between steps);
+  (3) render_fill: conform=true at step 0 (P4 default stays open), step-0 sub-floor elements logged, guard stats, both
+  fold checks, timing summary, setup before the loop; (4) ParaView writer as the v20 viewer plan; (5) smearPerception
+  mask erosion unchanged from the v9 plan. 17 tests. After: built guard reproduces scratch meshes to 1e-9 mm; erosion
+  k check; runs A/B into `fill_guard/`; STL test; ParaView screenshots. Out: sliver fix, P3–P5, step-0-geometry
+  interior (~20 ms/step less, different result), corridor speed, GC, SAM 3 (0.3 s/image).
