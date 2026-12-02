@@ -197,6 +197,51 @@ function volume_update!(mdl::LinearElasticity, nodes::Vector{Int}, normals::Matr
     return u
 end
 
+# The volume update's pseudo-elastic solve with the unknowns P prescribed, factorized once so that the volume
+# fill's guard can solve again for other prescribed values at the cost of a solve. It lives on the mesh's
+# cached volume system: any other volume update on that mesh overwrites it.
+struct _PrescribedSystem
+    sys::ElasticSystem
+    KP::SparseMatrixCSC{Float64,Int}    # the prescribed columns of K before they became identity rows
+    P::Vector{Int}
+end
+
+"""
+    _prescribed_system(mdl, fixed; β_table=0.0) -> _PrescribedSystem
+
+Assemble the stiffness at the mesh's current nodes (table slip `β_table`, kPa/mm) and factorize it with the
+unknowns where `fixed` (length 3nNodes, unknown 3(a−1)+i = component i of node a) is true turned into identity
+rows. Unlike the 4-argument `volume_update!`, nodes are not rotated: every constraint here is a component.
+"""
+function _prescribed_system(mdl::LinearElasticity, fixed::AbstractVector{Bool}; β_table::Real=0.0)
+    mesh = mdl.mesh
+    X::Matrix{Float64} = mesh.NodeList
+    vs = _cached_volume_system(mesh)
+    sys, K = vs.sys, vs.sys.K
+    _assemble!(sys, X, mesh.IEN, mdl.λ, mdl.μ, β_table)
+    P = findall(fixed)
+    KP = K[:, P]
+    for c in P, p in K.colptr[c]:(K.colptr[c+1] - 1)
+        K.nzval[p] = 0.0
+        K.nzval[vs.mirror[p]] = 0.0
+    end
+    for c in P
+        K.nzval[vs.diag[c]] = 1.0
+    end
+    _refactor!(sys)
+    return _PrescribedSystem(sys, KP, P)
+end
+
+# The unknowns (3nNodes) with x[P] = g exactly, so a node prescribed 0 stays exactly where it was.
+function _solve_prescribed(ps::_PrescribedSystem, g::AbstractVector{Float64})
+    rhs = -(ps.KP * g)
+    rhs[ps.P] = g
+    x = zeros(length(rhs))
+    _refined_solve!(ps.sys, x, rhs; tol=STATE_TOL)
+    x[ps.P] = g
+    return x
+end
+
 # Scalar Laplacian K[a, b] = ∫ ∇N_a·∇N_b over the mesh at nodes X: the interior solve of the volume fill.
 function _laplacian(mesh::AbstractMeshgrid, X::Matrix{Float64})
     IEN::Matrix{Int} = mesh.IEN

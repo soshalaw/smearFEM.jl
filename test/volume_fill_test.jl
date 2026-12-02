@@ -265,9 +265,9 @@ end
                 mdl = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ)
                 nodes = free_of(mdl.mesh.NodeList)
                 V0 = volume(mdl.mesh)
-                r = volume_update!(mdl, f; gate, nodes, interior)
+                r = volume_update!(mdl, f; gate, nodes, interior, guard=false)
                 again = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ)
-                t = @elapsed volume_update!(again, f; gate, nodes, interior)
+                t = @elapsed volume_update!(again, f; gate, nodes, interior, guard=false)
                 results[interior] = (; r..., q=min_quality(mdl.mesh), dV=volume(mdl.mesh) / V0 - 1, t)
                 @test mdl.mesh.NodeList ≈ cylinder().NodeList + r.u
             end
@@ -286,7 +286,7 @@ end
             local_probe = sphere_samples([0.0, 0.0, 0.0], 15.0)
             run(probe; contact=true) = (mdl = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ);
                                         volume_update!(mdl, f; gate, nodes=free_of(mdl.mesh.NodeList), probe,
-                                                       contact))
+                                                       contact, guard=false))
             none = run(nothing)
             untracked = run((; local_probe..., pose=fill(NaN, 4, 4)))
             @test untracked.u == none.u && untracked.v == none.v
@@ -303,19 +303,20 @@ end
         @testset "candidate nodes and arguments" begin
             mdl = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ)
             f = field_r(25.5)
-            @test_throws ArgumentError volume_update!(mdl, f; gate)          # no IEN_free on this mesh
+            @test_throws ArgumentError volume_update!(mdl, f; gate, guard=false)   # no IEN_free on this mesh
             nodes = free_of(mdl.mesh.NodeList)
             model() = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ)
-            a = volume_update!(model(), f; gate, nodes)
-            b = volume_update!(model(), f; gate, nodes=vcat(nodes, nodes[1:5]))
+            a = volume_update!(model(), f; gate, nodes, guard=false)
+            b = volume_update!(model(), f; gate, nodes=vcat(nodes, nodes[1:5]), guard=false)
             @test a.u == b.u && a.nodes == b.nodes
             # the interior is the quasi-elastic solve by default (owner: Poisson later)
-            @test a.u == volume_update!(model(), f; gate, nodes, interior=:elastic).u
-            @test a.u != volume_update!(model(), f; gate, nodes, interior=:poisson).u
-            @test_throws ArgumentError volume_update!(mdl, f; gate, nodes, interior=:other)
-            @test_throws ArgumentError volume_update!(mdl, f; gate, nodes=Int[])
-            @test_throws ArgumentError volume_update!(mdl, f; gate, nodes, cap=0.0)
-            @test_throws ArgumentError volume_update!(mdl, f; gate, nodes, partial_patch=-1.0)
+            @test a.u == volume_update!(model(), f; gate, nodes, interior=:elastic, guard=false).u
+            @test a.u != volume_update!(model(), f; gate, nodes, interior=:poisson, guard=false).u
+            @test_throws ArgumentError volume_update!(mdl, f; gate, nodes, interior=:other, guard=false)
+            @test_throws ArgumentError volume_update!(mdl, f; gate, nodes=Int[], guard=false)
+            @test_throws ArgumentError volume_update!(mdl, f; gate, nodes, cap=0.0, guard=false)
+            @test_throws ArgumentError volume_update!(mdl, f; gate, nodes, partial_patch=-1.0,
+                                                       guard=false)
         end
 
         @testset "observed Tet2 mesh: free-surface nodes by default" begin
@@ -330,6 +331,149 @@ end
             side = r.nodes[(r.v .== 1) .& (2.0 .< X0[3, r.nodes] .< 38.0)]
             # marching cubes puts the nodes up to ~0.3 mm off r 25
             @test !isempty(side) && maximum(abs.(radial_move(X0, side, r.u[:, side]) .- 1.0)) < 0.4
+        end
+    end
+
+    @testset "the guard (Tet10)" begin
+        closed = test_field((x, y, z) -> max(hypot(x, y) - 25.0, z - 40.0), (-32.0, -32.0, -3.0),
+                            (32.0, 32.0, 46.0), 1.0)
+        mesh0 = mesh_from_field(closed.phi, closed.grid; table_z=0.0, elem_size=8.0)
+        X, IEN = mesh0.NodeList, mesh0.IEN
+        nodes = unique(vec(mesh0.IEN_free))
+        loc = Dict(a => k for (k, a) in enumerate(nodes))
+        Gq = smearFEM.get_volume_basis_functions(mesh0)[2]           # quadrature points
+        Gs = smearFEM._tet2_jacobian_gradients()                       # 4 corners, 6 mid-edges, 4 quadrature
+        quality(Y) = (q=mesh_quality(Y, IEN, Gq).mean_ratio, qs=mesh_quality(Y, IEN, Gs).mean_ratio)
+        model(Y=X) = (m = deepcopy(mesh0); m.NodeList = copy(Y); LinearElasticity(mesh=m, λ=λ, μ=μ))
+        solver(Y=X) = smearFEM._interior_solver(model(Y), nodes; interior=:elastic, β_table=0.0)
+        guarded(U, Y=X) = smearFEM._guarded_interior(Y, IEN, nodes, U, solver(Y), Gq; quality_floor=0.1,
+                                                     rounds=8)
+        with_node(a) = findall(e -> a in view(IEN, :, e), axes(IEN, 2))
+        # an edge (corner, mid-node, corner) whose three nodes all pass `keep`
+        function edge_where(keep)
+            for e in axes(IEN, 2), (ia, im, ib) in smearFEM._TET_EDGES
+                a, m, b = IEN[ia, e], IEN[im, e], IEN[ib, e]
+                keep(a) && keep(m) && keep(b) && return (a, m, b)
+            end
+        end
+        on_top(a) = haskey(loc, a) && X[3, a] > 39.0 && hypot(X[1, a], X[2, a]) < 15.0
+        inside(a) = !haskey(loc, a) && 10.0 < X[3, a] < 30.0 && hypot(X[1, a], X[2, a]) < 15.0
+        @test minimum(quality(X).qs) > 0.1
+
+        @testset "a mid-node moved past its edge: straightened" begin
+            a, m, b = edge_where(on_top)
+            U = zeros(3, length(nodes))
+            U[:, loc[m]] = 0.35 * (X[:, a] - X[:, b])     # to 0.15 of the edge from a: det J < 0 at a
+            q = quality(X + solver()(U))
+            @test all(q.qs[with_node(m)] .< 0) && all(q.q .> 0)    # the quadrature points miss it
+            r = guarded(U)
+            @test with_node(m) ⊆ r.guard.acted
+            @test all(quality(X + r.u).qs .> 0) && isempty(r.guard.unresolved)
+            @test X[:, m] + r.u[:, m] ≈ (X[:, a] + X[:, b]) / 2 atol=1e-12
+        end
+
+        @testset "a corner pushed through the cylinder: undone, the other moves stay" begin
+            corners = [a for a in nodes if on_top(a) && any(==(a), view(IEN, 1:4, :))]
+            c = corners[argmin([hypot(X[1, a], X[2, a]) for a in corners])]
+            U = zeros(3, length(nodes))
+            U[1, :] .= 0.5
+            U[:, loc[c]] = [0.0, 0.0, -150.0]
+            @test any(quality(X + solver()(U)).qs .<= 0)
+            r = guarded(U)
+            @test X[:, c] + r.u[:, c] == X[:, c]
+            @test all(quality(X + r.u).qs .> 0) && isempty(r.guard.unresolved) && r.guard.undone > 0
+            far = [k for (k, a) in enumerate(nodes) if norm(X[:, a] - X[:, c]) > 20.0]
+            @test r.u[:, nodes[far]] == U[:, far]
+        end
+
+        @testset "the floor: an element lowered below it is halved, one raised is left alone" begin
+            # the mesh squashed in x until its worst element is just above the floor ...
+            squashed(t) = (Y = copy(X); Y[1, :] .*= 1 - t; Y)
+            Y = squashed(maximum(t for t in 0.8:0.005:0.95 if minimum(quality(squashed(t)).q) > 0.1))
+            e = argmin(quality(Y).q)
+            own = [k for (k, a) in enumerate(nodes) if a in view(IEN, :, e)]
+            @test !isempty(own)
+            # ... then a step of its own surface nodes (≤ 0.15 mm) takes it below the floor
+            step = zeros(3, length(nodes))
+            step[1, own] = -0.02 * X[1, nodes[own]]
+            plain = solver(Y)(step)
+            q = quality(Y + plain)
+            @test findall(<(0.1), q.q) == [e] && all(q.qs .> 0)
+            r = guarded(step, Y)
+            @test e in r.guard.acted && r.guard.rounds >= 1 && isempty(r.guard.unresolved)
+            @test norm(r.u[:, nodes[own]]) < norm(step[:, own]) / 2
+            # from there back: every element is raised, the guard does nothing
+            Z = Y + plain
+            r = guarded(-step, Z)
+            @test isempty(r.guard.acted) && r.guard.rounds == 0 && r.u == solver(Z)(-step)
+        end
+
+        @testset "a field the guard never needs: guard=true gives guard=false's result" begin
+            out = test_field((x, y, z) -> max(hypot(x, y) - 26.0, z - 41.0), (-33.0, -33.0, -3.0),
+                             (33.0, 33.0, 47.0), 0.5)
+            fill_with(guard) = volume_update!(model(), out; gate, guard)
+            a, b = fill_with(true), fill_with(false)
+            @test isempty(a.guard.acted) && a.guard.rounds == 0 && isnothing(b.guard)
+            @test a.u == b.u && a.v == b.v && count(==(1.0), a.v) > length(a.v) / 2
+        end
+
+        @testset "an element the guard cannot fix: unresolved and warned" begin
+            a, m, b = edge_where(inside)
+            Y = copy(X)
+            Y[:, m] += 0.35 * (X[:, a] - X[:, b])          # an interior node: no candidate can fix it
+            bad = findall(<=(0), quality(Y).qs)
+            @test !isempty(bad)
+            r = @test_logs (:warn, r"guard") match_mode=:any guarded(zeros(3, length(nodes)), Y)
+            @test r.guard.rounds == 8 && r.guard.unresolved == bad && all(iszero, r.u)
+        end
+
+        @testset "the guard's arguments" begin
+            hex = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ)
+            @test_throws r"Tet2" volume_update!(hex, field_r(25.5); gate, nodes=side_of(hex.mesh.NodeList))
+            @test_throws ArgumentError volume_update!(model(), field_r(25.5); gate, quality_floor=1.0)
+            @test_throws ArgumentError volume_update!(model(), field_r(25.5); gate, quality_floor=-0.1)
+            @test_throws ArgumentError volume_update!(model(), field_r(25.5); gate, guard_rounds=-1)
+        end
+
+        @testset "_element_quality!: both checks in one pass, as mesh_quality" begin
+            a, m, b = edge_where(on_top)
+            Y = copy(X)
+            Y[:, m] += 0.35 * (X[:, a] - X[:, b])          # inside out at a corner
+            ne = size(IEN, 2)
+            q, qs = zeros(ne), zeros(ne)
+            for Z in (Y, [-1.0, 1.0, 1.0] .* Y)            # and mirrored: the other orientation
+                o = smearFEM._orientation(Z, IEN, Gq)
+                smearFEM._element_quality!(q, qs, Z, IEN, Gq, Gs, o)
+                ref = quality(Z)
+                @test maximum(abs.(q - ref.q)) < 1e-12 && maximum(abs.(qs - ref.qs)) < 1e-12
+                @test minimum(qs) < 0
+            end
+            @test smearFEM._orientation([-1.0, 1.0, 1.0] .* X, IEN, Gq) == -smearFEM._orientation(X, IEN, Gq)
+            q_only = zeros(ne)
+            smearFEM._element_quality!(q_only, nothing, Y, IEN, Gq, Gs, smearFEM._orientation(Y, IEN, Gq))
+            @test q_only == quality(Y).q || maximum(abs.(q_only - quality(Y).q)) < 1e-12
+            bytes(q, qs, Z, IEN, Gq, Gs, o) = @allocated smearFEM._element_quality!(q, qs, Z, IEN, Gq, Gs, o)
+            bytes(q, qs, Y, IEN, Gq, Gs, 1.0)
+            @test bytes(q, qs, Y, IEN, Gq, Gs, 1.0) == 0
+        end
+
+        @testset "the interior: two fills on one factorization, the old path's result" begin
+            mdl = model()
+            solve = smearFEM._interior_solver(mdl, nodes; interior=:elastic, β_table=0.0)
+            on_table = falses(size(X, 2))
+            on_table[unique(vec(mesh0.IEN_bottom))] .= true
+            smooth = reduce(hcat, [sin(x[2] / 7), cos(x[1] / 9), 0.3 * sin(x[3] / 5)]
+                                  for x in eachcol(X[:, nodes]))
+            for U in (0.5 * X[:, nodes] / 25, smooth)
+                u = solve(U)
+                c_nodes, c_normals, c_d = Int[], Vector{Float64}[], Float64[]
+                for (k, a) in enumerate(nodes), i in (on_table[a] ? (1, 2) : (1, 2, 3))
+                    push!(c_nodes, a); push!(c_normals, Float64.(1:3 .== i)); push!(c_d, U[i, k])
+                end
+                old = volume_update!(model(), c_nodes, reduce(hcat, c_normals), c_d)
+                @test maximum(abs.(u - old)) < 1e-10
+            end
+            @test mdl.mesh.NodeList == X                    # the solver does not move the mesh
         end
     end
 end

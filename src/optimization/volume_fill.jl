@@ -1,7 +1,7 @@
 # The volume update with hole filling (claud_docs/specs/2026-12-01-occlusion-fill-design.md), in the owner's
 # four steps: (1) a visibility v per free-surface node, from a search along its normal and, in contact, the
 # probe, (2) v = 1 nodes move onto their match and v = 0 nodes keep the prediction, (3) nodes in between are
-# filled by diffusing the displacement, (4) the interior follows.
+# filled by diffusing the displacement, (4) the interior follows; then the guard against inside-out elements.
 
 # v of a node with surface near it but no gated match: a label only, the diffusion places it.
 const _IN_BETWEEN = 0.5
@@ -239,19 +239,163 @@ function _probe_in_world(probe)
 end
 
 """
+    _interior_solver(mdl, nodes; interior, β_table) -> solve
+
+Step 4 as a function: `solve(U)` returns the displacement of every node (3 × nNodes) with the candidates
+`nodes` displaced by `U` (3 × length(nodes)) exactly and the table nodes' u_z = 0 (the table wins over the
+fill at the rim), the interior following at the mesh's current nodes, which it does not move. `:elastic` is
+the pseudo-elastic solve of `volume_update!(mdl, nodes, normals, d)` with every candidate fully prescribed,
+factorized here once, so each call costs one solve; `:poisson` solves Laplace's equation per component at
+every call.
+"""
+function _interior_solver(mdl::LinearElasticity, nodes::AbstractVector{Int}; interior::Symbol, β_table::Real)
+    mesh = mdl.mesh
+    nN::Int = mesh.nNodes
+    X::Matrix{Float64} = mesh.NodeList
+    table = unique(vec(mesh.IEN_bottom))
+    fixed = falses(3, nN)
+    fixed[:, nodes] .= true
+    fixed[3, table] .= true
+    function prescribed(U)
+        u = zeros(3, nN)
+        u[:, nodes] = U
+        u[3, table] .= 0.0
+        return u
+    end
+    interior == :poisson && return U -> _laplace_extend(mesh, X, prescribed(U), fixed)
+    ps = _prescribed_system(mdl, vec(fixed); β_table)
+    return U -> reshape(_solve_prescribed(ps, vec(prescribed(U))[ps.P]), 3, nN)
+end
+
+# det J and ‖J‖²_F of element e at one sample point, J = X_e G (G: the shape-function gradients there).
+@inline function _jacobian_det_norm(X::AbstractMatrix{Float64}, IEN::AbstractMatrix{Int}, e::Int,
+                                    G::Matrix{Float64})
+    j11 = j12 = j13 = j21 = j22 = j23 = j31 = j32 = j33 = 0.0
+    @inbounds for a in axes(G, 1)
+        n = IEN[a, e]
+        x, y, z = X[1, n], X[2, n], X[3, n]
+        g1, g2, g3 = G[a, 1], G[a, 2], G[a, 3]
+        j11 += x * g1; j12 += x * g2; j13 += x * g3
+        j21 += y * g1; j22 += y * g2; j23 += y * g3
+        j31 += z * g1; j32 += z * g2; j33 += z * g3
+    end
+    d = j11 * (j22 * j33 - j23 * j32) - j12 * (j21 * j33 - j23 * j31) + j13 * (j21 * j32 - j22 * j31)
+    f = j11^2 + j12^2 + j13^2 + j21^2 + j22^2 + j23^2 + j31^2 + j32^2 + j33^2
+    return d, f
+end
+
+# The mesh's orientation as `mesh_quality` takes it: +1 when det J summed over the quadrature points is ≥ 0.
+function _orientation(X::AbstractMatrix{Float64}, IEN::AbstractMatrix{Int}, Gq::Vector{Matrix{Float64}})
+    total = 0.0
+    for e in axes(IEN, 2), G in Gq
+        total += _jacobian_det_norm(X, IEN, e, G)[1]
+    end
+    return total >= 0 ? 1.0 : -1.0
+end
+
+"""
+    _element_quality!(q, qs, X, IEN, Gq, Gs, o) -> q
+
+Each element's worst signed mean ratio 3 det(J)^(2/3) / ‖J‖²_F (Knupp 2001) times the mesh's orientation `o`
+(`_orientation`), at the sample points `Gq` into `q` and, unless `qs` is `nothing`, at `Gs` into `qs`: the
+same numbers as `mesh_quality(X, IEN, G).mean_ratio`, both in one pass and without allocating (the guard
+checks every element after each solve).
+"""
+function _element_quality!(q::AbstractVector{Float64}, qs::Union{Nothing,AbstractVector{Float64}},
+                           X::AbstractMatrix{Float64}, IEN::AbstractMatrix{Int}, Gq::Vector{Matrix{Float64}},
+                           Gs::Vector{Matrix{Float64}}, o::Float64)
+    mean_ratio(e, G) = ((d, f) = _jacobian_det_norm(X, IEN, e, G); o * sign(d) * 3 * abs(d)^(2 / 3) / f)
+    for e in axes(IEN, 2)
+        q[e] = minimum(G -> mean_ratio(e, G), Gq)
+        isnothing(qs) || (qs[e] = minimum(G -> mean_ratio(e, G), Gs))
+    end
+    return q
+end
+
+"""
+    _guarded_interior(X, IEN, nodes, u_surface, solve, Gq; quality_floor, rounds) -> (; u, guard)
+
+The fill's guard (Tet10 meshes). `solve(U)` is `_interior_solver`'s: every node's displacement for the
+candidates' `U`. An element is bad when it is inside out at any of its 14 sample points (corners, mid-edges,
+quadrature points), or when its quality (mean ratio at the quadrature points `Gq`) is below `quality_floor`
+and below its value at `X`, before the step. When any is bad, the bad elements' candidate mid-nodes whose edge
+corners are candidates too go onto the midpoint of their corners' proposed positions. Then, while any element
+is bad, for at most `rounds` rounds, each candidate node of each bad element has its proposed move (the
+straightening included) halved, once per bad element it is in, down to 1/16, then undone: exactly where it was
+before the step. The interior is solved again after each change.
+
+Returns the displacement `u` and `guard = (; acted, straightened, rounds, undone, unresolved)`: the elements
+bad after the fill, the number of mid-nodes straightened, of halving rounds and of candidate nodes undone, and
+the elements still bad at the end (with a warning).
+"""
+function _guarded_interior(X::Matrix{Float64}, IEN::AbstractMatrix{Int}, nodes::AbstractVector{Int},
+                           u_surface::AbstractMatrix{Float64}, solve, Gq::Vector{Matrix{Float64}};
+                           quality_floor::Real, rounds::Int)
+    Gs = _tet2_jacobian_gradients()
+    ne = size(IEN, 2)
+    o = _orientation(X, IEN, Gq)
+    q_before = _element_quality!(zeros(ne), nothing, X, IEN, Gq, Gs, o)
+    q, qs = zeros(ne), zeros(ne)
+    function bad_elements(u)
+        _element_quality!(q, qs, X + u, IEN, Gq, Gs, o)
+        return findall(e -> !(qs[e] > 0) || (q[e] < quality_floor && q[e] < q_before[e]), 1:ne)
+    end
+
+    loc = Dict(a => k for (k, a) in enumerate(nodes))
+    s = ones(length(nodes))                    # each candidate's share of its proposed move
+    straight = Dict{Int,Tuple{Int,Int}}()      # straightened mid-node => its edge's corners
+    function moves()
+        U = copy(u_surface)
+        for (m, (a, b)) in straight
+            U[:, loc[m]] = (X[:, a] + u_surface[:, loc[a]] + X[:, b] + u_surface[:, loc[b]]) / 2 - X[:, m]
+        end
+        return U .* s'
+    end
+
+    u = solve(u_surface)
+    acted = bad_elements(u)
+    bad = acted
+    if !isempty(bad)
+        for e in bad, (ia, im, ib) in _TET_EDGES
+            a, m, b = IEN[ia, e], IEN[im, e], IEN[ib, e]
+            haskey(loc, m) && haskey(loc, a) && haskey(loc, b) && (straight[m] = (a, b))
+        end
+        u = solve(moves())
+        bad = bad_elements(u)
+    end
+    r = 0
+    while !isempty(bad) && r < rounds
+        r += 1
+        for e in bad, a in view(IEN, :, e)
+            k = get(loc, a, 0)
+            k == 0 && continue
+            s[k] = s[k] > 1 / 16 ? s[k] / 2 : 0.0
+        end
+        u = solve(moves())
+        bad = bad_elements(u)
+    end
+    isempty(bad) || @warn "volume fill guard: $(length(bad)) elements still inside out or below the " *
+                          "quality floor after $r rounds (elements $(first(bad, 10)))"
+    guard = (; acted, straightened=length(straight), rounds=r, undone=count(iszero, s), unresolved=bad)
+    return (; u, guard)
+end
+
+"""
     volume_update!(mdl::LinearElasticity, field; gate, nodes, probe=nothing, contact=false, cap=10.0,
-                   partial_patch=10.0, interior=:elastic, β_table=0.0) -> (; u, nodes, v)
+                   partial_patch=10.0, interior=:elastic, β_table=0.0, guard=true, quality_floor=0.1,
+                   guard_rounds=8) -> (; u, nodes, v, guard)
 
 Volume update of a window start with hole filling (owner's four steps, spec
-`claud_docs/specs/2026-12-01-occlusion-fill-design.md`): (1) each candidate node gets a visibility v from
-the field's zero crossings along its normal (1: the nearest same-facing crossing within `cap` passes the
-normal gate of `gate`; in between: it fails the gate, or there is none but surface lies within the partial
-patch; 0: nothing measured); while `contact`, a node the cameras did not match is matched to the probe (v =
-1 when inside it, else the patch test of `gate`); (2) v = 1 nodes move onto the plane through their match, v
-= 0 nodes keep the FE prediction; (3) in-between nodes take the mean displacement of their neighbours (one
-sparse solve), and, while `contact`, nodes that end inside the probe are pushed onto it; (4) the interior
-follows. Table nodes (`IEN_bottom`) keep u_z = 0. The estimation cost is not affected: it pairs only gated
-camera matches.
+`claud_docs/specs/2026-12-01-occlusion-fill-design.md`): (1) each candidate node gets a visibility v from the
+field's zero crossings along its normal (1: the nearest same-facing crossing within `cap` passes the normal
+gate of `gate`; in between: it fails the gate, or there is none but surface lies within the partial patch; 0:
+nothing measured); while `contact`, a node the cameras did not match is matched to the probe (v = 1 when
+inside it, else the patch test of `gate`); (2) v = 1 nodes move onto the plane through their match, v = 0
+nodes keep the FE prediction; (3) in-between nodes take the mean displacement of their neighbours (one sparse
+solve), and, while `contact`, nodes that end inside the probe are pushed onto it; (4) the interior follows.
+Table nodes (`IEN_bottom`) keep u_z = 0. With `guard`, moves that turn an element inside out or take it below
+the quality floor are straightened, halved or undone (`_guarded_interior`). The estimation cost is not
+affected: it pairs only gated camera matches.
 
 # Arguments
 - `mdl::LinearElasticity`: Model at its window-start geometry; its mesh is moved (`NodeList` replaced).
@@ -272,22 +416,40 @@ camera matches.
   every candidate fully prescribed) or `:poisson` (`[not decided]` a Laplace solve per component; its
   formulation is not worked out with the owner yet).
 - `β_table::Real`: Navier slip on the table for `:elastic`, in kPa/mm.
+- `guard::Bool`: Check every element after the interior solve, at its 10 nodes and 4 quadrature points
+  (`_guarded_interior`). Tet10 meshes only: any other element throws an `ArgumentError` (pass `false`).
+- `quality_floor::Real`: `[not decided]` The guard's floor on an element's mean ratio, in [0, 1): an element
+  the step takes below it, and below its value before the step, counts as bad.
+- `guard_rounds::Int`: `[not decided]` The guard's most halving rounds (≥ 0); 8 lets a node be halved four
+  times and then undone.
 
 # Returns
 - `u::Matrix{Float64}`: Nodal displacements (3 × nNodes).
 - `nodes::Vector{Int}`: The candidate nodes, unique.
 - `v::Vector{Float64}`: Visibility of each candidate after the push-out: 1, 0 or 0.5 (in between).
+- `guard`: `nothing` without the guard, else `(; acted, straightened, rounds, undone, unresolved)`: the
+  elements bad after the fill, the number of mid-nodes straightened, of halving rounds and of candidate nodes
+  undone, and the elements still bad at the end (a warning names them).
 """
 function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCost,
                         nodes::AbstractVector{Int}=_free_surface_nodes(mdl.mesh), probe=nothing,
                         contact::Bool=false, cap::Real=10.0, partial_patch::Real=10.0,
-                        interior::Symbol=:elastic, β_table::Real=0.0)
+                        interior::Symbol=:elastic, β_table::Real=0.0, guard::Bool=true,
+                        quality_floor::Real=0.1, guard_rounds::Int=8)
     interior in (:poisson, :elastic) ||
         throw(ArgumentError("interior must be :poisson or :elastic, got $interior"))
     isempty(nodes) && throw(ArgumentError("no candidate nodes"))
     cap > 0 || throw(ArgumentError("cap must be positive, got $cap"))
     partial_patch >= 0 || throw(ArgumentError("partial_patch must not be negative, got $partial_patch"))
     mesh = mdl.mesh
+    if guard
+        size(mesh.IEN, 1) == 10 ||
+            throw(ArgumentError("the guard needs a Tet2 (10-node) mesh, this one has " *
+                                "$(size(mesh.IEN, 1))-node elements: pass guard=false"))
+        0 <= quality_floor < 1 ||
+            throw(ArgumentError("quality_floor must be in [0, 1), got $quality_floor"))
+        guard_rounds >= 0 || throw(ArgumentError("guard_rounds must not be negative, got $guard_rounds"))
+    end
     nN::Int = mesh.nNodes
     X::Matrix{Float64} = mesh.NodeList
     nodes = unique(nodes)
@@ -296,24 +458,14 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
     v, u_obs = _visibility(gate, x, _boundary_normals(mesh, X, nodes), field, probe_world, cap, partial_patch)
     u_surface, v = _fill(_surface_neighbours(mesh.IEN, nodes), v, u_obs, x, probe_world)
 
-    table = unique(vec(mesh.IEN_bottom))
-    u = zeros(3, nN)
-    u[:, nodes] = u_surface
-    u[3, table] .= 0.0              # the table wins over the fill at the rim
-    if interior == :poisson
-        fixed = falses(3, nN)
-        fixed[:, nodes] .= true
-        fixed[3, table] .= true
-        u = _laplace_extend(mesh, X, u, fixed)
-        mesh.NodeList = X + u
+    solve = _interior_solver(mdl, nodes; interior, β_table)
+    if guard
+        Gq = get_volume_basis_functions(mesh)[2]
+        (; u, guard) = _guarded_interior(X, mesh.IEN, nodes, u_surface, solve, Gq; quality_floor,
+                                         rounds=guard_rounds)
     else
-        on_table = falses(nN)
-        on_table[table] .= true
-        c_nodes, c_normals, c_d = Int[], Vector{Float64}[], Float64[]
-        for a in nodes, i in (on_table[a] ? (1, 2) : (1, 2, 3))   # the table already holds u_z
-            push!(c_nodes, a); push!(c_normals, Float64.(1:3 .== i)); push!(c_d, u[i, a])
-        end
-        u = volume_update!(mdl, c_nodes, reduce(hcat, c_normals), c_d; β_table)
+        u, guard = solve(u_surface), nothing
     end
-    return (; u, nodes, v)
+    mesh.NodeList = X + u           # a new array: callers may hold the old one
+    return (; u, nodes, v, guard)
 end
