@@ -2832,3 +2832,50 @@ indentor; spec amended (status note at its top, §2, §3, parameters, risks). Bu
   step started on 1 665 265 nodes with 11 of 15 GB in use: stopped by hand. Cause not looked into (inferred:
   degenerate marching-cubes triangles in a sharp-edge patch; Carreau/5 meshed with conform at Δ 0.5). Conform moves
   boundary nodes only, so it would not remove four-corner slivers anyway.
+
+## 2026-12-02 (evening) — research: conform by default, and the folding elements (owner asked for proposals)
+
+Owner: "I would like it to conform by default and the sliver problem solved. Do a research on this and make
+proposals." Scratch experiments only (session scratchpad `occlusion_fill/`: fold_kind, straight_edges, thin_sheet,
+mesh_exp, sliver_origin, brim_slice, stl_field.py); no project code changed. Plan page v7:
+https://claude.ai/artifact/J6s8dh5dk2LzM6gto3invm. Depth correction off (a render).
+- **Folds come from P2 mid-nodes moved on their own, not from slivers.** Four folds classified (brim cut by a crude
+  cylinder test cut at every step): every folding element had all 4 corners on the surface and 2 faces on it (an edge
+  cap); in each a mid-node made the largest move (0.16–2.06 mm); three of the four were not slivers at step 0 (0.28,
+  0.43, 0.70; one 0.057). `volume_update!` matches every free-surface node, mid-nodes included, so it bends edges the
+  mesher made straight (`Mesh.SecondOrderLinear = 1`).
+- **Straight edges stop them** (scratch copy of the fill: only corners matched and filled, surface mid-nodes at their
+  edge midpoints via `_TET_EDGES`, elastic solve as now): folds stopped on 4 of 5 meshes that fold today; the 3415-node
+  mesh (worst 0.132 at step 0) still folds in run A at step 50. A quality-floor guard (after the solve, an element
+  below 0.1 that the step made worse halves its surface corners' moves, up to 4×, then holds them) carries it through
+  (worst 0.095, 280 halved, 44 held). Fit cost of straight edges: free nodes to crossings median 0.44–0.45 → 0.46–0.48 mm,
+  p95 within 0.07 mm at frames 3–121. Slightly faster (fewer searches). Tet10 straight-edge validity = the corner Tet4's
+  (affine map; standard, checked numerically by the research agent, not proved here).
+- **Conform fails in Gmsh because of thin sheets in the field.** SAM 3's mask fringe leaves sheets 1–2 voxels thick at
+  z 41–43 mm out to the grid's x edges, and a one-voxel skin 1–2 mm off the wall (z 15–41). They give 6 of 7 sharp-edge
+  patches handles (χ −4…−8, 2–3 loops); Gmsh's surface meshing of those is unstable. They are also what made Gmsh's mesh
+  folder dependent: with them removed the same mesh came out in three folders (render 2809 conform / 3118 plain nodes,
+  STL 4667 / 5650), 0.4–1.4 s.
+- **Thin-sheet filter (shape-general):** opening of the closed field's inside mask with a 3×3×3 cube
+  (ImageMorphology `opening`, `strel_box`), then give back removed voxels that touch the kept body
+  (`mask .& dilate(opened, box)`), then the largest piece. Render step 0: 1718 voxels removed (1568 beyond r 27.5),
+  all patches discs. Removes 0 voxels from an axis box, a box turned 45°, a box tilted 20°, a cylinder, the dough STL.
+  Dropped: the 6-neighbour (diamond) opening bevels edges 1–2 mm; the opening without give-back cuts 0.62 mm off a
+  turned box's edges and 961 voxels off the dough's own surface.
+- **Netgen is not in the system Gmsh:** `/usr/bin/gmsh` 4.12.1 errors "Netgen optimizer is not compiled in this
+  version of Gmsh" and writes no mesh with `Mesh.OptimizeNetgen = 1` (the research agent's Netgen numbers came from
+  pip gmsh 4.15.1).
+- The 0.057 sliver (conform, brim-cut field, folder two) came from Gmsh itself (0.057 before and after the conform
+  step). A conform step with corners only + the floor gained nothing (step-0 worst 0.263 vs 0.321 today): it stays.
+- Conform helps the fill's fit: p95 1.32–1.55 mm vs 1.66–2.15 mm with one patch, same medians. On the filtered plain
+  mesh today's fill still folds at step 94 (A and B); straight edges carry it (worst 0.068), the guard at 0.10.
+- Dough STL (`smearPerception/tools/test_objects/stl/dough_24112026.stl`) as a field: open3d signed distance on a 1 mm
+  grid (`stl_field.py`, scratch); after remove_duplicated_vertices it is watertight; meshes in 1.3–1.4 s, worst 0.386–0.407.
+- **Footgun:** `mesh_from_field` deletes `observed.msh` in `out_dir` before meshing. Passing the run's data folder
+  rebuilt (overwrote) `fill_text2/mesh/`; restored byte-identical from the scratch backup, the overwritten files moved
+  to `~/to_delete/.../fill_text2/mesh_brimcut_rebuild/`. Never pass a folder whose mesh you need.
+- **Proposed, awaiting the owner:** P1 straight edges in the fill; P2 floor guard (`quality_floor = 0.1`, [not
+  decided]) + a warning when Gmsh hands over an element below it; P3 the thin-sheet filter in `_close_field` (width 3
+  voxels, [not decided]); P4 `conform = true` by default (with P3); P5 a Gmsh time limit (coreutils `timeout`, 120 s
+  [not decided]) next to the prlimit cap; six tests; then runs A/B into `fill_conform/` and the owner's STL test (field
+  held still 20 steps; a sphere pressed 5 mm into the top over 10 steps and out).

@@ -182,7 +182,10 @@ only one element has; each oriented away from its element's centre; equal weight
 P2 corner nodes on flat faces. On the indentor render (`experiments/occlusion_fill/render_fill.jl`) with SAM 3's masks,
 runs A and B go through all 121 steps on the 3322-node mesh. But another Gmsh mesh of the same field (scratch folder)
 folds a surface sliver at step 29 (nothing in the fill guards against it), and after each press A and B no longer agree
-(memory.md 2026-12-02 later). Both await the owner.
+(memory.md 2026-12-02 later). Cause of the folds (2026-12-02 evening): the fill matches P2 mid-nodes on their own and
+bends edges; every fold seen was an edge cap (4 corners, 2 faces on the surface) folded by a mid-node. Proposed, not
+built: corners only + mid-nodes at edge midpoints, a quality-floor guard, the thin-sheet filter, conform on by default,
+a Gmsh time limit (memory.md 2026-12-02 evening; plan page v7). All await the owner.
 
 ## Initial mesh from φ_s (2026-10-31) — `src/fem/meshes/mesh_observed.jl`
 
@@ -260,7 +263,12 @@ bags put the specimen on the plate top (Carreau/5: 4.685 mm, perception's `table
   empty when off. 91–100 % of the interior tets come out identical on the camera-test shapes; the rest are at the
   lattice's border. General mesher only: the owner wants no shape-specific templates. The plate/indenter, and with it
   retiring observed_cylinder_tet.geo, is the next step. Details: memory.md 2026-11-20 (later).
-- **Gmsh's mesh can depend on the folder path** (2026-11-20). The conformed L-block's observed.msh differs between its
+- **Conform fails on fields with thin sheets** (2026-12-02): sheets 1–2 voxels thick (SAM 3's mask fringe) give the
+  sharp-edge patches handles and Gmsh's surface meshing hangs (323 s, 1.5 M invalid elements, 11 of 15 GB). A 3×3×3
+  opening with give-back removes them and nothing on clean shapes (proposed for `_close_field`, not built). The system
+  Gmsh 4.12.1 has no Netgen optimiser (`Mesh.OptimizeNetgen = 1` errors, no mesh).
+- **Gmsh's mesh can depend on the folder path** (2026-11-20; on the indentor render the thin sheets did it: without them
+  the same mesh came out in three folders, 2026-12-02). The conformed L-block's observed.msh differs between its
   data folder and any scratch folder (same .geo, same surface.msh bytes). Compare remade meshes with saved ones in the same
   folder, or compare against a run of the old template in the same folder.
 - Tests: `test/mesh_observed_test.jl` (43, incl. noisy fields; 104 on 2026-11-19 with sharp edges and conform; 121 on
@@ -533,8 +541,13 @@ plain `@threads`/`pmap`.
   build hexes when asked for `:Tet`.
 - A result on one observed mesh is checked on a second Gmsh mesh of the same field (another folder): a surface sliver
   in one and not the other decided whether the fill ran through.
+- A fold on a P2 mesh is traced to the node that moved (corner or mid-node) before it is called a sliver problem: the
+  folds blamed on slivers were mid-node moves, three of four on elements of quality 0.28–0.70.
 
 ## Known gotchas
+
+- **`mesh_from_field` deletes `observed.msh` in `out_dir` before meshing** (to make `_get_mesh_data` mesh again): never
+  pass a folder whose mesh a run depends on; read an existing mesh with `_get_mesh_data(path; ...)` instead (2026-12-02).
 
 - **Two mesh generators, chosen by the machine.** `_run_gmsh` (`src/io/gmsh_utils.jl`) uses the
   `gmsh` CLI when it is on PATH — the user's machine has `/usr/bin/gmsh` 4.12.1 — and otherwise
