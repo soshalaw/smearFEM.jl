@@ -2892,3 +2892,11 @@ https://claude.ai/artifact/J6s8dh5dk2LzM6gto3invm. Depth correction off (a rende
   depth (fusion takes every masked pixel's depth as surface, `view_distances`) along near-level rays from the low
   cameras (inferred). Options: erode the mask 1–2 px, or a depth-edge (flying-pixel) filter in mm; proposed test: fuse
   step 0 with each and count what the 3D filter still removes. OPEN/CLOSE cannot remove a thin edge band.
+
+- 2026-12-02 (night), owner chose P1 (straight surface edges in the fill) and a 1–2 px SAM mask erosion; build plan on
+  the plan page v9, awaiting go. Owner asked whether P1 loses the P2 advantage. Answer: the quadratic field inside
+  elements stays (shape functions unchanged; Stokes is Taylor–Hood, `models.jl`); the curved surface goes. Measured on
+  the conform step-0 meshes (`mesh_volume`, scratch `vol_chords.jl`): straight − curved = −1.03 % volume on the dough
+  STL (curved +0.20 %, straight −0.83 %, Gmsh plain −1.05 % against open3d's 166 779 mm³), −0.18 % on the render.
+  Gmsh's own Tet10 is straight (`SecondOrderLinear = 1`). Possible later step P1b [not decided]: after the fill, seen
+  surface mid-nodes to the observed surface with `_curve_boundary!`'s flip check (exists for step 0).
