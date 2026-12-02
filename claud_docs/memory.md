@@ -2879,3 +2879,16 @@ https://claude.ai/artifact/J6s8dh5dk2LzM6gto3invm. Depth correction off (a rende
   voxels, [not decided]); P4 `conform = true` by default (with P3); P5 a Gmsh time limit (coreutils `timeout`, 120 s
   [not decided]) next to the prlimit cap; six tests; then runs A/B into `fill_conform/` and the owner's STL test (field
   held still 20 steps; a sphere pressed 5 mm into the top over 10 steps and out).
+- **Corrections after the Level 1 fact check (research-fact-checker; opencode exit 3, Spike 401; 14 wording points, every
+  table number matched its log; plan page v8):** invalid elements on the same surface.msh and settings were 28 / 142
+  (one folder, two environments), 13 238 (another folder), 1 506 350 (the hung run), not "2 to 1.5 M"; "11 of 15 GB" was
+  the machine, seen, not logged (the Gmsh prlimit cap inside an 8 GB systemd scope is 4 GiB); the hang is one folder's
+  outcome; "961 voxels" = 2530 removed by the plain opening minus 1569 beyond r 27.5 (thin_sheet logs); conform vs one
+  patch p95 over the same seven frames is 1.07–1.55 vs 1.66–2.15 mm; the Tet10 straight-edge property was checked
+  numerically by the research agent only. The filter was tested after `_close_field`, so P3 puts it at its end.
+- **Owner asked whether cause 2 can be filtered at the SAM mask instead (P3′ on the page, not tested):** against the
+  render's true masks (`sam3_text_sweep.csv`, 488 camera-steps) SAM 3 adds a median of 300–490 px outside the dough per
+  camera and misses 690–890 px of 75–87 k, so it is no wide band; the sheets plausibly come from the silhouette pixels'
+  depth (fusion takes every masked pixel's depth as surface, `view_distances`) along near-level rays from the low
+  cameras (inferred). Options: erode the mask 1–2 px, or a depth-edge (flying-pixel) filter in mm; proposed test: fuse
+  step 0 with each and count what the 3D filter still removes. OPEN/CLOSE cannot remove a thin edge band.

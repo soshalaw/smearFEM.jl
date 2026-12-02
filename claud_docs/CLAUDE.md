@@ -264,7 +264,8 @@ bags put the specimen on the plate top (Carreau/5: 4.685 mm, perception's `table
   lattice's border. General mesher only: the owner wants no shape-specific templates. The plate/indenter, and with it
   retiring observed_cylinder_tet.geo, is the next step. Details: memory.md 2026-11-20 (later).
 - **Conform fails on fields with thin sheets** (2026-12-02): sheets 1–2 voxels thick (SAM 3's mask fringe) give the
-  sharp-edge patches handles and Gmsh's surface meshing hangs (323 s, 1.5 M invalid elements, 11 of 15 GB). A 3×3×3
+  sharp-edge patches handles and Gmsh's surface meshing is unstable (same input: 28 to 1.5 M invalid elements by folder
+  and environment; one run 323 s on the surfaces, then hung). A 3×3×3
   opening with give-back removes them and nothing on clean shapes (proposed for `_close_field`, not built). The system
   Gmsh 4.12.1 has no Netgen optimiser (`Mesh.OptimizeNetgen = 1` errors, no mesh).
 - **Gmsh's mesh can depend on the folder path** (2026-11-20; on the indentor render the thin sheets did it: without them
