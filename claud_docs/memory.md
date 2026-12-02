@@ -3006,14 +3006,19 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
 - **Trace of 1515** (3415-node Gmsh mesh `residual/mesh`, run A, today's fill + guard; scratch `guard_watch.jl`,
   `trace_1515.log`, `sliver_check.jl`): 1515 is not a sliver (q0 0.80). Its neighbour 1766 is the mesh's only sliver
   (q0 0.132, next worst 0.352), all four corners and 9 of 10 nodes on the surface; they share node 594. 1766 is bad at
-  every step from 1: straightening alone fixes it through step 48; from step 49 (second press, contact 48–61) the
+  43 of steps 1–48 (not 30, 31, 40–42): straightening alone fixes it there; from step 49 (second press, contact 48–61) the
   guard undoes all 9 of its surface nodes every step. 594 lags the dent; 1515 starts each step flatter (q 0.80 → 0.50
   before steps 49–53; det J at corner 551 after the guard 219, 152, 89, 9.1); step 53 halving 594 inverts it at 551
   (−10.1), undoing all six of its surface nodes leaves −7.6 (its interior nodes are solved from the moves around it);
-  step 54 −19.6. Cause: a surface sliver that cannot follow any surface move; holding it pins the surface. Floor 0 or
-  0.05 instead of 0.1 makes 3415 A worse (190 / 225 element-steps unresolved vs 26, worst 0.035); 3118, 2809, 3322
-  unchanged (`guard_floor0.0.log`, `guard_floor0.05.log`). Fix ideas for later (not in the build): step-0 check for
-  elements with four surface corners below the floor; or undone nodes follow their element's mean move.
+  step 54 −19.6. Cause [inferred from s and det J; the log has no positions]: a low-quality element lying in the surface that cannot
+  follow the surface's moves; holding it pins the surface. Elements with four corners on the free surface are common
+  (38–136 per mesh on all four meshes, `sliver_check.log`); 1766's quality sets it apart (0.132 vs worst 0.25–0.32 on
+  the others). Run A's other unresolved steps (26 element-steps at 23 steps, 53–121) are not traced. Floor 0 or
+  0.05 instead of 0.1 is not better on 3415 A (first node fold 54 vs 53, worst 0.035 vs 0.099; unresolved counts not
+  comparable since "bad" changes with the floor); 3118, 2809, 3322
+  unchanged (`guard_floor0.0.log`, `guard_floor0.05.log`). Fix ideas for later (not in the build): step-0 quality check
+  with a threshold above the floor (1766 is above 0.1; e.g. 0.2 [not decided]); or undone nodes follow their
+  element's mean move.
 - **Timing, fill + guard as tested** (scratch `guard_timing.jl`, `guard_speed.jl`; quiet laptop, -O3, 1 Julia thread,
   BLAS 8; 121 steps after a warm-up on a copy): median 73/71 (3322 A/B), 61/58 (2809), 69/66 (3118), 130/125 ms
   (3415); steps > 100 ms 8/2, 5/1, 18/6, 108/109 of 121. Median step 3322 B: interior 37 (assembly ~7, Pardiso
@@ -3024,7 +3029,13 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
   10–13; the step's factorization reused for the guard's rounds: guard work 10–11 instead of ~50 ms (3415). My first
   solve was slower (42–54 ms) from a type instability (a function barrier fixes it; parts add up to ~31 ms). Keeping
   the factorization across steps (refinement against an old factor, as `simulate`) was slower (41–62 ms): dropped.
-  Estimate after the build ~50–56 ms median on these meshes.
+  Estimate after the build ~50–58 ms median on these meshes (not measured end to end: the ~31 ms interior is a sum of
+  parts timed alone, the type-instability cause untested, the prototype carried q_prev and neighbours across steps
+  while the build keeps no state, ~1.5 ms more); steps over 100 ms remain (prototype 2–6 a run, 9/42 on 3415 B/A).
+  Level 1 fact check (research-fact-checker; opencode exit 3): 13 findings, verified and fixed on page v23 (the
+  "every step" claim vs steps the log does not print, the trace generalised past step 54, 1515 has three surface
+  corners, inferred mechanism unlabelled, floor comparison not like for like, the estimate's "only first and pauses",
+  parts presented as the whole interior, spikes not in the solve phase, status line without the sliver mesh).
 - **Build plan proposed (plan page v23 "#build", awaiting the go):** (1) guard in `volume_update!(mdl, field; guard=true,
   quality_floor=0.1, guard_rounds=8)` returning `guard` stats, Tet10 only (ArgumentError otherwise; Hex2 tests pass
   guard=false), both interiors; (2) `_element_quality!` + factorize once per step (`_prescribed_system`,
