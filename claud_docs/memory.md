@@ -2986,3 +2986,13 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
   page v21 (Crinkle rule, the second install, the 3415 A-vs-B comparison is not a guard cost, the fix's log predated
   the code, time repeats 3× not 2×, "conform needed it least" unsupported, rounds/halving [not decided], first-fold
   wording, α list, the mock's step, size bases).
+- **Owner, 2026-12-02 (late): S1 removed.** "if the springs does not help the elements not invert I suggest removing
+  it. But keep the surface mesh as is. It's just a connectivity matrix for the surface." The fill stays today's: a seen
+  node is prescribed onto its crossing, an in-between node takes the mean of its surface neighbours
+  (`_surface_neighbours`: surface nodes sharing an element, unchanged); no spring weight α, no separate surface mesh.
+  The guard runs after the interior solve. Basis: without the guard S1 folds at the same quadrature step as today for
+  α ≥ 1; with it, today's fill and S1 (α 1, 3) are equally fold-free on 3118/2809/3322 (3415 A: 26 vs 136 / 19
+  element-steps left bad). S1 existed only in scratch (`update_s1!`), so nothing on a branch changes. Proposed build
+  plan now: today's fill + guard + conform at step 0, replacing P1 (after tracing element 1515 on 3415 A). Plan page
+  v22, restructured on the owner's request ("update the artifacts ... it is a mess now"): status and decisions on top,
+  older sections as a closed record.
