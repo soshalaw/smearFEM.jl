@@ -1,9 +1,9 @@
 # The volume fill on the indentor render (owner's go, 2026-12-01): perception's reconstruction of
-# smear-rendering's indentor run feeds the FE side. Step 0's φ_s is meshed (Gmsh, `mesh_from_field`); no
-# prediction: at every later step `volume_update!` moves the mesh carried from the step before onto that
-# step's observations. Run A takes perception's contact flag, run B forces it off. There is no ground truth
-# (the rendered dough is rigid, the sphere passes into it): the runs show the fill's behaviour against what
-# the cameras measured.
+# smear-rendering's indentor run feeds the FE side. Step 0's φ_s is meshed (Gmsh, `mesh_from_field`, nodes
+# conformed to the crossings); no prediction: at every later step `volume_update!` (with its guard) moves
+# the mesh carried from the step before onto that step's observations. Run A takes perception's contact
+# flag, run B forces it off. There is no ground truth (the rendered dough is rigid, the sphere passes into
+# it): the runs show the fill's behaviour against what the cameras measured.
 #
 # usage: julia -O3 --threads=auto --project=<repo> render_fill.jl <recon.h5> <indentor_samples.csv>
 #        <out_dir> [elem_size_mm]
@@ -17,6 +17,8 @@ const SECTION_FRAMES = (3, 12, 19, 40, 54, 108)
 const GATE = GatedClosestPointCost(; patch=5.0, max_angle_deg=5.0)   # the owner's start values
 const CAP = 10.0             # volume_update!'s defaults, passed explicitly so the camera-only call matches
 const PARTIAL_PATCH = 10.0
+const QUALITY_FLOOR = 0.1    # the guard's floor, [not decided]
+const BUDGET_MS = 100.0      # one perception step (10 Hz): the fill should take less [not decided]
 # Candidate nodes by how the fill placed them: v = 1 from a camera crossing, v = 1 from the indentor (contact
 # only), v = 0.5, v = 0.
 const GROUPS = ((:camera, "seen by the cameras", "#1b7837"), (:probe, "on the indentor", "#2166ac"),
@@ -62,19 +64,22 @@ _max(x) = isempty(x) ? NaN : maximum(x)
 _p95(x) = isempty(x) ? NaN : quantile(x, 0.95)
 
 """
-    step_measures(mdl, r, groups, step, X_before, probe, ΔN, seconds, contact) -> NamedTuple
+    step_measures(mdl, r, groups, step, X_before, probe, checks, seconds, contact) -> NamedTuple
 
 One row of a run's table: the step's force and flags; the candidate nodes per group (`GROUPS`: how many, how
 far they moved); how far the camera-matched nodes end from the measured surface (`to_surface`); how many
-candidates end inside the indentor (NaN without a pose); the worst element; the time of `volume_update!`.
+candidates end inside the indentor (NaN without a pose); the worst element and the elements inside out, at the
+quadrature points (`checks.ΔN`) and at the 14 points of the guard (`checks.Gs`: corners, mid-edges, quadrature
+points); what the guard did; the time of `volume_update!`.
 """
-function step_measures(mdl, r, groups, step, X_before, probe, ΔN, seconds, contact)
+function step_measures(mdl, r, groups, step, X_before, probe, checks, seconds, contact)
     X = mdl.mesh.NodeList
     moved = vec(sqrt.(sum(abs2, X[:, r.nodes] - X_before[:, r.nodes]; dims=1)))
     gap = to_surface(step.points, step.normals, X[:, r.nodes[groups.camera]])
     world = smearFEM._probe_in_world(probe)
     inside = isnothing(world) ? NaN : Float64(count(smearFEM._inside_probe(world, X[:, r.nodes]).inside))
-    q = mesh_quality(X, mdl.mesh.IEN, ΔN)
+    q = mesh_quality(X, mdl.mesh.IEN, checks.ΔN)
+    q14 = mesh_quality(X, mdl.mesh.IEN, checks.Gs)
     counts = NamedTuple(g => count(groups[g]) for (g, _, _) in GROUPS)
     move = NamedTuple(Symbol("moved_$(g)_$s") => f(moved[groups[g]])
                       for (g, _, _) in GROUPS for (s, f) in (("med", _median), ("max", _max)))
@@ -88,6 +93,13 @@ function step_measures(mdl, r, groups, step, X_before, probe, ΔN, seconds, cont
             inside_indentor=inside,
             worst_mean_ratio=minimum(q.mean_ratio),
             inverted=count(m -> !(m > 0), q.mean_ratio),       # NaN (non-finite nodes) counts too
+            worst_mean_ratio_14=minimum(q14.mean_ratio),
+            inverted_14=count(m -> !(m > 0), q14.mean_ratio),
+            guard_acted=length(r.guard.acted),
+            guard_straightened=r.guard.straightened,
+            guard_rounds=r.guard.rounds,
+            guard_undone=r.guard.undone,
+            guard_unresolved=length(r.guard.unresolved),
             ms=1e3 * seconds)
 end
 
@@ -96,14 +108,15 @@ end
 
 Carry `mesh` (step 0's, not changed) through every later step of `recon` (`read_perception_steps`) with
 `volume_update!`; the contact flag is perception's when `use_contact`, else off. Stops at a step that inverts
-an element or leaves a non-finite one (`@error`). `snapshots[n]` keeps the nodes, candidates, groups,
-crossings and probe pose of the `frames`.
+an element at its quadrature points or leaves a non-finite one (`@error`). `snapshots[n]` keeps the nodes,
+candidates, groups, crossings and probe pose of the `frames`.
 """
 function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_FRAMES)
     λ, μ = lame_parameters(1.0, 0.3)
     mdl = LinearElasticity(; mesh=deepcopy(mesh), λ, μ)
-    ΔN = BasisFunctionCache(mdl.mesh).ΔN
+    checks = (; ΔN=BasisFunctionCache(mdl.mesh).ΔN, Gs=smearFEM._tet2_jacobian_gradients())
     nodes = unique(vec(mdl.mesh.IEN_free))            # volume_update!'s default candidates, same order
+    smearFEM._interior_solver(mdl, nodes; interior=:elastic, β_table=0.0)   # first factorization, untimed
     rows = NamedTuple[]
     snapshots = Dict{Int,NamedTuple}()
     for step in recon.steps[2:end]
@@ -113,10 +126,10 @@ function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_
         probe = (; probe_samples..., pose=step.probe_pose)
         contact = use_contact && step.contact == 1
         seconds = @elapsed r = volume_update!(mdl, field; gate=GATE, probe, contact, cap=CAP,
-                                              partial_patch=PARTIAL_PATCH)
+                                              partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR)
         r.nodes == nodes || error("volume_update! took other candidates than the free surface")
         groups = _groups(r.v, camera_v)
-        row = step_measures(mdl, r, groups, step, X_before, probe, ΔN, seconds, contact)
+        row = step_measures(mdl, r, groups, step, X_before, probe, checks, seconds, contact)
         push!(rows, row)
         step.n in frames && (snapshots[step.n] = (; X=copy(mdl.mesh.NodeList), r.nodes, groups,
                                                     points=copy(step.points), pose=copy(step.probe_pose)))
@@ -128,6 +141,37 @@ function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_
     end
     return (; rows=DataFrame(rows), snapshots)
 end
+
+"""
+    step0_report(mesh; floor=QUALITY_FLOOR) -> NamedTuple
+
+The step-0 mesh's elements below the guard's `floor` (mean ratio at the quadrature points) and its surface
+slivers: elements with all four corners on the boundary, which cannot follow a move of the surface (element
+1766 of the 3415-node mesh, 0.13, made the guard hold its neighbour back until it folded).
+"""
+function step0_report(mesh; floor=QUALITY_FLOOR)
+    q = mesh_quality(mesh.NodeList, mesh.IEN, BasisFunctionCache(mesh).ΔN).mean_ratio
+    on_boundary = falses(mesh.nNodes)
+    on_boundary[vec(mesh.IEN_free)] .= true
+    on_boundary[vec(mesh.IEN_bottom)] .= true
+    flat = [e for e in axes(mesh.IEN, 2) if all(on_boundary[mesh.IEN[1:4, e]])]
+    low = findall(<(floor), q)
+    worst(es) = isempty(es) ? "none" :
+                "worst $(round(minimum(q[es]), digits=3)) (element $(es[argmin(q[es])]))"
+    @info "step-0 mesh: $(length(low)) elements below the floor $floor, $(worst(low)); $(length(flat)) " *
+          "with all four corners on the surface, $(worst(flat))"
+    return (; below_floor=low, surface_slivers=flat, quality=q)
+end
+
+"""
+    timing_summary(ms; budget=BUDGET_MS) -> NamedTuple
+
+Time per step against the budget of one perception step: the first step (it includes compilation) and the
+median, 95th percentile and maximum over all steps, and how many steps took longer than `budget` ms.
+"""
+timing_summary(ms; budget=BUDGET_MS) =
+    (; steps=length(ms), first_ms=first(ms), median_ms=median(ms), p95_ms=quantile(ms, 0.95),
+     max_ms=maximum(ms), over_budget=count(>(budget), ms), budget_ms=budget)
 
 # Where the plane x = x_c cuts the faces (corner nodes, rows 1:3 of the face connectivity): segments in
 # (y, z), NaN-separated for one plot series.
@@ -218,12 +262,14 @@ function main(args)
     table_z = table_z_mm(recon_path)
     s0, s1 = recon.steps[1], recon.steps[2]
     shift = to_surface(s0.points, s0.normals, Float64.(s1.points))
-    t_mesh = @elapsed mesh = mesh_from_field(s0, recon.grid; table_z, elem_size,
+    t_mesh = @elapsed mesh = mesh_from_field(s0, recon.grid; table_z, elem_size, conform=true,
                                              out_dir=mkpath(joinpath(out_dir, "mesh")))
     @info "step-0 mesh: $(mesh.nNodes) nodes, $(size(mesh.IEN, 2)) elements, $(round(t_mesh, digits=1)) s"
+    step0_report(mesh)
     base = mesh.NodeList[1, unique(vec(mesh.IEN_bottom))]
     x_c = (minimum(base) + maximum(base)) / 2     # through the middle of the dough's footprint
     runs = Pair{String,DataFrame}[]
+    timing = NamedTuple[]
     for (name, use_contact) in (("A", true), ("B", false))
         res = run_fill(mesh, recon; probe_samples, use_contact)
         CSV.write(joinpath(out_dir, "run_$name.csv"), res.rows)
@@ -238,9 +284,15 @@ function main(args)
         @info "run $name step 1 check: camera-matched nodes moved median $(mm(r1.moved_camera_med)), max " *
               "$(mm(r1.moved_camera_max)) mm; step 1's crossings to step 0's surface: median " *
               "$(mm(median(shift))), p95 $(mm(quantile(shift, 0.95))) mm"
-        @info "run $name: $(nrow(res.rows)) steps, median $(round(median(res.rows.ms), digits=1)) ms per step"
+        t = timing_summary(res.rows.ms)
+        push!(timing, (; run=name, t...))
+        ms(x) = round(x, digits=1)
+        @info "run $name: $(t.steps) steps; ms per step: first $(ms(t.first_ms)), median " *
+              "$(ms(t.median_ms)), p95 $(ms(t.p95_ms)), max $(ms(t.max_ms)); $(t.over_budget) over " *
+              "$(t.budget_ms) ms"
         push!(runs, name => res.rows)
     end
+    CSV.write(joinpath(out_dir, "timing.csv"), DataFrame(timing))
     plot_steps(runs, joinpath(out_dir, "steps"))
     return runs
 end
