@@ -2825,3 +2825,10 @@ indentor; spec amended (status note at its top, §2, §3, parameters, risks). Bu
   inverting moves in the fill as `_conform_to_observations!` does (recommended), or a better step-0 mesh; (2) a normal
   gate sweep 5/10/15/20° on A and B (recommended), or leave it; the four normals tests; the two sam-box tests; an
   OPEN/CLOSE on SAM 3's mask; next: render the indentor run with the rig's ZED cameras.
+- **`conform=true` fails on this field (2026-12-02, owner asked whether the conforming mesher was used):** it was not
+  (render_fill.jl passes none of conform / feature_angle / uniform_size / lattice). Tried on `recon_text.h5` step 0
+  (elem 6.667, scratch folder): the free surface splits into 7 patches; Gmsh warns "Poor input mesh quality (min gamma
+  = 8.7e-06)" for the parametrization, surface 5 ends with 1 506 350 invalid elements (2D meshing 323 s), and the 3D
+  step started on 1 665 265 nodes with 11 of 15 GB in use: stopped by hand. Cause not looked into (inferred:
+  degenerate marching-cubes triangles in a sharp-edge patch; Carreau/5 meshed with conform at Δ 0.5). Conform moves
+  boundary nodes only, so it would not remove four-corner slivers anyway.
