@@ -57,7 +57,7 @@ function _camera_visibility(mesh, nodes, field)
     return first(smearFEM._visibility(GATE, X[:, nodes], n̂, field, nothing, CAP, PARTIAL_PATCH))
 end
 
-# A mid-node the fill put on its chord (`straight_edges`, v NaN) is in no group.
+# A mid-node the fill put on its chord (`edges=:straight` or `:curved`, v NaN) is in no group.
 _groups(v, camera_v) = (; camera=(camera_v .== 1) .& .!isnan.(v), probe=(v .== 1) .& (camera_v .!= 1),
                         between=v .== 0.5, unseen=v .== 0)
 
@@ -72,7 +72,9 @@ One row of a run's table: the step's force and flags; the candidate nodes per gr
 far they moved); how far the camera-matched nodes end from the measured surface (`to_surface`); how many
 candidates end inside the indentor (NaN without a pose; mid-nodes the fill put on their chords counted
 apart); the worst element and the elements inside out, at the quadrature points and at the guard's 14 points
-(`quality`, from `element_checks`); what the guard did; the time of `volume_update!`.
+(`quality`, from `element_checks`), and the elements the Bézier check of det J cannot certify (an upper bound
+on those inside out; the 14 points give a lower one); what the guard and, under `edges=:curved`, the curving's
+limiter did; the time of `volume_update!`.
 """
 function step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, contact)
     X = mdl.mesh.NodeList
@@ -98,18 +100,27 @@ function step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, 
             inverted=count(m -> !(m > 0), quality.q),       # NaN (non-finite nodes) counts too
             worst_mean_ratio_14=minimum(quality.q14),
             inverted_14=count(m -> !(m > 0), quality.q14),
+            worst_bezier=minimum(quality.bezier),
+            bezier_not_certified=count(m -> !(m > 0), quality.bezier),
             guard_acted=length(r.guard.acted),
             guard_straightened=r.guard.straightened,
             guard_rounds=r.guard.rounds,
             guard_undone=r.guard.undone,
             guard_unresolved=length(r.guard.unresolved),
+            curve_matched=isnothing(r.curve) ? missing : r.curve.matched,
+            curve_acted=isnothing(r.curve) ? missing : length(r.curve.acted),
+            curve_rounds=isnothing(r.curve) ? missing : r.curve.rounds,
+            curve_flattened=isnothing(r.curve) ? missing : r.curve.flattened,
+            curve_unresolved=isnothing(r.curve) ? missing : length(r.curve.unresolved),
             ms=1e3 * seconds)
 end
 
 # Each element's mean ratio at the quadrature points (`q`, the check the runs had) and at the guard's 14
-# points (`q14`: corners, mid-edges, quadrature points); ≤ 0 = inside out.
+# points (`q14`: corners, mid-edges, quadrature points), ≤ 0 = inside out; and its smallest Bézier coefficient
+# of det J over its corner tet's (`bezier`, the curving limiter's measure), ≤ 0 = not certified.
 element_checks(X, IEN, checks) = (; q=mesh_quality(X, IEN, checks.ΔN).mean_ratio,
-                                  q14=mesh_quality(X, IEN, checks.Gs).mean_ratio)
+                                  q14=mesh_quality(X, IEN, checks.Gs).mean_ratio,
+                                  bezier=smearFEM._bezier_ratios(X, IEN, checks.o))
 
 # One step of the ParaView series (`write_series`): the positions; point data v (NaN off the candidates), this
 # step's move and the move since step 0; cell data the two checks and the guard's action (0 untouched, 1 acted
@@ -131,33 +142,34 @@ _folds(n, quality) = [(; n, element=e, at_quadrature=!(quality.q[e] > 0), at_14=
 
 # Untimed: the first call of volume_update! compiles it (seconds), so it runs once on a copy of the model,
 # without and with contact, and every timed step is a steady one (run A and B alike).
-function _warm_up(mdl, recon, probe_samples, straight_edges)
+function _warm_up(mdl, recon, probe_samples, edges)
     pressed = something(findfirst(s -> s.contact == 1, recon.steps), 2)
     for (step, contact) in ((recon.steps[2], false), (recon.steps[pressed], true))
         volume_update!(deepcopy(mdl), (; phi=step.phi, recon.grid); gate=GATE,
                        probe=(; probe_samples..., pose=step.probe_pose), contact, cap=CAP,
-                       partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR, straight_edges)
+                       partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR, edges)
     end
 end
 
 """
-    run_fill(mesh, recon; probe_samples, use_contact, frames=SECTION_FRAMES, straight_edges=false)
+    run_fill(mesh, recon; probe_samples, use_contact, frames=SECTION_FRAMES, edges=:matched)
         -> (; rows, snapshots, scene, folds)
 
 Carry `mesh` (step 0's, not changed) through every later step of `recon` (`read_perception_steps`) with
-`volume_update!` (with `straight_edges` as given); the contact flag is perception's when `use_contact`, else
+`volume_update!` (with `edges` as given); the contact flag is perception's when `use_contact`, else
 off. Stops at a step that inverts an element at its quadrature points or leaves a non-finite one (`@error`).
 `snapshots[n]` keeps the nodes, candidates, groups, crossings and probe pose of the `frames`; `scene` has one
 entry per step from step 0 (`_scene_step`, for `write_series`), `folds` the elements inside out at either
 check.
 """
 function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_FRAMES,
-                  straight_edges::Bool=false)
+                  edges::Symbol=:matched)
     λ, μ = lame_parameters(1.0, 0.3)
     mdl = LinearElasticity(; mesh=deepcopy(mesh), λ, μ)
-    checks = (; ΔN=BasisFunctionCache(mdl.mesh).ΔN, Gs=smearFEM._tet2_jacobian_gradients())
+    o = smearFEM._orientation(mdl.mesh.NodeList, mdl.mesh.IEN, get_volume_basis_functions(mdl.mesh)[2])
+    checks = (; ΔN=BasisFunctionCache(mdl.mesh).ΔN, Gs=smearFEM._tet2_jacobian_gradients(), o)
     nodes = unique(vec(mdl.mesh.IEN_free))            # volume_update!'s default candidates, same order
-    _warm_up(mdl, recon, probe_samples, straight_edges)
+    _warm_up(mdl, recon, probe_samples, edges)
     smearFEM._interior_solver(mdl, nodes; interior=:elastic, β_table=0.0)   # first factorization, untimed
     rows = NamedTuple[]
     snapshots = Dict{Int,NamedTuple}()
@@ -172,8 +184,7 @@ function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_
         probe = (; probe_samples..., pose=step.probe_pose)
         contact = use_contact && step.contact == 1
         seconds = @elapsed r = volume_update!(mdl, field; gate=GATE, probe, contact, cap=CAP,
-                                              partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR,
-                                              straight_edges)
+                                              partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR, edges)
         r.nodes == nodes || error("volume_update! took other candidates than the free surface")
         groups = _groups(r.v, camera_v)
         quality = element_checks(mdl.mesh.NodeList, mdl.mesh.IEN, checks)
@@ -210,7 +221,8 @@ function write_series(dir, scene, steps, IEN)
                 point_fields=(; v=[s.v for s in scene], move=[s.move for s in scene],
                               move_since_0=[s.since_0 for s in scene]),
                 cell_fields=(; mean_ratio=[s.q for s in scene], mean_ratio_14=[s.q14 for s in scene],
-                             guard=[s.guard for s in scene], element=fill(collect(1:ne), length(scene))))
+                             bezier=[s.bezier for s in scene], guard=[s.guard for s in scene],
+                             element=fill(collect(1:ne), length(scene))))
     write_point_series(dir, [s.points for s in shown], [s.normals for s in shown])
 end
 

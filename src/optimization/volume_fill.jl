@@ -78,10 +78,16 @@ outward; only while in contact), for the nodes the cameras did not match: inside
 surface; otherwise the patch test of `cost` against the probe surface. v is 1 (`u_obs` its target),
 `_IN_BETWEEN` or 0 (`u_obs` stays 0).
 """
-function _visibility(cost::GatedClosestPointCost, x::AbstractMatrix{Float64}, n̂::AbstractMatrix{Float64},
-                     field, probe, cap::Real, partial_patch::Real)
-    crossings, crossing_normals = zero_crossings(field.phi, field.grid)
-    v, u_obs = _corridor_visibility(x, n̂, crossings, crossing_normals, field.grid.delta, cap, partial_patch,
+_visibility(cost::GatedClosestPointCost, x::AbstractMatrix{Float64}, n̂::AbstractMatrix{Float64}, field,
+            probe, cap::Real, partial_patch::Real) =
+    _visibility_at(cost, x, n̂, zero_crossings(field.phi, field.grid)..., field.grid.delta, probe, cap,
+                   partial_patch)
+
+# `_visibility` on crossings found before (`width` the corridor's: the voxel size).
+function _visibility_at(cost::GatedClosestPointCost, x::AbstractMatrix{Float64}, n̂::AbstractMatrix{Float64},
+                        crossings::AbstractMatrix{Float64}, crossing_normals::AbstractMatrix{Float64},
+                        width::Real, probe, cap::Real, partial_patch::Real)
+    v, u_obs = _corridor_visibility(x, n̂, crossings, crossing_normals, width, cap, partial_patch,
                                     cosd(cost.max_angle_deg))
     isnothing(probe) && return v, u_obs
     open = findall(<(1), v)
@@ -239,8 +245,8 @@ function _surface_edges(IEN::AbstractMatrix{Int}, nodes::AbstractVector{Int})
         a, m, b = IEN[ia, e], IEN[im, e], IEN[ib, e]
         candidate[m] || continue
         candidate[a] && candidate[b] ||
-            throw(ArgumentError("straight_edges: candidate mid-node $m needs both corners of its edge " *
-                                "($a, $b) among the candidates"))
+            throw(ArgumentError("edges=:straight or :curved: candidate mid-node $m needs both corners of " *
+                                "its edge ($a, $b) among the candidates"))
         edges[m] = (a, b)
     end
     return edges
@@ -433,7 +439,7 @@ end
 """
     volume_update!(mdl::LinearElasticity, field; gate, nodes, probe=nothing, contact=false, cap=10.0,
                    partial_patch=10.0, interior=:elastic, β_table=0.0, guard=true, quality_floor=0.1,
-                   guard_rounds=8, straight_edges=false) -> (; u, nodes, v, guard)
+                   guard_rounds=8, edges=:matched, curve_floor=0.1) -> (; u, nodes, v, guard, curve)
 
 Volume update of a window start with hole filling (owner's four steps, spec
 `claud_docs/specs/2026-12-01-occlusion-fill-design.md`): (1) each candidate node gets a visibility v from the
@@ -472,35 +478,56 @@ affected: it pairs only gated camera matches.
   the step takes below it, and below its value before the step, counts as bad.
 - `guard_rounds::Int`: `[not decided]` The guard's most halving rounds (≥ 0); 8 lets a node be halved four
   times and then undone.
-- `straight_edges::Bool`: `[not decided]` Tet10 meshes: steps 1–3 run on the candidate corners only, and each
-  candidate mid-node goes to the midpoint of its corners, in the guard too (`_on_chords!`), so the surface's
-  edges stay straight (an independently placed mid-node bent them until elements turned inside out at a
-  corner, owner's 15 mm press). Every candidate mid-node needs both corners among the candidates, else an
-  `ArgumentError`. Off: every candidate is matched on its own.
+- `edges::Symbol`: `[not decided]` How the mid-nodes of a Tet10 mesh are placed. `:matched` (default): every
+  candidate is matched on its own. `:straight`: steps 1–3 run on the candidate corners only, each candidate
+  mid-node goes to the midpoint of its corners, in the guard too (`_on_chords!`), and after every interior
+  solve so does each inside mid-node (`_straight_inside`): every edge is straight, so an element is inside out
+  only if its corner tet is (independently placed mid-nodes bent edges until elements turned inside out at a
+  corner, owner's 15 mm press). It moves the mesh's straight-sided copy (`_straightened`): on a mesh with
+  curved edges the interior does not follow the mid-nodes' step onto their chords, a change of shape that no
+  press made. `:curved`: `:straight`, then the surface mid-nodes go onto the observed
+  surface (`_surface_curving`; unmatched ones stay on their chord), the inside mid-nodes follow by the
+  interior solve with every corner held, and the curving is limited so that no element is inside out anywhere
+  (`_limit_curving`): the corners are `:straight`'s exactly. Both need every candidate mid-node's corners
+  among the candidates, else an `ArgumentError`.
+- `curve_floor::Real`: `[not decided]` `:curved`: the limiter's floor on an element's smallest Bézier
+  coefficient of det J over its corner tet's det J, in (0, 1) (a straight element's is 1, up to rounding).
 
 # Returns
 - `u::Matrix{Float64}`: Nodal displacements (3 × nNodes).
 - `nodes::Vector{Int}`: The candidate nodes, unique.
-- `v::Vector{Float64}`: Visibility of each candidate after the push-out: 1, 0 or 0.5 (in between); NaN for a
-  mid-node placed on its chord (`straight_edges`).
+- `v::Vector{Float64}`: Visibility of each candidate after the push-out: 1, 0 or 0.5 (in between). A mid-node
+  under `:straight` or `:curved`: NaN on its chord, 1 when curved onto the observed surface (`:curved`, before
+  the limiter).
 - `guard`: `nothing` without the guard, else `(; acted, straightened, rounds, undone, unresolved)`: the
   elements bad after the fill, the number of mid-nodes straightened, of halving rounds and of candidate nodes
   undone, and the elements still bad at the end (a warning names them).
+- `curve`: `nothing` unless `:curved`, else `(; offsets, scale, matched, acted, rounds, flattened, skipped,
+  unresolved)`: the mid-nodes' asked moves from their chords (3 × nNodes, 0 at every corner) and the
+  limiter's scale of each (nNodes; `u` is `:straight`'s plus `offsets .* scale'`), the number of surface
+  mid-nodes curved onto a match, the elements the limiter changed, its halving rounds, the mid-nodes it
+  straightened in the end, the elements it left out because their corner tet is inside out, and the elements
+  still below the floor at the end (none unless the offsets moved a corner; a warning names them).
 """
 function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCost,
                         nodes::AbstractVector{Int}=_free_surface_nodes(mdl.mesh), probe=nothing,
                         contact::Bool=false, cap::Real=10.0, partial_patch::Real=10.0,
                         interior::Symbol=:elastic, β_table::Real=0.0, guard::Bool=true,
-                        quality_floor::Real=0.1, guard_rounds::Int=8, straight_edges::Bool=false)
+                        quality_floor::Real=0.1, guard_rounds::Int=8, edges::Symbol=:matched,
+                        curve_floor::Real=0.1)
     interior in (:poisson, :elastic) ||
         throw(ArgumentError("interior must be :poisson or :elastic, got $interior"))
     isempty(nodes) && throw(ArgumentError("no candidate nodes"))
     cap > 0 || throw(ArgumentError("cap must be positive, got $cap"))
     partial_patch >= 0 || throw(ArgumentError("partial_patch must not be negative, got $partial_patch"))
+    edges in (:matched, :straight, :curved) ||
+        throw(ArgumentError("edges must be :matched, :straight or :curved, got $edges"))
     mesh = mdl.mesh
-    straight_edges && size(mesh.IEN, 1) != 10 &&
-        throw(ArgumentError("straight_edges needs a Tet2 (10-node) mesh, this one has " *
+    edges != :matched && size(mesh.IEN, 1) != 10 &&
+        throw(ArgumentError("edges=:$edges needs a Tet2 (10-node) mesh, this one has " *
                             "$(size(mesh.IEN, 1))-node elements"))
+    edges == :curved && !(0 < curve_floor < 1) &&
+        throw(ArgumentError("curve_floor must be in (0, 1), got $curve_floor"))
     if guard
         size(mesh.IEN, 1) == 10 ||
             throw(ArgumentError("the guard needs a Tet2 (10-node) mesh, this one has " *
@@ -510,34 +537,65 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
         guard_rounds >= 0 || throw(ArgumentError("guard_rounds must not be negative, got $guard_rounds"))
     end
     nN::Int = mesh.nNodes
-    X::Matrix{Float64} = mesh.NodeList
+    X_mesh::Matrix{Float64} = mesh.NodeList
     nodes = unique(nodes)
-    edges = straight_edges ? _surface_edges(mesh.IEN, nodes) : Dict{Int,Tuple{Int,Int}}()
-    matched = findall(a -> !haskey(edges, a), nodes)          # all candidates, or the corners
+    chords = edges == :matched ? Dict{Int,Tuple{Int,Int}}() : _surface_edges(mesh.IEN, nodes)
+    # :straight and :curved move the mesh's straight-sided copy: putting a curved mid-node on its chord
+    # changes the element's shape, no press did it, so the interior must not follow it (under :curved it would
+    # sink a little every frame, as step 2 holds the corners when it curves the edges again)
+    X = edges == :matched ? X_mesh : _straightened(X_mesh, _tet_edges(mesh.IEN))
+    matched = findall(a -> !haskey(chords, a), nodes)          # all candidates, or the corners
     x = X[:, nodes[matched]]
     probe_world = contact ? _probe_in_world(probe) : nothing
-    v_matched, u_obs = _visibility(gate, x, _boundary_normals(mesh, X, nodes[matched]), field, probe_world,
-                                   cap, partial_patch)
+    crossings, crossing_normals = zero_crossings(field.phi, field.grid)
+    v_matched, u_obs = _visibility_at(gate, x, _boundary_normals(mesh, X, nodes[matched]), crossings,
+                                      crossing_normals, field.grid.delta, probe_world, cap, partial_patch)
     u_matched, v_matched = _fill(_surface_neighbours(mesh.IEN, nodes[matched]), v_matched, u_obs, x,
                                  probe_world)
     u_surface, v = zeros(3, length(nodes)), fill(NaN, length(nodes))
     u_surface[:, matched], v[matched] = u_matched, v_matched
-    if straight_edges
+    on_table = falses(nN)
+    on_table[vec(mesh.IEN_bottom)] .= true
+    if edges != :matched
         # the table wins at the rim, as in the interior solve, before the mid-nodes follow their corners
-        on_table = falses(nN)
-        on_table[vec(mesh.IEN_bottom)] .= true
         u_surface[3, on_table[nodes]] .= 0.0
-        _on_chords!(u_surface, ones(length(nodes)), X, edges, Dict(a => k for (k, a) in enumerate(nodes)))
+        _on_chords!(u_surface, ones(length(nodes)), X, chords, Dict(a => k for (k, a) in enumerate(nodes)))
     end
 
     solve = _interior_solver(mdl, nodes; interior, β_table)
+    edges == :matched ||
+        (solve = _straight_inside(solve, X, filter(p -> !haskey(chords, first(p)), _tet_edges(mesh.IEN))))
+    Gq = guard || edges == :curved ? get_volume_basis_functions(mesh)[2] : nothing
     if guard
-        Gq = get_volume_basis_functions(mesh)[2]
         u, report = _guarded_interior(X, mesh.IEN, nodes, u_surface, solve, Gq; quality_floor,
-                                      rounds=guard_rounds, edges)
+                                      rounds=guard_rounds, edges=chords)
     else
         u, report = solve(u_surface), nothing
     end
-    mesh.NodeList = X + u           # a new array: callers may hold the old one
-    return (; u, nodes, v, guard=report)
+
+    curve = nothing
+    if edges == :curved
+        Y = X + u
+        mids = [a for a in nodes if haskey(chords, a)]
+        (; Δ, curved) = _surface_curving(gate, mesh, Y, mids, chords, crossings, crossing_normals,
+                                         field.grid.delta, probe_world)
+        Δ[3, on_table[mids]] .= 0.0
+        v[indexin(mids, nodes)[curved]] .= 1.0
+        # the interior solve with every corner held: a second factorization on the mesh's cached system, which
+        # takes the place of step 1's (no longer used)
+        held = vcat(unique(vec(mesh.IEN[1:4, :])), mids)
+        U = zeros(3, length(held))
+        U[:, (end - length(mids) + 1):end] = Δ
+        offsets = _interior_solver(mdl, held; interior, β_table)(U)
+        limit = _limit_curving(Y, offsets, mesh.IEN, _orientation(X, mesh.IEN, Gq); floor=curve_floor,
+                               rounds=_CURVE_ROUNDS)
+        isempty(limit.unresolved) ||
+            @warn "edges=:curved: elements below curve_floor with straight edges" elements=limit.unresolved
+        u = u + offsets .* limit.scale'
+        curve = (; offsets, limit.scale, matched=count(curved), limit.acted, limit.rounds, limit.flattened,
+                 limit.skipped, limit.unresolved)
+    end
+    edges == :matched || (u = (X - X_mesh) + u)       # from the mesh as it came, 0 at every corner
+    mesh.NodeList = X_mesh + u      # a new array: callers may hold the old one
+    return (; u, nodes, v, guard=report, curve)
 end

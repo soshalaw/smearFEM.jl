@@ -2,7 +2,7 @@
 # v from the search along the node normal and, in contact, the probe; diffusion of the displacement, probe
 # push-out, interior solve.
 
-using smearFEM, LinearAlgebra, Test
+using smearFEM, LinearAlgebra, Random, Test
 include("field_helpers.jl")
 
 # n points spread evenly over a sphere (Fibonacci lattice) and their outward normals
@@ -484,8 +484,15 @@ end
             for e in axes(IEN, 2), (ia, im, ib) in smearFEM._TET_EDGES
                 haskey(loc, IEN[im, e]) && (surface_edges[IEN[im, e]] = (IEN[ia, e], IEN[ib, e]))
             end
-            off_chord(Y) = maximum(norm(Y[:, m] - (Y[:, a] + Y[:, b]) / 2) for (m, (a, b)) in surface_edges)
+            off_chord(Y, edges=surface_edges) = maximum(norm(Y[:, m] - (Y[:, a] + Y[:, b]) / 2)
+                                                        for (m, (a, b)) in edges)
             @test off_chord(X) < 1e-12                      # Gmsh's edges are straight
+            all_edges = Dict{Int,Tuple{Int,Int}}()
+            for e in axes(IEN, 2), (ia, im, ib) in smearFEM._TET_EDGES
+                all_edges[IEN[im, e]] = (IEN[ia, e], IEN[ib, e])
+            end
+            inner_edges = filter(p -> !haskey(surface_edges, first(p)), all_edges)
+            @test off_chord(X, all_edges) < 1e-12
             # option A's fill output: corners moved, each mid-node at the midpoint of its corners
             function on_chords(U)
                 U = copy(U)
@@ -507,10 +514,11 @@ end
                                                    15.0 - norm([x, y, z] - [0.0, 0.0, 50.0])),
                                   (-32.0, -32.0, -3.0), (32.0, 32.0, 46.0), 0.5)
                 wide = GatedClosestPointCost(; patch=5.0, max_angle_deg=30.0)
-                a = volume_update!(model(), dent; gate=wide, straight_edges=true)
+                a = volume_update!(model(), dent; gate=wide, edges=:straight)
                 b = volume_update!(model(), dent; gate=wide)
                 @test smearFEM._surface_edges(IEN, nodes) == surface_edges
                 @test off_chord(X + a.u) < 1e-12
+                @test off_chord(X + a.u, all_edges) < 1e-12    # the inside edges too
                 @test off_chord(X + b.u) > 1e-3             # today's fill bends them: the two differ
                 mid = [haskey(surface_edges, n) for n in a.nodes]
                 @test a.nodes == b.nodes && all(isnan, a.v[mid]) && !any(isnan, a.v[.!mid])
@@ -531,6 +539,22 @@ end
                 @test off_chord(X + guarded(U).u) > 1e-3
             end
 
+            @testset "inside mid-nodes on their chords inside the guard" begin
+                c = top_corners[argmin([hypot(X[1, a], X[2, a]) for a in top_corners])]
+                U = zeros(3, length(nodes))
+                U[1, :] .= 0.5
+                U[:, loc[c]] = [0.0, 0.0, -150.0]
+                U = on_chords(U)
+                straight_inside = smearFEM._straight_inside(solver(), X, inner_edges)
+                r = smearFEM._guarded_interior(X, IEN, nodes, U, straight_inside, Gq; quality_floor=0.1,
+                                               rounds=8, edges=surface_edges)
+                @test r.guard.undone > 0 && isempty(r.guard.unresolved) && X[:, c] + r.u[:, c] == X[:, c]
+                @test off_chord(X + r.u, all_edges) < 1e-12
+                @test all(quality(X + r.u).qs .> 0)          # straight elements: their corner tets
+                # without it the interior solve bends the inside edges
+                @test off_chord(X + guarded_straight(U).u, inner_edges) > 1e-3
+            end
+
             @testset "an edge curved before the step: back exactly when its corners are undone" begin
                 a, m, b = edge_where(on_top)
                 Y = copy(X)
@@ -546,8 +570,105 @@ end
             @testset "a candidate mid-node without both corners: ArgumentError" begin
                 some = setdiff(nodes, top_corners[1:1])
                 @test_throws ArgumentError volume_update!(model(), field_r(25.5); gate, nodes=some,
-                                                          straight_edges=true)
+                                                          edges=:straight)
                 @test size(volume_update!(model(), field_r(25.5); gate, nodes=some).u) == size(X)
+            end
+        end
+
+        @testset "curved edges: move straight, curve, limit" begin
+            o = smearFEM._orientation(X, IEN, Gq)
+            corners = unique(vec(IEN[1:4, :]))
+            surface_mids = [a for a in nodes if !(a in corners)]
+            # the cylinder with a sphere (r 15) pressed 5 mm into its top, as in "straight surface edges"
+            dent = test_field((x, y, z) -> max(hypot(x, y) - 25.0 - 0.1 * (20.0 - z), z - 40.0,
+                                               15.0 - norm([x, y, z] - [0.0, 0.0, 50.0])),
+                              (-32.0, -32.0, -3.0), (32.0, 32.0, 46.0), 0.5)
+            wide = GatedClosestPointCost(; patch=5.0, max_angle_deg=30.0)
+
+            @testset "the Bézier coefficients of det J" begin
+                # Gmsh's elements are straight: det J is one number, every coefficient is it
+                for e in (1, size(IEN, 2) ÷ 2, size(IEN, 2))
+                    c = smearFEM._det_bezier(X[:, IEN[:, e]])
+                    d = smearFEM._jacobian_det_norm(X, IEN, e, Gs[1])[1]
+                    @test length(c) == 20 && maximum(abs.(c .- d)) <= 1e-12 * abs(d)
+                end
+                # curved: det J lies between the smallest and the largest coefficient (a dense sample)
+                n = 12
+                lattice = [(i, j, k, n - i - j - k) ./ n
+                           for i in 0:n for j in 0:(n - i) for k in 0:(n - i - j)]
+                dense = [smearFEM.basis_function(λ..., :Tet, 2)[2] for λ in lattice]
+                rng = MersenneTwister(2026)
+                Xe = X[:, IEN[:, 1]]
+                L = norm(Xe[:, 2] - Xe[:, 1])
+                for _ in 1:50
+                    Ye = copy(Xe)
+                    Ye[:, 5:10] .+= 0.25 * L .* (2 .* rand(rng, 3, 6) .- 1)
+                    c = smearFEM._det_bezier(Ye)
+                    dets = [det(Ye * G) for G in dense]
+                    tol = 1e-12 * maximum(abs, dets)
+                    @test minimum(c) <= minimum(dets) + tol && maximum(c) >= maximum(dets) - tol
+                end
+                # a mid-node moved past its edge folds the element at a corner: a coefficient changes sign
+                a, m, b = edge_where(on_top)
+                Y = copy(X)
+                Y[:, m] += 0.35 * (X[:, a] - X[:, b])
+                for e in with_node(m)
+                    @test quality(Y).qs[e] < 0 && minimum(o .* smearFEM._det_bezier(Y[:, IEN[:, e]])) < 0
+                end
+            end
+
+            @testset "curved onto the observed surface, no step the frame after" begin
+                f = field_closed()                          # the cylinder the mesh was made from, Δ 0.5
+                mdl = model()
+                r1 = volume_update!(mdl, f; gate, edges=:curved)
+                Y1 = mdl.mesh.NodeList
+                to_surface(a) = abs(max(hypot(Y1[1, a], Y1[2, a]) - 25.0, Y1[3, a] - 40.0))
+                seen = [a for (k, a) in enumerate(r1.nodes) if a in surface_mids && r1.v[k] == 1]
+                @test length(seen) > length(surface_mids) / 2
+                @test maximum(to_surface, seen) < 0.05
+                # they were curved: the chords cut the side by up to ~0.3 mm
+                @test maximum(norm(r1.curve.offsets[:, a]) for a in seen) > 0.1
+                @test isempty(r1.curve.acted)
+                r2 = volume_update!(mdl, f; gate, edges=:curved)
+                @test maximum(norm, eachcol(r2.u)) < 0.05
+            end
+
+            @testset "the limiter on a crease: every element above the floor" begin
+                s = volume_update!(model(), dent; gate=wide, edges=:straight)
+                c = volume_update!(model(), dent; gate=wide, edges=:curved)
+                Ys = X + s.u
+                straight_det(e) = o * smearFEM._jacobian_det_norm(Ys, IEN, e, Gs[1])[1]
+                ratio(Y, e) = minimum(o .* smearFEM._det_bezier(Y[:, IEN[:, e]])) / straight_det(e)
+                @test all(e -> straight_det(e) > 0, axes(IEN, 2))
+                # full curving takes elements at the dent's rim below the floor ...
+                @test any(e -> ratio(Ys + c.curve.offsets, e) < 0.1, axes(IEN, 2))
+                # ... the limiter keeps every element at or above it
+                @test all(e -> ratio(X + c.u, e) >= 0.1, axes(IEN, 2))
+                @test c.u ≈ s.u + c.curve.offsets .* c.curve.scale' atol = 1e-12
+                limited = unique(vec(IEN[5:10, c.curve.acted]))
+                asked(a) = norm(c.curve.offsets[:, a]) > 0
+                @test !isempty(c.curve.acted) && any(a -> asked(a) && c.curve.scale[a] < 1, limited)
+                @test all(a -> !asked(a) || c.curve.scale[a] < 1, limited)
+                @test all(==(1.0), c.curve.scale[setdiff(1:size(X, 2), limited)])     # the rest fully
+            end
+
+            @testset "step 2 never moves a corner" begin
+                s = volume_update!(model(), dent; gate=wide, edges=:straight)
+                c = volume_update!(model(), dent; gate=wide, edges=:curved)
+                @test c.u[:, corners] == s.u[:, corners] && c.guard == s.guard
+                @test maximum(abs.(c.u - s.u)) > 0.01         # the mid-nodes curved
+            end
+
+            @testset "the default :matched is today's fill" begin
+                n̂ = smearFEM._boundary_normals(mesh0, X, nodes)
+                v, u_obs = smearFEM._visibility(wide, X[:, nodes], n̂, dent, nothing, 10.0, 10.0)
+                u_surface, v = smearFEM._fill(smearFEM._surface_neighbours(IEN, nodes), v, u_obs, X[:, nodes],
+                                              nothing)
+                today = smearFEM._guarded_interior(X, IEN, nodes, u_surface, solver(), Gq; quality_floor=0.1,
+                                                   rounds=8)
+                r = volume_update!(model(), dent; gate=wide)
+                @test r.u == today.u && r.v == v && r.guard == today.guard && isnothing(r.curve)
+                @test volume_update!(model(), dent; gate=wide, edges=:matched).u == r.u
             end
         end
     end

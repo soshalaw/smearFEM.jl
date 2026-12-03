@@ -4,16 +4,16 @@
 # move or wear, and (ii) a sphere (the render's indentor) pressed into the top (by default 5 mm over 10
 # steps) and back out, the field max(φ, r − |x − c|): run A with the indentor in contact while it overlaps
 # the dough by more than 0.1 mm, run B without. To render_fill.jl's table each step adds every free node's
-# distance to the field's surface (|φ| at the node: the field is a signed distance here) and the volume
-# against step 0's.
+# distance to the field's surface (|φ| at the node: the field is a signed distance here), the same for the
+# mid-nodes alone, and the volume against step 0's.
 #
 # usage: julia -O3 --threads=auto --project=<repo> stl_fill.jl <field.h5> <indentor_samples.csv> <out_dir>
-#        [elem_size_mm] [--press-depth=D] [--press-frames=N] [--mesh=DIR] [--no-still] [--straight-edges]
+#        [elem_size_mm] [--press-depth=D] [--press-frames=N] [--mesh=DIR] [--no-still] [--edges=E]
 # field.h5: `stl_field.py`; indentor_samples.csv: smearPerception `tools/analysis/indentor_gt.py` (a sphere).
 # --press-depth: how deep the sphere goes [mm], 5 by default; --press-frames: frames to reach it (and as many
 # back out), 10 by default; --mesh: read the conform mesh a run made before in DIR instead of meshing again;
-# --no-still: leave out the held-still test; --straight-edges: `volume_update!(...; straight_edges=true)`, the
-# fill on the surface corners with the mid-nodes on their chords (owner's pick for the 15 mm folds).
+# --no-still: leave out the held-still test; --edges: `volume_update!`'s `edges`, matched (default), straight
+# (every edge straight) or curved (straight, then the mid-nodes onto the surface, limited so nothing folds).
 include(joinpath(@__DIR__, "render_fill.jl"))
 
 const STILL_STEPS = 20
@@ -22,7 +22,7 @@ const PRESS_STEPS = 10           # in, then as many out
 const CONTACT_OVERLAP = 0.1      # mm, as the indentor ground truth's contact flag
 const MESH_FOLDERS = ("mesh_a", "mesh_b", joinpath("deeper", "path", "mesh_c"))   # Gmsh can depend on it
 const STL_USAGE = "usage: stl_fill.jl <field.h5> <indentor_samples.csv> <out_dir> [elem_size_mm] " *
-                  "[--press-depth=D] [--press-frames=N] [--mesh=DIR] [--no-still] [--straight-edges]"
+                  "[--press-depth=D] [--press-frames=N] [--mesh=DIR] [--no-still] [--edges=E]"
 
 """
     read_stl_field(path) -> (; phi, grid, table_z)
@@ -139,18 +139,22 @@ end
     truth_measures(scene, steps, grid, nodes, mesh) -> DataFrame
 
 Per step (`scene[i]` from `run_fill` belongs to `steps[i]`): the free nodes' distance to the field's surface
-(|φ| at the node, trilinear) median, 95th percentile and maximum, and how many fall off the grid; the largest
-move since step 0; the volume against step 0's [%].
+(|φ| at the node, trilinear) median, 95th percentile and maximum, and how many fall off the grid; the same for
+the free mid-nodes alone (where curving shows); the largest move since step 0; the volume against step 0's
+[%].
 """
 function truth_measures(scene, steps, grid, nodes, mesh)
     _, ΔN, w = get_volume_basis_functions(mesh)
     volume(X) = smearFEM.mesh_volume(X, mesh.IEN, ΔN, w)
     v0 = volume(first(scene).X)
+    mid = .!in.(nodes, Ref(Set(vec(mesh.IEN[1:4, :]))))
     rows = map(zip(scene, steps)) do (s, step)
         d = abs.(sample_field(step.phi, grid, s.X[:, nodes]))
-        on_grid = filter(isfinite, d)
+        on_grid, on_grid_mid = filter(isfinite, d), filter(isfinite, d[mid])
         (; n=step.n, surface_med=_median(on_grid), surface_p95=_p95(on_grid), surface_max=_max(on_grid),
-         off_grid=count(!isfinite, d), moved_since_0_max=maximum(norm, eachcol(s.since_0)),
+         off_grid=count(!isfinite, d), surface_mid_med=_median(on_grid_mid),
+         surface_mid_p95=_p95(on_grid_mid), surface_mid_max=_max(on_grid_mid),
+         moved_since_0_max=maximum(norm, eachcol(s.since_0)),
          volume_pct=100 * (volume(s.X) - v0) / v0)
     end
     return DataFrame(rows)
@@ -161,10 +165,19 @@ function _summary(mesh_name, run, table, folds, t)
     last_row = table[end, :]
     folded(col) = (f = folds[folds[!, col], :n]; isempty(f) ? missing : minimum(f))
     fill_rows = dropmissing(table, :ms)
+    curved = all(!ismissing, fill_rows.curve_acted)
     return (; mesh=mesh_name, run, first_fold_quadrature=folded(:at_quadrature), first_fold_14=folded(:at_14),
             worst_mean_ratio_14=minimum(fill_rows.worst_mean_ratio_14),
+            worst_bezier=minimum(fill_rows.worst_bezier),
+            bezier_not_certified_steps=count(>(0), fill_rows.bezier_not_certified),
+            bezier_not_certified_max=maximum(fill_rows.bezier_not_certified),
             guard_acted_steps=count(>(0), fill_rows.guard_acted),
             guard_unresolved=sum(fill_rows.guard_unresolved),
+            curve_acted_steps=curved ? count(>(0), fill_rows.curve_acted) : missing,
+            curve_flattened_max=curved ? maximum(fill_rows.curve_flattened) : missing,
+            curve_unresolved=curved ? sum(fill_rows.curve_unresolved) : missing,
+            surface_mid_med_max=maximum(table.surface_mid_med),
+            surface_mid_max=maximum(table.surface_mid_max),
             surface_max=maximum(table.surface_max), surface_med_last=last_row.surface_med,
             moved_since_0_max_last=last_row.moved_since_0_max, volume_pct_last=last_row.volume_pct,
             inside_indentor_max=maximum(fill_rows.inside_indentor), t...)
@@ -172,8 +185,8 @@ end
 
 function stl_main(args)
     flags, positional = filter(startswith("--"), args), filter(!startswith("--"), args)
-    valued = ("press-depth", "press-frames", "mesh")
-    known(f) = f in ("--no-still", "--straight-edges") || any(startswith(f, "--$o=") for o in valued)
+    valued = ("press-depth", "press-frames", "mesh", "edges")
+    known(f) = f == "--no-still" || any(startswith(f, "--$o=") for o in valued)
     unknown = filter(!known, flags)
     isempty(unknown) && length(positional) in (3, 4) || error(STL_USAGE)
     option(name) = (i = findlast(startswith("--$name="), flags);
@@ -183,7 +196,9 @@ function stl_main(args)
     press_frames = parse(Int, something(option("press-frames"), string(PRESS_STEPS)))
     press_frames >= 1 || error("--press-frames must be at least 1, got $press_frames")
     mesh_dir = option("mesh")
-    straight_edges = "--straight-edges" in flags
+    edges = Symbol(something(option("edges"), "matched"))
+    edges in (:matched, :straight, :curved) ||
+        error("--edges must be matched, straight or curved, got $edges")
     field_path, samples_path, out_dir = positional[1:3]
     elem_size = length(positional) == 4 ? parse(Float64, positional[4]) : ELEM_SIZE
     field = read_stl_field(field_path)
@@ -212,7 +227,7 @@ function stl_main(args)
         for (test, steps) in tests, (name, use_contact) in (test == "still" ? (("still", false),) :
                                                              (("press_A", true), ("press_B", false)))
             res = run_fill(mesh, (; steps, field.grid); probe_samples, use_contact,
-                           frames=test == "press" ? section_frames(press_frames) : (), straight_edges)
+                           frames=test == "press" ? section_frames(press_frames) : (), edges)
             table = sort(outerjoin(truth_measures(res.scene, steps, field.grid, nodes, mesh), res.rows;
                                    on=:n), :n)
             CSV.write(joinpath(dir, "$name.csv"), table)

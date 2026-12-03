@@ -93,6 +93,7 @@ include("optimization/node_normals.jl")
 include("optimization/smearOptimize.jl")
 include("optimization/volume_correspondences.jl")
 include("optimization/volume_fill.jl")
+include("optimization/curved_edges.jl")
 include("optimization/window_estimation.jl")
 
 include("config.jl")
