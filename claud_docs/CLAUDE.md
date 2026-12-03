@@ -196,6 +196,11 @@ finding B (a straightened mid-node uses its corners' full moves) not fixed. memo
 conform mesh saved by an earlier run (DIR/observed.msh + `_conform_to_observations!` again, a copy of
 `mesh_from_field`'s tail: keep in step) so remade runs use the same mesh despite Gmsh's folder dependence. Owner's
 press in 4 frames (to present) and 1 frame (worst case): SSD `stl_dough_24112026/press_4/`, `press_1/`.
+**`straight_edges` (2026-12-03, owner's go; occlusion-fill 5d317d2 + 7781a49, not pushed, off by default):** the fill
+matches surface corners only, each candidate mid-node on its chord (v NaN), also inside the guard (`_on_chords!`);
+`stl_fill.jl --straight-edges`. No fold pressing in, but on the 15 mm release element 1598 folds through inside edges
+the solve bends and the guard holds its face; ~1.2 % volume lost at frame 1. Options (a) all edges straight / (b)
+remesh / (c) guard await the owner (memory.md 2026-12-03 evening; page v39).
 
 ## Initial mesh from φ_s (2026-10-31) — `src/fem/meshes/mesh_observed.jl`
 
@@ -549,8 +554,9 @@ plain `@threads`/`pmap`.
 ## Review checks
 
 - Node normals on a P2 (Tet2) surface: check corner nodes on flat faces, not only mid-nodes; ∂V/∂x vanishes there.
-- Code that indexes element tables by `volume_element_shape` must check `size(IEN, 1)`: the structured generators
-  build hexes when asked for `:Tet`.
+- Code (or a keyword option) that indexes element tables by `volume_element_shape` or Tet10 node position must
+  check `size(IEN, 1)` at the public entry: the structured generators build hexes when asked for `:Tet`, and
+  `straight_edges` once relied on the guard's check.
 - A result on one observed mesh is checked on a second Gmsh mesh of the same field (another folder): a surface sliver
   in one and not the other decided whether the fill ran through.
 - A fold on a P2 mesh is traced to the node that moved (corner or mid-node) before it is called a sliver problem: the
