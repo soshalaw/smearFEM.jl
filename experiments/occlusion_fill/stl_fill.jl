@@ -8,12 +8,16 @@
 # mid-nodes alone, and the volume against step 0's.
 #
 # usage: julia -O3 --threads=auto --project=<repo> stl_fill.jl <field.h5> <indentor_samples.csv> <out_dir>
-#        [elem_size_mm] [--press-depth=D] [--press-frames=N] [--mesh=DIR] [--no-still] [--edges=E]
+#        [elem_size_mm] [--press-depth=D] [--press-frames=N] [--trajectory=CSV] [--mesh=DIR] [--no-still]
+#        [--edges=E]
 # field.h5: `stl_field.py`; indentor_samples.csv: smearPerception `tools/analysis/indentor_gt.py` (a sphere).
 # --press-depth: how deep the sphere goes [mm], 5 by default; --press-frames: frames to reach it (and as many
-# back out), 10 by default; --mesh: read the conform mesh a run made before in DIR instead of meshing again;
-# --no-still: leave out the held-still test; --edges: `volume_update!`'s `edges`, matched (default), straight
-# (every edge straight) or curved (straight, then the mid-nodes onto the surface, limited so nothing folds).
+# back out), 10 by default; --trajectory: move the sphere through the centres of an
+# `indentor_trajectory.csv` (smear-rendering `make_indentor_run.py --trajectory-only`, one frame per step)
+# instead of the straight press, the tables then carry the file's phase; --mesh: read the conform mesh a run
+# made before in DIR instead of meshing again; --no-still: leave out the held-still test; --edges:
+# `volume_update!`'s `edges`, matched (default), straight (every edge straight) or curved (straight, then the
+# mid-nodes onto the surface, limited so nothing folds).
 include(joinpath(@__DIR__, "render_fill.jl"))
 
 const STILL_STEPS = 20
@@ -22,7 +26,8 @@ const PRESS_STEPS = 10           # in, then as many out
 const CONTACT_OVERLAP = 0.1      # mm, as the indentor ground truth's contact flag
 const MESH_FOLDERS = ("mesh_a", "mesh_b", joinpath("deeper", "path", "mesh_c"))   # Gmsh can depend on it
 const STL_USAGE = "usage: stl_fill.jl <field.h5> <indentor_samples.csv> <out_dir> [elem_size_mm] " *
-                  "[--press-depth=D] [--press-frames=N] [--mesh=DIR] [--no-still] [--edges=E]"
+                  "[--press-depth=D] [--press-frames=N] [--trajectory=CSV] [--mesh=DIR] [--no-still] " *
+                  "[--edges=E]"
 
 """
     read_stl_field(path) -> (; phi, grid, table_z)
@@ -93,6 +98,49 @@ Frames with a section plot for a press over `frames` steps: half way in, full de
 function section_frames(frames)
     half = max(1, frames ÷ 2)
     return Tuple(unique((half, frames, frames + half)))
+end
+
+"""
+    read_trajectory(path) -> (; frames, centres, phases)
+
+smear-rendering's `indentor_trajectory.csv` (frame, t_s, x_mm, y_mm, z_mm, phase): the frames, the sphere's
+centre per frame (3 × frames, mm, in the dough's frame) and the phase names.
+"""
+function read_trajectory(path)
+    t = CSV.read(path, DataFrame)
+    t.frame == 0:nrow(t) - 1 || error("$path: the frames must run 0, 1, 2, … in order")
+    return (; frames=collect(t.frame), centres=permutedims(Matrix{Float64}(t[:, [:x_mm, :y_mm, :z_mm]])),
+            phases=String.(t.phase))
+end
+
+"""
+    sphere_overlap(phi, grid, P, c, r) -> Float64
+
+How deep a sphere (radius `r`, centre `c`) reaches into the material [mm], 0 when apart: `r` minus the
+centre's distance to the surface, the field's signed distance where `c` is on the grid, else the distance to
+the nearest crossing in `P` (the unpressed field's).
+"""
+function sphere_overlap(phi, grid, P, c, r)
+    d = sample_field(phi, grid, reshape(c, 3, 1))[1]
+    isfinite(d) || (d = minimum(norm(p - c) for p in eachcol(P)))
+    return max(0.0, r - d)
+end
+
+"""The sphere (radius `r`) moved through `trajectory`'s centres (`read_trajectory`), one step per frame."""
+function trajectory_steps(field, trajectory, r)
+    P, _ = zero_crossings(field.phi, field.grid)
+    return map(trajectory.frames, eachcol(trajectory.centres)) do n, c
+        truth_step(n, pressed_field(field.phi, field.grid, c, r), field.grid, collect(c),
+                   sphere_overlap(field.phi, field.grid, P, c, r))
+    end
+end
+
+"""Frames with a section plot on a trajectory: each press at full depth (its hold's first frame), the last."""
+function trajectory_section_frames(trajectory)
+    phases = trajectory.phases
+    hold_starts = [trajectory.frames[i] for i in eachindex(phases)
+                   if startswith(phases[i], "hold") && (i == 1 || phases[i - 1] != phases[i])]
+    return Tuple(unique([hold_starts; trajectory.frames[end]]))
 end
 
 """
@@ -185,12 +233,15 @@ end
 
 function stl_main(args)
     flags, positional = filter(startswith("--"), args), filter(!startswith("--"), args)
-    valued = ("press-depth", "press-frames", "mesh", "edges")
+    valued = ("press-depth", "press-frames", "trajectory", "mesh", "edges")
     known(f) = f == "--no-still" || any(startswith(f, "--$o=") for o in valued)
     unknown = filter(!known, flags)
     isempty(unknown) && length(positional) in (3, 4) || error(STL_USAGE)
     option(name) = (i = findlast(startswith("--$name="), flags);
                     isnothing(i) ? nothing : split(flags[i], '='; limit=2)[2])
+    trajectory_path = option("trajectory")
+    isnothing(trajectory_path) || all(isnothing, (option("press-depth"), option("press-frames"))) ||
+        error("--trajectory replaces --press-depth and --press-frames")
     press_depth = parse(Float64, something(option("press-depth"), string(PRESS_DEPTH)))
     press_depth > 0 || error("--press-depth must be positive, got $press_depth")
     press_frames = parse(Int, something(option("press-frames"), string(PRESS_STEPS)))
@@ -205,11 +256,20 @@ function stl_main(args)
     probe_samples = read_probe_samples(samples_path)
     r = median(norm.(eachcol(probe_samples.points)))
     top = top_point(field.phi, field.grid)
-    @info "indentor r $(round(r, digits=3)) mm, pressed $press_depth mm deep at " *
-          "$(round.(top, digits=2)) mm over $press_frames frames"
     tests = Pair{String,Vector}[]
     "--no-still" in flags || push!(tests, "still" => still_steps(field, top + [0.0, 0.0, r]))
-    push!(tests, "press" => press_steps(field, top, r; frames=press_frames, depth=press_depth))
+    if isnothing(trajectory_path)
+        @info "indentor r $(round(r, digits=3)) mm, pressed $press_depth mm deep at " *
+              "$(round.(top, digits=2)) mm over $press_frames frames"
+        push!(tests, "press" => press_steps(field, top, r; frames=press_frames, depth=press_depth))
+        sections = section_frames(press_frames)
+    else
+        trajectory = read_trajectory(trajectory_path)
+        @info "indentor r $(round(r, digits=3)) mm along $trajectory_path, " *
+              "$(length(trajectory.frames)) frames"
+        push!(tests, "press" => trajectory_steps(field, trajectory, r))
+        sections = trajectory_section_frames(trajectory)
+    end
 
     meshes, names = if isnothing(mesh_dir)
         meshes_in_folders(field, out_dir, elem_size)
@@ -227,15 +287,19 @@ function stl_main(args)
         for (test, steps) in tests, (name, use_contact) in (test == "still" ? (("still", false),) :
                                                              (("press_A", true), ("press_B", false)))
             res = run_fill(mesh, (; steps, field.grid); probe_samples, use_contact,
-                           frames=test == "press" ? section_frames(press_frames) : (), edges)
+                           frames=test == "press" ? sections : (), edges)
             table = sort(outerjoin(truth_measures(res.scene, steps, field.grid, nodes, mesh), res.rows;
                                    on=:n), :n)
+            # frames run 0, 1, 2, … (read_trajectory checks), so frame n is row n + 1
+            test == "press" && !isnothing(trajectory_path) &&
+                insertcols!(table, 2, :phase => trajectory.phases[table.n .+ 1])
             CSV.write(joinpath(dir, "$name.csv"), table)
             CSV.write(joinpath(dir, "folds_$name.csv"), res.folds)
             write_series(joinpath(dir, "series_$name"), res.scene, steps, mesh.IEN)
             for (n, snap) in sort(collect(res.snapshots); by=first)
-                plot_section(snap, mesh, probe_samples, top[1]; slab=0.5 * field.grid.delta,
-                             title="$name, step $n, x = $(round(top[1], digits=1)) mm",
+                x_c = snap.pose[1, 4]          # the cut through the sphere's centre
+                plot_section(snap, mesh, probe_samples, x_c; slab=0.5 * field.grid.delta,
+                             title="$name, step $n, x = $(round(x_c, digits=1)) mm",
                              path=joinpath(dir, "section_$(name)_$(lpad(n, 3, '0')).png"))
             end
             test == "press" && push!(press_runs, name => res.rows)
