@@ -3161,3 +3161,13 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
   would overhang). Proposed on page v32 (decision 1): `--press-depth=D` (default 5), 10 mm in 4 frames and in 1 frame,
   runs A/B, outputs press_4_d10/, press_1_d10/; check = press_1 rerun at 5 mm. Awaiting the go.
   **Gotcha:** h5py reads stl_field.py's field.h5 as (z, y, x) (Julia reads (x, y, z)); transpose before slicing.
+- **Owner's go: "go for 15mm that would be in 12 steps"** (1.25 mm/frame, frames 0-24). Built `--press-depth=D`
+  (dd6be48 on occlusion-fill, not pushed; check: 1-frame at 5 mm reproduced press_1 exactly; Level 1 PASS, one
+  cosmetic note taken). Run A/B into SSD stl_dough_24112026/press_12_d15/ (page v33). Results: frames 0-4 identical
+  to press_4 (same rate). A: guard acts from frame 5 (6.25 mm) to 19; nodes left inside the sphere (1 at 5-6, 29 at 7,
+  74 at full depth); the deepest node stops at 9.68 mm (frames 8-17); from frame 8 (10 mm) elements inside out at the
+  14 points (never at quadrature points): 11 elements, 34 element-frames, frames 8-18, guard unresolved, worst ratio
+  -0.151; full depth 5.91 mm off (dent ~6 mm short); end 1.87 mm off, moved 3.87, volume -0.40 %; 188 ms median,
+  guard-round frames 204-299 ms. B: 13.57 mm off at full depth, 88 nodes inside. Inferred (not traced): total depth,
+  not step size (same rate fine to 5 mm); ~6.7 mm elements crushed; guard undo pins probe nodes inside (finding A).
+  Ideas only: finer top elements, remesh on quality drop, undone nodes follow neighbours.
