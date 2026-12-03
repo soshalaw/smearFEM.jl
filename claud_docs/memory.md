@@ -3306,3 +3306,15 @@ fixes 7781a49, NOT pushed or merged.
   observed meshes (`Mesh.SecondOrderLinear = 1`, `curved_boundary=false` default), on which the observed Stokes
   squeeze already ran. Inferred, not run: with prediction in the loop each Stokes window curves edges again and
   each straight-edge update flattens them (a step per update, as large as the window bent them). Page v43.
+- Owner, 2026-12-03: "how can we preserve the curve edges and avoid the element folding". Proposed (page v44,
+  decision 1; nothing built): move straight, then curve. (1) today's fill and guard on the corners with every
+  edge straight (inside too); (2) surface mid-nodes onto the observed surface along the edge normal, inside
+  mid-nodes by one more back-substitution of the interior solve, corners held; (3) exact check per element: the
+  20 Bezier coefficients of the cubic det J, curving halved up to 8 times where below 0.1 of the straight det J
+  [floor not decided], else none. Evidence (scratch corner_tets_all.py, edge_curving.py, edge_sag.py): in all 12
+  run series no corner tet was ever <= 0 (smallest 0.158 of frame 0, worst corner-tet mean ratio 0.183, both the
+  15 mm straight run A). Surface sag the field asks of each edge (straight run frames): median 0.12 mm, at rest
+  max 0.468 mm (tilt <= 15 deg); edges asked > 30 deg at most 9 per frame (15 mm A), mostly on the dent's rim up
+  to frame 13; today's fill bent up to 31 per frame (frame 14). Alternatives on the page: inversion-proof inside
+  solve, mid-node optimisation (Gmsh HighOrderOptimize-like), straight edges. API proposed: edges = :matched |
+  :straight | :curved, new file src/optimization/curved_edges.jl; six tests await approval.
