@@ -14,7 +14,8 @@ and seen from inside: a Crinkle clip keeps every element the plane crosses, so c
 element near the surface would remove nothing. Without --element it is x. --element E also draws that
 element on its own, outlined. Fields: mean_ratio_14 (default; at the guard's 14 points, <= 0 = inside out),
 mean_ratio (at the quadrature points), guard (0 untouched, 1 acted on, 2 unresolved), element; point data
-v, move, move_since_0.
+v, move, move_since_0. v is NaN (grey) at nodes that are not surface candidates, so the default cut through
+the mesh centre is grey: look at v with --element on the surface.
 """
 import argparse
 import os
@@ -70,6 +71,10 @@ def main(args):
     mesh = PVDReader(FileName=os.path.join(files, "fill.pvd"))
     crossings = PVDReader(FileName=os.path.join(files, "crossings.pvd"))
     view = GetActiveViewOrCreate("RenderView")
+    times = mesh.TimestepValues
+    steps = [round(t) for t in (times if hasattr(times, "__len__") else [times])]
+    if args.step not in steps:      # ParaView would quietly show the nearest step instead
+        sys.exit(f"step {args.step} is not in the series (steps {steps[0]} to {steps[-1]})")
     scene = GetAnimationScene()
     scene.UpdateAnimationUsingDataTimeSteps()
     scene.AnimationTime = float(args.step)
@@ -98,6 +103,7 @@ def main(args):
         solid.EdgeColor = [0.0, 0.0, 0.0]
         solid.LineWidth = 3.0
     lut = GetColorTransferFunction(args.field)
+    lut.NanColor = [0.75, 0.75, 0.75]
     if args.field in QUALITY_FIELDS:
         lut.ApplyPreset("Cool to Warm", True)
         lut.InvertTransferFunction()                # low quality red

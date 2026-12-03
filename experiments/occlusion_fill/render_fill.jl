@@ -194,12 +194,15 @@ A run's ParaView series in `dir/vtkFiles/`: `fill.pvd` (the mesh per step, `scen
 """
 function write_series(dir, scene, steps, IEN)
     ne = size(IEN, 2)
+    shown = steps[eachindex(scene)]                   # a stopped run has fewer steps than the recording
+    # the series' time is the index from 0; fill_view.py's --step must be the n of run_<A|B>.csv and folds
+    [s.n for s in shown] == 0:(length(shown) - 1) ||
+        throw(ArgumentError("the steps are not numbered 0, 1, 2, …: the series' times would not be their n"))
     write_scene(dir, [s.X for s in scene], IEN, 3, nothing; element_shape=:Tet, basis_order=2, name="fill",
                 point_fields=(; v=[s.v for s in scene], move=[s.move for s in scene],
                               move_since_0=[s.since_0 for s in scene]),
                 cell_fields=(; mean_ratio=[s.q for s in scene], mean_ratio_14=[s.q14 for s in scene],
                              guard=[s.guard for s in scene], element=fill(collect(1:ne), length(scene))))
-    shown = steps[eachindex(scene)]                   # a stopped run has fewer steps than the recording
     write_point_series(dir, [s.points for s in shown], [s.normals for s in shown])
 end
 
