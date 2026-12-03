@@ -3155,3 +3155,9 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
   2026-12-03 check run vs 98-100 earlier), so the rows' time differences are noise; moved_since_0_max is any node,
   not "the top". Runs used the working tree that became f70397e (only a docstring and a comment changed after).
   New research check (timings need a repeat's spread) added to ~/.claude/review/research-checks.md.
+- **Owner: "can we make the indentation a bit bigger? what is the trajectory of z now?"** Now: straight down along z
+  at the dough's highest point (0.04, -0.09, 61.73) mm, lowest point 61.73 - d, centre 76.73 - d (r 15). Dough ~65 mm
+  wide, 61.7 mm high, domed. Dent width in the x = 0.04 section: 20 mm at 5 mm deep, 26 at 10, 29 at 15 (= r; deeper
+  would overhang). Proposed on page v32 (decision 1): `--press-depth=D` (default 5), 10 mm in 4 frames and in 1 frame,
+  runs A/B, outputs press_4_d10/, press_1_d10/; check = press_1 rerun at 5 mm. Awaiting the go.
+  **Gotcha:** h5py reads stl_field.py's field.h5 as (z, y, x) (Julia reads (x, y, z)); transpose before slicing.
