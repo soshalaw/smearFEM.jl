@@ -196,16 +196,18 @@ finding B (a straightened mid-node uses its corners' full moves) not fixed. memo
 conform mesh saved by an earlier run (DIR/observed.msh + `_conform_to_observations!` again, a copy of
 `mesh_from_field`'s tail: keep in step) so remade runs use the same mesh despite Gmsh's folder dependence. Owner's
 press in 4 frames (to present) and 1 frame (worst case): SSD `stl_dough_24112026/press_4/`, `press_1/`.
-**`edges` (2026-12-03, owner's go; occlusion-fill cacc4f9 + 4bf9e27, not pushed, default `:matched`):**
+**`edges` (2026-12-03, owner's go; occlusion-fill cacc4f9, 4bf9e27, fdc45e6, 52a893d, not pushed, default `:matched`):**
 `volume_update!(...; edges=:matched | :straight | :curved, curve_floor=0.1)` replaces `straight_edges` (5d317d2,
 7781a49). `:straight`: surface corners matched, every mid-node on its chord (surface ones in steps 1-3 and the guard,
 inside ones after every solve); it moves the mesh's straight-sided copy. `:curved` (`src/optimization/curved_edges.jl`):
-`:straight`, then the surface mid-nodes onto the observed surface (mean corner normal, the gate, reach L/2), the inside
-ones by a second factorization with every corner held (the plan said a back-substitution: a deviation, owner decides),
-then the exact Bézier check of det J limits the curving (floor 0.1 [not decided]). STL runs: no fold in any `:curved`
-run, end fit 0.011 mm median, but 21 % of the surface mid-nodes find no match at 5 deg and stay on their chord (a
-0.46 mm step at frame 1, no press), and ~165 ms a frame (twice `:straight`). Decisions D1 (unmatched mid-nodes) and
-D2 (inside mid-nodes) await the owner (memory.md 2026-12-03 night; page v47).
+`:straight`, then the surface mid-nodes onto the observed surface (mean corner normal, the gate, reach L/2); an
+unmatched one keeps its offset from the chord in the mesh as it came (owner's D1 b); the inside ones follow by
+back-substitution on step 1's factorization, every corner's offset then set back to 0 (owner's D2 b: leaving them
+straight lost up to 0.49 mm on the 15 mm press); then the exact Bézier check of det J limits the curving (floor 0.1
+[not decided]). STL runs (edges_20261203c): no fold, end fit 0.010 mm median, 111-126 ms a frame (`:straight` 74-81).
+The 0.27 mm left at frame 1 is inside mid-nodes bending once (the step-0 mesh's inside edges are straight): owner
+decides whether to bend them at meshing (memory.md 2026-12-03 late night; page v48). NO TEST covers D1(b) yet (every
+test mesh is straight-edged, so kept offset == chord): the proposed fixture with pre-curved mid-nodes awaits the owner.
 **The volume update does not conserve volume (owner, 2026-12-03): the material is assumed compressible.** A volume
 change in the fill is no loss or cost in itself; judge the fill by its fit to the observed surface and by steps no
 press caused. `volume_pct` in the run tables is a shape check only.

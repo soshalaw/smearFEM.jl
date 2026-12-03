@@ -3378,3 +3378,48 @@ fixes 7781a49, NOT pushed or merged.
   (recommended; not built or measured) / wider curving gate (needs the gate sweep). D2 inside mid-nodes: second
   factorization (built) / back-substitution (the plan's wording) / straight (recommended: run 15 mm with both, pick
   straight if it holds). Johnen, Remacle & Geuzaine: OpenAlex gives 2012, J. Comput. Phys. (print year not checked).
+
+## 2026-12-03 (late night) — Owner's D1/D2 built: unmatched mid-nodes keep their offset; inside by back-substitution
+
+- **Owner's go (2026-12-03): "Go ahead"** on D1 (b) keep last frame's offset from the chord, D2 (run the 15 mm press
+  with (b) back-substitution and (c) straight, take (c) if it holds) and the three review tests. occlusion-fill
+  fdc45e6 (not pushed). D1(b): `Δ[:, .!curved] = X_mesh[:, kept] - X[:, kept]` (X = straightened copy, so the offset
+  from the chord in the mesh as it came), z zeroed on the table. D2(b): `solve_interior(U)` on step 1's factorization
+  with surface corners 0 and surface mids Δ, then every corner's offset set back to 0. 52a893d: comment only.
+- D2 run (SSD edges_d2_20261203/press_12_d15_{a,b,c}, one session; a = 4bf9e27 + D1(b), b and c scratch copies).
+  Criteria for "(c) holds", fixed before the run in my notes only (not shown to the owner): no fold at 14 points,
+  Bézier-certified every frame, curve_unresolved 0, end fit median within 0.002 mm of (a), surface_max no more than
+  0.1 mm worse. (c) FAILED the last: run A surface_max 3.31 vs 2.95 mm (per frame up to +0.49 at frame 22; the
+  corners diverge too, since the next frame's stiffness is assembled on the curved mesh, inside mids included).
+  Why: with inside mids straight the surface elements lose Bézier ratio faster (frame 1 worst 0.705 vs 0.806/0.807),
+  the limiter takes back more (curve_acted max 40 vs 32 in a frame). (b) matched (a): same folds (none), all
+  certified, fit 0.0103/0.0099 mm, surface_max 2.947 both, per frame within 0.09 mm; median ms A/B: a 177/170,
+  b 125/128, c 127/110. So (b), the plan's original wording.
+- Tests (fdc45e6): "the limiter on its own: halves, flattens, stops, skips" (two hand-built Tet10 on one face, the
+  second inverted), "in contact: surface mid-nodes curved onto the probe, none inside it", "the arguments"; the
+  crease testset's ratio helpers hoisted to the curved testset (`straight_det(Ys, e)`, `ratio(Y, Ys, e)`).
+  Gotcha: a local function named like one in an enclosing testset (`inside`) becomes the same function: Julia
+  lowered the guard testset's `inside(a)` with my body and errored "surface_mids not defined"; renamed `in_probe`.
+  Fill tests 218/218; Pkg.test 98 503 + the 5 known failures. Mutations (scratch copy $TMPDIR/mut_d2,
+  mutate_d2.py): limiter skip off, flatten without its stop (hangs, killed at 600 s), halve -> 0, no probe in step 2,
+  no edges check, curve_floor low / high bound, corners not zeroed: all 8 caught.
+- Nine runs (SSD edges_20261203c, fdc45e6, one session): :matched = morning tables exactly (34 columns, 6 runs);
+  :matched and :straight = edges_20261203b exactly (time aside); :curved 15 mm = the D2 (b) run exactly. :curved:
+  no fold, worst Bézier 0.10/0.81 (15 mm), 0.63/0.81, 0.52/0.81; fit 0.010 mm; frame-1 step run B 0.27 mm (was
+  0.455); median ms A/B 15 mm 154/91 matched, 80/79 straight, 126/114 curved; 5 mm/4 93/88, 81/74, 122/118;
+  5 mm/1 102/86, 77/78, 118/111.
+- The remaining 0.27 mm frame-1 step (diag_step.jl, 4-frame press run B): all inside mid-nodes (686 move > 0.1 mm;
+  surface max 0.21, a matched mid at the table rim). The step-0 conform mesh has curved surface edges and straight
+  inside edges (all 2952 inside mids exactly on their chords); frame 1's back-substitution bends them, up to 0.31 mm
+  off their chords (median 0.09), once (largest move since 0: 0.267 at frame 1, 0.271 at the end). The 240
+  unmatched surface mids move <= 0.055 mm; surface mid p95 to the surface at frame 1 0.05 mm (was 0.22).
+  New owner decision (page v48): (a) leave (recommended for now) / (b) bend inside edges once at meshing.
+- Proposed tests (await the owner): no step where nothing is matched (D1); inside mid-nodes follow (D2, fails with (c)).
+- Level 1 review (opencode: Spike timed out, exit 3; code-task-reviewer): no bug. IMPORTANT finding: no test can fail
+  for D1(b) - every :curved test starts from Gmsh's straight mesh, where X_mesh - X = 0 at every mid-node, so kept
+  offset == chord (it reverted line 587 in a scratch copy: 218/218 still pass). My 8 mutations never reverted D1(b)
+  itself. Closed by proposed test 1 (awaits the owner; not written unasked). Minor: a comment's "~50 ms" vs the
+  report's "~68 ms" (different runs): number dropped (52a893d). Code-checks line merged: revert each behaviour change
+  in a scratch copy and run the tests; a change acting only on inputs no fixture makes passes everything.
+- Page v48 (version 1796325407-f547): status on top, decisions 1/2 resolved and the afternoon section closed as a
+  record, D2 table, nine-run table, the step-0 inside-edge decision with a figure, two proposed tests.
