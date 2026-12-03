@@ -584,6 +584,9 @@ end
                                                15.0 - norm([x, y, z] - [0.0, 0.0, 50.0])),
                               (-32.0, -32.0, -3.0), (32.0, 32.0, 46.0), 0.5)
             wide = GatedClosestPointCost(; patch=5.0, max_angle_deg=30.0)
+            # an element's smallest Bézier coefficient of det J at Y over its det J at Ys (all edges straight)
+            straight_det(Ys, e) = o * smearFEM._jacobian_det_norm(Ys, IEN, e, Gs[1])[1]
+            ratio(Y, Ys, e) = minimum(o .* smearFEM._det_bezier(Y[:, IEN[:, e]])) / straight_det(Ys, e)
 
             @testset "the Bézier coefficients of det J" begin
                 # Gmsh's elements are straight: det J is one number, every coefficient is it
@@ -637,13 +640,11 @@ end
                 s = volume_update!(model(), dent; gate=wide, edges=:straight)
                 c = volume_update!(model(), dent; gate=wide, edges=:curved)
                 Ys = X + s.u
-                straight_det(e) = o * smearFEM._jacobian_det_norm(Ys, IEN, e, Gs[1])[1]
-                ratio(Y, e) = minimum(o .* smearFEM._det_bezier(Y[:, IEN[:, e]])) / straight_det(e)
-                @test all(e -> straight_det(e) > 0, axes(IEN, 2))
+                @test all(e -> straight_det(Ys, e) > 0, axes(IEN, 2))
                 # full curving takes elements at the dent's rim below the floor ...
-                @test any(e -> ratio(Ys + c.curve.offsets, e) < 0.1, axes(IEN, 2))
+                @test any(e -> ratio(Ys + c.curve.offsets, Ys, e) < 0.1, axes(IEN, 2))
                 # ... the limiter keeps every element at or above it
-                @test all(e -> ratio(X + c.u, e) >= 0.1, axes(IEN, 2))
+                @test all(e -> ratio(X + c.u, Ys, e) >= 0.1, axes(IEN, 2))
                 @test c.u ≈ s.u + c.curve.offsets .* c.curve.scale' atol = 1e-12
                 limited = unique(vec(IEN[5:10, c.curve.acted]))
                 asked(a) = norm(c.curve.offsets[:, a]) > 0
@@ -652,11 +653,75 @@ end
                 @test all(==(1.0), c.curve.scale[setdiff(1:size(X, 2), limited)])     # the rest fully
             end
 
+            @testset "the limiter on its own: halves, flattens, stops, skips" begin
+                # two Tet10 on the face (1, 2, 3), every edge straight; the second (corners 1, 2, 3, 5) is
+                # inside out
+                T = [1 1; 2 2; 3 3; 4 5; 6 6; 7 7; 8 8; 9 12; 10 13; 11 14]
+                Y = zeros(3, 14)
+                Y[:, 1:5] = [0.0 1 0 0 0; 0 0 1 0 0; 0 0 0 1 -1]
+                for e in 1:2, (ia, im, ib) in smearFEM._TET_EDGES
+                    Y[:, T[im, e]] = (Y[:, T[ia, e]] + Y[:, T[ib, e]]) / 2
+                end
+                oT = sign(det(Y[:, T[:, 1]] * Gs[1]))
+                @test sign(det(Y[:, T[:, 2]] * Gs[1])) == -oT
+                ratio_T(Z, e) = minimum(oT .* smearFEM._det_bezier(Z[:, T[:, e]])) /
+                                abs(det(Y[:, T[:, e]] * Gs[1]))
+                limit(δ; rounds) = smearFEM._limit_curving(Y, δ, T, oT; floor=0.1, rounds)
+                # mid-node 9 (edge 1–4) at 0.15 of the edge from corner 1: element 1 inside out there
+                δ = zeros(3, 14)
+                δ[:, 9] = 0.35 * (Y[:, 1] - Y[:, 4])
+                @test ratio_T(Y + δ, 1) < 0
+                # no halving rounds: its mid-nodes straightened at once
+                r = limit(δ; rounds=0)
+                @test r.rounds == 0 && r.acted == [1] && r.flattened == 6 && isempty(r.unresolved)
+                @test all(==(0.0), r.scale[T[5:10, 1]]) && ratio_T(Y + δ .* r.scale', 1) >= 0.1
+                # with rounds: halved until above the floor, and not further
+                r = limit(δ; rounds=8)
+                @test r.flattened == 0 && 0 < r.scale[9] < 1 && isempty(r.unresolved)
+                @test ratio_T(Y + δ .* r.scale', 1) >= 0.1 && ratio_T(Y + δ .* (2 .* r.scale'), 1) < 0.1
+                # an offset that moves a corner (4 through the face): no mid-node scale helps; it stops
+                δc = zeros(3, 14)
+                δc[3, 4] = -2.0
+                r = limit(δc; rounds=8)
+                @test r.unresolved == [1] && r.rounds == 8
+                @test all(==(0.0), r.scale[T[5:10, 1]]) && r.scale[4] == 1
+                # element 2's corner tet is inside out: left out, its own mid-nodes untouched; 1 limited
+                δ[:, 12] = 0.35 * (Y[:, 1] - Y[:, 5])
+                r = limit(δ; rounds=8)
+                @test r.skipped == [2] && r.acted == [1] && isempty(r.unresolved)
+                @test all(==(1.0), r.scale[[12, 13, 14]]) && r.scale[9] < 1
+            end
+
             @testset "step 2 never moves a corner" begin
                 s = volume_update!(model(), dent; gate=wide, edges=:straight)
                 c = volume_update!(model(), dent; gate=wide, edges=:curved)
                 @test c.u[:, corners] == s.u[:, corners] && c.guard == s.guard
                 @test maximum(abs.(c.u - s.u)) > 0.01         # the mid-nodes curved
+            end
+
+            @testset "in contact: surface mid-nodes curved onto the probe, none inside it" begin
+                # a sphere r 15 pressed 3 mm into the top; it hides the top's middle from the cameras
+                f = field_closed(; hidden=(x, y, z) -> hypot(x, y) < 12.0)
+                pose = [1.0 0 0 0; 0 1 0 0; 0 0 1 52; 0 0 0 1]
+                probe = (; sphere_samples([0.0, 0.0, 0.0], 15.0)..., pose)
+                press(edges) = volume_update!(model(), f; gate, probe, contact=true, edges)
+                s, c = press(:straight), press(:curved)
+                world = smearFEM._probe_in_world(probe)
+                in_probe(u) = smearFEM._inside_probe(world, X[:, surface_mids] + u[:, surface_mids]).inside
+                @test any(in_probe(s.u))                    # on their chords they cut into the sphere
+                @test !any(in_probe(c.u))
+                @test all(e -> ratio(X + c.u, X + s.u, e) >= 0.1, axes(IEN, 2))
+            end
+
+            @testset "the arguments" begin
+                f = field_r(25.5)
+                run(; kwargs...) = volume_update!(model(), f; gate, kwargs...)
+                @test_throws ArgumentError("edges must be :matched, :straight or :curved, got other") run(
+                    edges=:other)
+                for floor in (0.0, 1.0)
+                    @test_throws ArgumentError("curve_floor must be in (0, 1), got $floor") run(
+                        edges=:curved, curve_floor=floor)
+                end
             end
 
             @testset "the default :matched is today's fill" begin

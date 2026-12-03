@@ -485,11 +485,11 @@ affected: it pairs only gated camera matches.
   only if its corner tet is (independently placed mid-nodes bent edges until elements turned inside out at a
   corner, owner's 15 mm press). It moves the mesh's straight-sided copy (`_straightened`): on a mesh with
   curved edges the interior does not follow the mid-nodes' step onto their chords, a change of shape that no
-  press made. `:curved`: `:straight`, then the surface mid-nodes go onto the observed
-  surface (`_surface_curving`; unmatched ones stay on their chord), the inside mid-nodes follow by the
-  interior solve with every corner held, and the curving is limited so that no element is inside out anywhere
-  (`_limit_curving`): the corners are `:straight`'s exactly. Both need every candidate mid-node's corners
-  among the candidates, else an `ArgumentError`.
+  press made. `:curved`: `:straight`, then the surface mid-nodes go onto the observed surface
+  (`_surface_curving`; unmatched ones keep their offset from the chord in the mesh as it came), the inside
+  mid-nodes follow by step 1's interior solve with every corner then put back, and the curving is limited so
+  that no element is inside out anywhere (`_limit_curving`): the corners are `:straight`'s exactly. Both need
+  every candidate mid-node's corners among the candidates, else an `ArgumentError`.
 - `curve_floor::Real`: `[not decided]` `:curved`: the limiter's floor on an element's smallest Bézier
   coefficient of det J over its corner tet's det J, in (0, 1) (a straight element's is 1, up to rounding).
 
@@ -497,17 +497,18 @@ affected: it pairs only gated camera matches.
 - `u::Matrix{Float64}`: Nodal displacements (3 × nNodes).
 - `nodes::Vector{Int}`: The candidate nodes, unique.
 - `v::Vector{Float64}`: Visibility of each candidate after the push-out: 1, 0 or 0.5 (in between). A mid-node
-  under `:straight` or `:curved`: NaN on its chord, 1 when curved onto the observed surface (`:curved`, before
-  the limiter).
+  under `:straight` or `:curved`: NaN, no match of its own (on its chord under `:straight`; under `:curved` it
+  keeps its offset from the chord), 1 when curved onto the observed surface (`:curved`, before the limiter).
 - `guard`: `nothing` without the guard, else `(; acted, straightened, rounds, undone, unresolved)`: the
   elements bad after the fill, the number of mid-nodes straightened, of halving rounds and of candidate nodes
   undone, and the elements still bad at the end (a warning names them).
 - `curve`: `nothing` unless `:curved`, else `(; offsets, scale, matched, acted, rounds, flattened, skipped,
   unresolved)`: the mid-nodes' asked moves from their chords (3 × nNodes, 0 at every corner) and the
   limiter's scale of each (nNodes; `u` is `:straight`'s plus `offsets .* scale'`), the number of surface
-  mid-nodes curved onto a match, the elements the limiter changed, its halving rounds, the mid-nodes it
-  straightened in the end, the elements it left out because their corner tet is inside out, and the elements
-  still below the floor at the end (none unless the offsets moved a corner; a warning names them).
+  mid-nodes curved onto a match (the others asked to keep their offset), the elements the limiter changed,
+  its halving rounds, the mid-nodes it straightened in the end, the elements it left out because their corner
+  tet is inside out, and the elements still below the floor at the end (none unless the offsets moved a
+  corner; a warning names them).
 """
 function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCost,
                         nodes::AbstractVector{Int}=_free_surface_nodes(mdl.mesh), probe=nothing,
@@ -563,9 +564,9 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
         _on_chords!(u_surface, ones(length(nodes)), X, chords, Dict(a => k for (k, a) in enumerate(nodes)))
     end
 
-    solve = _interior_solver(mdl, nodes; interior, β_table)
-    edges == :matched ||
-        (solve = _straight_inside(solve, X, filter(p -> !haskey(chords, first(p)), all_edges)))
+    solve_interior = _interior_solver(mdl, nodes; interior, β_table)
+    solve = edges == :matched ? solve_interior :
+            _straight_inside(solve_interior, X, filter(p -> !haskey(chords, first(p)), all_edges))
     Gq = guard || edges == :curved ? get_volume_basis_functions(mesh)[2] : nothing
     if guard
         u, report = _guarded_interior(X, mesh.IEN, nodes, u_surface, solve, Gq; quality_floor,
@@ -580,14 +581,18 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
         mids = [a for a in nodes if haskey(chords, a)]
         (; Δ, curved) = _surface_curving(gate, mesh, Y, mids, chords, crossings, crossing_normals,
                                          field.grid.delta, probe_world)
+        # a mid-node with no match keeps its offset from its chord, as a corner with no match keeps its place
+        # (owner, 2026-12-03: on the chord it stepped up to 0.46 mm with no press)
+        kept = mids[.!curved]
+        Δ[:, .!curved] = X_mesh[:, kept] - X[:, kept]
         Δ[3, on_table[mids]] .= 0.0
         v[indexin(mids, nodes)[curved]] .= 1.0
-        # the interior solve with every corner held: a second factorization on the mesh's cached system, which
-        # takes the place of step 1's (no longer used)
-        held = vcat(unique(vec(mesh.IEN[1:4, :])), mids)
-        U = zeros(3, length(held))
-        U[:, (end - length(mids) + 1):end] = Δ
-        offsets = _interior_solver(mdl, held; interior, β_table)(U)
+        # the inside mid-nodes follow by back-substitution on step 1's factorization (surface corners at 0),
+        # the inside corners it moves go back: a second factorization cost ~50 ms a frame (15 mm press)
+        U = zeros(3, length(nodes))
+        U[:, indexin(mids, nodes)] = Δ
+        offsets = solve_interior(U)
+        offsets[:, unique(vec(mesh.IEN[1:4, :]))] .= 0.0
         limit = _limit_curving(Y, offsets, mesh.IEN, _orientation(X, mesh.IEN, Gq); floor=curve_floor,
                                rounds=_CURVE_ROUNDS)
         isempty(limit.unresolved) ||
