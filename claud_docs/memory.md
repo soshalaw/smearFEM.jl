@@ -3115,3 +3115,10 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
   (rec.). 7 tests proposed; 5 existing testsets change.
 - **Gotcha:** the STL field's conform mesh remade in a temp folder has 4649 nodes, not the 4799 of stl_fill's three
   folders: Gmsh's folder dependence is not only the thin sheets'.
+- **Owner correction, same day: "I need the update in 2 steps, 5 mm per step."** Read as: one fill step = two passes;
+  each pass moves a free-surface node only along its normal at that pass's start, |t| <= 5 mm; normals recomputed
+  between the passes; up to 10 mm a step in all (today's reach). The r = 1 mm plan (v26) is superseded; page v27,
+  decision 1, asks the owner to confirm the reading. Recommended: search reach 10 mm per pass (move cut at 5 mm), the
+  interior + guard once after both passes; crossings once per step. The 5 mm cut would have acted on 1 node-step in
+  the measured runs (3415 A, seen, 5.51 mm 3D), none over 10 mm: the change is the direction plus the second match.
+  Cost [estimate]: +~16 ms a step (normals 3 + corridor 12 + fill 1). Nothing implemented.
