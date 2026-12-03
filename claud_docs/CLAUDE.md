@@ -186,6 +186,12 @@ folds a surface sliver at step 29 (nothing in the fill guards against it), and a
 bends edges; every fold seen was an edge cap (4 corners, 2 faces on the surface) folded by a mid-node. Proposed, not
 built: corners only + mid-nodes at edge midpoints, a quality-floor guard, the thin-sheet filter, conform on by default,
 a Gmsh time limit (memory.md 2026-12-02 evening; plan page v7). All await the owner.
+**Guard built (2026-12-03, owner's go; branch `occlusion-fill`, not pushed or merged):** `volume_update!(mdl, field;
+guard=true, quality_floor=0.1, guard_rounds=8)` (Tet10 only; bad = inside out at the 14 points, or below the floor and
+worse than before; straighten mid-nodes, halve, undo; returns `guard` stats), render_fill.jl with conform at step 0,
+ParaView series (`fill_view.py`), `stl_fill.jl` (the owner's STL test). Mask erosion 0-2 px does not clear the thin
+sheets for conform: P3 (3x3x3 opening + give-back in `_close_field`) awaits the owner, runs A/B wait on it. Guard
+finding B (a straightened mid-node uses its corners' full moves) not fixed. memory.md 2026-12-03.
 
 ## Initial mesh from φ_s (2026-10-31) — `src/fem/meshes/mesh_observed.jl`
 

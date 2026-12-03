@@ -3048,3 +3048,50 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
 - **Owner's go, 2026-12-02 (night): "Yes for both. For 2, let's leave this as proposed now and visit back later; note
   this as a todo."** Build plan v23 approved (5 tasks, 17 tests). **TODO (owner): revisit what "faster than real time"
   means** — for now one perception step, 0.1 s: fill median < 60 ms, p95 < 100 ms, first step and pauses reported.
+
+## 2026-12-03 — Guard build done (branch occlusion-fill, not pushed); erosion fails for conform; the STL test
+
+- **Built on the owner's go of 2026-12-02 (plan page v23, 5 tasks), each task Level-1 reviewed (opencode exit 3/401,
+  then code-task-reviewer) and fixed.** Worktree `.worktrees/occlusion-fill`, branch `occlusion-fill`, NOT pushed or
+  merged (Level 2 before any merge): 9bbf4f8 + 60860bf guard in `volume_update!(mdl, field; guard=true,
+  quality_floor=0.1, guard_rounds=8)` (`_guarded_interior`, `_element_quality!`, `_orientation` in
+  src/optimization/volume_fill.jl; factorize once per step in src/solver/volume_update.jl; Tet10 only, else
+  ArgumentError "pass guard=false"; returns `guard = (; acted, straightened, rounds, undone, unresolved)`);
+  3ca2faa + cb88b1b render_fill.jl (conform at step 0, guard stats, folds at the quadrature AND the 14 points, time
+  against 100 ms; warm-up on a copy); 063ffa8 + 5da51bc ParaView output (`write_scene` point/cell fields,
+  `write_point_series`, `series_<A|B>/`, `folds_<A|B>.csv`, `experiments/occlusion_fill/fill_view.py`: Crinkle clip,
+  `--field v|move_since_0|mean_ratio_14`, `--origin/--normal`; test/write_scene_test.jl); b493268 + 72cb172
+  `experiments/occlusion_fill/stl_fill.jl` (`ELEM_SIZE = 6.667` now one constant in render_fill.jl). smearPerception
+  sam-box: 253cb75 + 9d79918 `--mask-erode PX`, f12d4cb + 8fd1de5 `tools/test_objects/stl_field.py` (mm, not the SI
+  `--save-field` record).
+- **Reproduction:** the built guard gives the scratch version's nodes to <= 2.8e-14 mm on the four render meshes, runs
+  A and B, acting on the same elements.
+- **Erosion (task 5) does NOT clear the thin sheets:** steps 0-4 with k = 0, 1, 2 px (`SMEAR-DataFiles/output/
+  occlusion_fill/carreau5_rigid_top_py_my/erode_check/`); conform meshing of step 0 fails at every k in both folders
+  (k0 overlapping facets; k1 a discrete curve with wrong topology; k2 segment-facet intersection; "No elements in
+  volume 1"). Sharp-edge patches 7 / 5 / 2, highest genus 4 / 6 / 19. Erosion improves the crossings (step 0 median
+  0.012 -> 0.003 mm, beyond mu 3.137 mm 337 -> 262, max 9.0 -> 6.2 mm) at -13 % crossings at k = 2; p95 stays ~2 mm.
+  As the approved plan said: back to the owner with P3 (3x3x3 opening + give-back of removed voxels touching the
+  opened body, then the largest piece; removed voxels outside) as the fallback. Recommended to the owner: P3 as a
+  `_close_field`/`mesh_from_field` option (e.g. `sheet_filter`, off by default, [not decided]); alternatives (b) runs
+  A/B now on the plain mesh, (c) k = 3, 4. Runs A/B into `fill_guard/` and the whole-bag erosion run wait on it.
+- **STL test** (`stl_fill.jl`, owner's spec; `SMEAR-DataFiles/output/occlusion_fill/stl_dough_24112026/`): the 24 Nov
+  dough STL as a signed distance field (1 mm), conform mesh 4799 nodes, identical in three folders. Held still 20
+  steps: no fold, guard never acts, nodes move 0.09 mm at step 1 and creep to 0.14 mm by step 8, then stay; volume
+  -0.17 % from step 1. Sphere (r 15) pressed 5 mm into the top and out: run A (contact) follows it in, lags on the way
+  out (1.21 mm off at step 17, 0.50 mm at step 20 with nodes 1.34 mm from step 0; NOT traced; inferred: the dent's
+  tilted crossings fail the 5 deg gate once nodes leave the sphere); run B (no contact) never follows the dent (4.89 mm
+  off at full depth, 44 nodes inside the sphere, all v = 0.5: the dent's crossings fail the 5 deg gate against the
+  undeformed node normals, checked with a scratch script). No folds in any run, worst mean ratio 0.28-0.34. Time on
+  4799 nodes: median 91-100 ms, p95 111-156 ms, 5-10 of 20 steps over 100 ms: over the 60 ms target (todo).
+- **ParaView screenshots** (owner's list, on page v25): 1541 (3118 mesh, run B, step 94: no fold with the guard, run B
+  fold-free over 121 steps on that mesh); 1515 and 1766 (3415 mesh, run A, step 53: 1515 inside out at the 14 points
+  steps 53-59; other folds 1254/1930/1932 at 56, 1429 at 60 and 70). Their reruns overlapped another job: timings not used.
+- **Two guard findings, not fixed (owner to judge):** A (limit) a sliver's undone nodes pin the surface and a neighbour
+  folds (1766 -> 1515); B (slip, in the built and the tested guard) `moves()` puts a straightened mid-node at the
+  midpoint of its corners' FULL proposed moves times its own share `s[m]`, so when a corner is halved more often than
+  the mid-node the edge is not straight; fix would use the corners' scaled moves. Effect on runs not measured.
+- **Tests proposed, not written (await approval):** P3's four (+ optional conform of a sheet field), an stl_field.py ->
+  `read_stl_field` contract test (STL review point 1), render_fill -> `write_series` wiring (task-4 review finding 1).
+- Pre-existing bug seen: `scripts/reconstruct_bag.py --help` raises TypeError on smearPerception's main checkout.
+- Plan page v25: https://claude.ai/artifact/J6s8dh5dk2LzM6gto3invm (build results, decision 1 = the sheets).
