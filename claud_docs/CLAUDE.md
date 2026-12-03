@@ -196,17 +196,21 @@ finding B (a straightened mid-node uses its corners' full moves) not fixed. memo
 conform mesh saved by an earlier run (DIR/observed.msh + `_conform_to_observations!` again, a copy of
 `mesh_from_field`'s tail: keep in step) so remade runs use the same mesh despite Gmsh's folder dependence. Owner's
 press in 4 frames (to present) and 1 frame (worst case): SSD `stl_dough_24112026/press_4/`, `press_1/`.
-**`straight_edges` (2026-12-03, owner's go; occlusion-fill 5d317d2 + 7781a49, not pushed, off by default):** the fill
-matches surface corners only, each candidate mid-node on its chord (v NaN), also inside the guard (`_on_chords!`);
-`stl_fill.jl --straight-edges`. No fold pressing in, but on the 15 mm release element 1598 folds through inside edges
-the solve bends and the guard holds its face; at frame 1 the surface mid-nodes step up to 0.43 mm inward onto their
-chords. Options (a) all edges straight / (b) remesh / (c) guard, and keep the step or start from straight edges, await
-the owner (memory.md 2026-12-03 evening; page v41).
+**`edges` (2026-12-03, owner's go; occlusion-fill cacc4f9 + 4bf9e27, not pushed, default `:matched`):**
+`volume_update!(...; edges=:matched | :straight | :curved, curve_floor=0.1)` replaces `straight_edges` (5d317d2,
+7781a49). `:straight`: surface corners matched, every mid-node on its chord (surface ones in steps 1-3 and the guard,
+inside ones after every solve); it moves the mesh's straight-sided copy. `:curved` (`src/optimization/curved_edges.jl`):
+`:straight`, then the surface mid-nodes onto the observed surface (mean corner normal, the gate, reach L/2), the inside
+ones by a second factorization with every corner held (the plan said a back-substitution: a deviation, owner decides),
+then the exact Bézier check of det J limits the curving (floor 0.1 [not decided]). STL runs: no fold in any `:curved`
+run, end fit 0.011 mm median, but 21 % of the surface mid-nodes find no match at 5 deg and stay on their chord (a
+0.46 mm step at frame 1, no press), and ~165 ms a frame (twice `:straight`). Decisions D1 (unmatched mid-nodes) and
+D2 (inside mid-nodes) await the owner (memory.md 2026-12-03 night; page v47).
 **The volume update does not conserve volume (owner, 2026-12-03): the material is assumed compressible.** A volume
 change in the fill is no loss or cost in itself; judge the fill by its fit to the observed surface and by steps no
 press caused. `volume_pct` in the run tables is a shape check only.
 **The Stokes model needs P2/P1 elements, else unstable (owner, 2026-12-03):** every fill option must keep Tet10.
-`straight_edges` does (mid-nodes at edge midpoints, velocity still quadratic); Gmsh's observed meshes are straight-edged
+`:straight` and `:curved` do (10 nodes; the velocity still quadratic); Gmsh's observed meshes are straight-edged
 Tet10 by default (`Mesh.SecondOrderLinear = 1`).
 
 ## Initial mesh from φ_s (2026-10-31) — `src/fem/meshes/mesh_observed.jl`

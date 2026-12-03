@@ -3318,3 +3318,63 @@ fixes 7781a49, NOT pushed or merged.
   to frame 13; today's fill bent up to 31 per frame (frame 14). Alternatives on the page: inversion-proof inside
   solve, mid-node optimisation (Gmsh HighOrderOptimize-like), straight edges. API proposed: edges = :matched |
   :straight | :curved, new file src/optimization/curved_edges.jl; six tests await approval.
+
+## 2026-12-03 (night) — Curved edges ("move straight, then curve") built and run; two new owner decisions
+
+- Owner's go, "go ahead sounds good", on page v44's plan, its six tests and values (curve floor 0.1, reach L/2,
+  test-2 tolerance 0.05 mm). Branch occlusion-fill: cacc4f9 (`edges = :matched | :straight | :curved`,
+  `curve_floor=0.1`, new `src/optimization/curved_edges.jl`, replaces the unpushed `straight_edges`; run scripts
+  `--edges`, Bézier and mid-node columns), 4bf9e27 (Level 1 review fixes). Not pushed or merged.
+- As built: :straight/:curved move the mesh's straight-sided copy (`_straightened`) and add (X - X_mesh) back at the
+  end; surface corners matched; every mid-node on its chord (surface ones in steps 1-3 and in the guard,
+  `_on_chords!`; inside ones after every solve, `_straight_inside`). :curved step 2: `_surface_curving` searches
+  from the chord midpoint along the normalized mean of the corners' normals (`_visibility_at`, partial patch 0,
+  reach 0.5 L; mid-nodes whose corner normals cancel are not searched); inside mid-nodes by
+  `_interior_solver(mdl, all corners + surface mids)`. Step 3: `_limit_curving`, 20 Bézier coefficients of det J
+  (cubic lattice + inverse Bernstein matrix), halve <= 8 rounds, then zero; rechecks only elements touching the
+  changed mid-nodes; stops with `unresolved` when every mid-node of a bad element is at 0 already.
+- DEVIATION from the approved plan (found while writing these notes, reported on page v47 decision 2): the plan
+  said the inside mid-nodes follow "by one more back-substitution of the interior solve, corners held"; the build
+  assembles and factorizes a second system every frame (step 1's holds only the surface nodes, so a
+  back-substitution on it moves the inside corners too). The Level 1 review did not catch it: my brief paraphrased
+  the plan with the build's choice in it. Next time: quote the approved plan to the reviewer, not a paraphrase.
+- Gotchas: (1) step 1 treated the straightening of a curved start as a displacement and step 2 held the corners, so
+  the inside corners sank 0.09 mm a frame; the straight-sided copy fixed it. (2) The limiter's flatten loop never
+  ended when the offsets moved a corner (mutation M3, held = nodes) or with curve_floor = 1; now bounded, and
+  curve_floor must be in (0, 1). (3) Every `_interior_solver` call reassembles and refactorizes on the current
+  geometry (`_prescribed_system` -> `_refactor!`): nothing to reuse across frames.
+- Tests: test/volume_fill_test.jl 202/202 (new testsets "inside mid-nodes on their chords inside the guard" and
+  "curved edges: move straight, curve, limit"). Mutations, each caught: M1 limiter off, M2 Bernstein matrix =
+  identity, M3 step 2 moves corners (4 fails after the loop fix; it hung before), M4 no inside chords, M5 no
+  straight-sided copy, M6 :matched straightens inside. Pkg.test on cacc4f9 + loop fix and on 4bf9e27: 98 487 pass + the 5 known
+  failures (Aqua stale deps, 4 in fit_model_3d).
+- Level 1 review (opencode: Spike timed out, exit 3; code-task-reviewer): no correctness bug; fixed in 4bf9e27: the
+  limiter rechecks only changed elements (no measurable time change: it rarely loops), edge table built once,
+  NaN mean normals, run tables keep mid-nodes out of the groups under :straight/:curved (curved mid-nodes with
+  camera_v != 1 counted in the probe group, even in run B), a docstring line. Three tests proposed, await the
+  owner: the limiter directly (flatten path, unresolved stop, skipped element), argument checks (edges=:other,
+  curve_floor 0 and 1), :curved in contact. Code-checks line added: loops that repeat until a condition end on
+  every input.
+- Runs (SSD stl_dough_24112026/edges_20261203b, 4bf9e27, one session; edges_20261203 on cacc4f9 + loop fix is
+  identical except the time and the curved runs' group columns; scripts in the session scratchpad,
+  runs.sh / compare.py / diag.jl, throwaway). STL field, no cameras, so no depth correction. :matched reproduces
+  the morning press tables exactly (34 common columns, 6 runs). :curved: no fold (Bézier-certified every frame,
+  all 6 runs; :matched folds from frame 8 at 15 mm A, 11 frames); the limiter acted only on 15 mm A (10 frames,
+  worst ratio 0.10), never flattened, 0 unresolved; end fit median 0.011 mm (:straight 0.09, :matched 0.008);
+  frame-1 step in run B 0.455 mm (:straight 0.481, :matched 0.092), then no drift. Median ms A/B: 15 mm matched
+  183/96, straight 81/77, curved 174/164; 5 mm/4 95/87, 80/78, 171/162; 5 mm/1 96/87, 85/112, 163/159.
+  :straight changed with the build: inside mid-nodes on chords, so the 15 mm release no longer folds (was element
+  1598 from frame 17, 7.45 mm off); its 5 mm surface numbers are unchanged.
+- Frame 1 of the 4-frame press, run B (diag.jl): :curved 201 ms vs :straight 97: second factorization 57, its solve
+  11, surface search 17, limiter 2.5 (one full Bézier check 2.1), rest 16. 240 of 1124 surface mid-nodes find no
+  match at the 5 deg gate (none at a sharp rim: corner normals differ < 60 deg; |phi| median by group 0.03-0.21 mm)
+  and sit on their chord; all 91 nodes moved > 0.2 mm at frame 1 are such surface mid-nodes.
+- Variants at frame 1 (scratch only): inside mid-nodes straight: worst Bézier 0.874 (built 0.880), same fit;
+  back-substitution on step 1's system: inside corners would move <= 0.17 mm (dropped), inside mid-nodes <= 0.12 mm
+  from the built ones, worst 0.869, ~11 ms; curving gate 10/15/30 deg: 1023/1035/1113 of 1124 matched, mid-node fit
+  p95 0.069/0.066/0.035 mm (5 deg: 0.215), but in run B the mid-nodes then follow the dent their corners do not
+  (largest mid-node move 1.225 mm).
+- Owner decisions (page v47): D1 unmatched surface mid-nodes: chord (built) / keep last frame's offset from the chord
+  (recommended; not built or measured) / wider curving gate (needs the gate sweep). D2 inside mid-nodes: second
+  factorization (built) / back-substitution (the plan's wording) / straight (recommended: run 15 mm with both, pick
+  straight if it holds). Johnen, Remacle & Geuzaine: OpenAlex gives 2012, J. Comput. Phys. (print year not checked).
