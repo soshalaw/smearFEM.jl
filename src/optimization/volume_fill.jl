@@ -587,8 +587,8 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
         Δ[:, .!curved] = X_mesh[:, kept] - X[:, kept]
         Δ[3, on_table[mids]] .= 0.0
         v[indexin(mids, nodes)[curved]] .= 1.0
-        # the inside mid-nodes follow by back-substitution on step 1's factorization (surface corners at 0),
-        # the inside corners it moves go back: a second factorization cost ~50 ms a frame (15 mm press)
+        # the inside mid-nodes follow by back-substitution on step 1's factorization (surface corners at 0);
+        # the inside corners it moves go back. As good as a second factorization (15 mm press), and cheaper
         U = zeros(3, length(nodes))
         U[:, indexin(mids, nodes)] = Δ
         offsets = solve_interior(U)
