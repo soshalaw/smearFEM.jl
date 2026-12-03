@@ -209,7 +209,7 @@ The 0.27 mm left at frame 1 is inside mid-nodes bending once (the step-0 mesh's 
 it is (owner's "approved both", 2026-12-03, read as option (a); memory.md 2026-12-03 night, last). D1(b) and D2(b) each
 have a test since 6838dbe; the D1 fixture is the only `:curved` test mesh with pre-curved mid-nodes (on the arc at
 their corners' mean radius: the rims are bevelled, so the true r 25 makes the limiter act). Every other fixture is
-straight-edged, where kept offset == chord. ParaView views of a run: `fill_view.py` under pvbatch; in Claude's sandbox
+straight-edged, where kept offset == chord. `stl_fill.jl --trajectory=CSV` (f3e1f7a) moves the sphere through smear-rendering's indentor_trajectory.csv (`make_indentor_run.py --dough <stl> --trajectory-only`); overlap from the field at the centre, else the nearest crossing (centres can be off the STL field's 5 mm margin). The 15 mm render path (SSD `trajectory_d15_20261203/`): :curved/:straight no fold, :matched folds from frame 17; with contact the dent stays after each retract (4.74 mm, :curved), v = 0.5 nodes do not move back (memory.md 2026-12-03, after 23:20). ParaView views of a run: `fill_view.py` under pvbatch; in Claude's sandbox
 run pvbatch unsandboxed with `--force-offscreen-rendering` (no X there).
 **The volume update does not conserve volume (owner, 2026-12-03): the material is assumed compressible.** A volume
 change in the fill is no loss or cost in itself; judge the fill by its fit to the observed surface and by steps no

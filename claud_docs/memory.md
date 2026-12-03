@@ -3457,3 +3457,42 @@ fixes 7781a49, NOT pushed or merged.
   2.61 mm); and press_4 run B frame 1 :curved coloured by move_since_0 (max 0.267 mm, inside mid-nodes).
   move_since_0 auto-ranges: compare two runs' images only with the same range. ImageMagick crops keep a page
   offset: `mogrify +repage` before combining.
+
+## 2026-12-03 (night, after 23:20) — The sphere's whole path at 15 mm on the STL field (owner's go: "Render videos, 10 fps")
+
+- **Owner (2026-12-03, night): "First do the complete trajectory of the sphere. With the sphere indenting 15mm."
+  Then "Update the sphere as the frame rate of the video. Use the stl of the play dough."** Asked which video: the
+  render's videos, 10 fps (rig ZED 15 fps and live 30 Hz were the other choices). The answer started the planned build.
+- smear-rendering ce11e9d (indentor-render, not pushed): `make_indentor_run.py` reads STL doughs (Open3D
+  `remove_duplicated_vertices`, so the vertices are the OBJ's; NOT "closed", the plan page said so wrongly) and
+  `--trajectory-only` (`--dt`, default 0.1) writes only indentor_trajectory.csv via the shared `write_trajectory`.
+  The path: SSD `stl_dough_24112026/trajectory_d15_20261203/path/indentor_trajectory.csv`, 197 frames (press top
+  1-20, hold 21-25, retract 26-45, move 46-69, +y 70-114, move 115-151, -y 152-196), 106 in contact.
+- occlusion-fill f3e1f7a (not pushed): `stl_fill.jl --trajectory=CSV` (`read_trajectory`, `sphere_overlap`,
+  `trajectory_steps`, `trajectory_section_frames`). Overlap = r - (field's signed distance at the centre; off the
+  grid, the nearest unpressed crossing). The STL field is NOT truncated (max 33.6 mm) and its 5 mm margin puts
+  centres off the grid while touching. Check before the runs (`path/check_overlap.jl`, .log): max 0.030 mm from the
+  generator's mesh-based overlap (frame 168), contact flag equal on all 197 frames; 0.3 mm shifted controls fail.
+  Tables get `phase` (col 2); section cut x = the snapshot's sphere centre (same as top[1] for the straight press).
+  Memory: one phi per frame (197 x 1.7 MB), fine under the 8 GB cap.
+- field.h5 read in Python (h5py) is (z, y, x) = (73, 76, 79): transpose(2, 1, 0) before indexing with x0
+  (HDF5.jl in read_stl_field gives (x, y, z)).
+- Runs (one session, 22:08-22:15, saved 4799-node mesh_a, --no-still), per press in run A (contact), full depth =
+  first hold frame, residue = after the retract (|phi_unpressed| at the 1510 free nodes = surface_max there):
+  - :curved: no fold, Bezier >= 0.100 all frames, worst ratio_14 0.015; full depth worst node 2.02 / 6.97 / 4.74*
+    mm; after retract 4.74 / 4.74* / 7.03 mm, nodes > 1 mm 29 / 39 / 50; median 119-127 ms (B 114-116).
+    (* = node 448, the top dent, 4.737 mm since frame 42.)
+  - :straight: no fold, ratio_14 >= 0.070; after retract 4.80 / 4.80 / 7.79 mm; 79-126 ms (B ~78).
+  - :matched: inside out at 14 points from frame 17 (803 element-frames, 57 elements, 220 of them in the moves),
+    stops at frame 189 (quadrature); after the top retract 2.54 mm (9 nodes > 1 mm); 204-227 ms (B ~88).
+  - Run B every mode: never follows (13.5-14.0 mm off at full depth), back to 0.29 / 0.30 / 0.43 mm after.
+- **Finding: the dent stays after each retract with contact.** :curved after the top retract: 29 nodes > 1 mm off
+  (8 > 3 mm), worst node 448 at (-3.2, 1.8, 56.8), 4.74 mm under the top, for the rest of the path. Of the 29: 6
+  corners at v = 0.5 and 23 mid-nodes; after contact ends none moves > 0.0004 mm a frame (report/residue_v.py).
+  The earlier 12-frame straight press ended 1.80 mm. Inferred, not traced: a v = 0.5 node takes its move from
+  neighbours already on the surface. Proposed to the owner: a read-only trace at frame 45 first (page decision 1).
+- Reviews (Level 1; opencode: Spike timed out, exit 3; code-task-reviewer, resumed after a usage-limit stop): both
+  PASS. Generator minor: test 2 cannot catch an ignored `--dt` (default == fixture 0.1); proposed `--dt 0.25`, awaits
+  the owner. stl_fill minor (no change): a CSV starting in a hold would list frame 0, never snapshotted.
+- Report files: SSD `trajectory_d15_20261203/report/` (press_report.py/.txt, residue.py, residue_v.py, residue.log,
+  runs_traj.sh/.log, free_nodes.txt, the ParaView pairs). Page v57 (#path-results).
