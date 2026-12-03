@@ -3226,3 +3226,48 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
   scaled moves plus its own share of the step onto its chord (undo exact; halving keeps the edge straight).
   Runs press_12_d15_straight/, press_4_straight/, press_1_straight/ on the 4799-node mesh; flag-off check against
   press_12_d15/; four tests to approve. B only if the corner tets degrade.
+
+## 2026-12-03 (evening) — Straight surface edges (option A) built and run; a fold on the release (owner decides)
+
+Owner's go ("go aheas") on the plan of page v38: built on branch `occlusion-fill` (worktree), 5d317d2 + review
+fixes 7781a49, NOT pushed or merged.
+- `volume_update!(...; straight_edges=false)`. With true: `_surface_edges(IEN, nodes)` (candidate mid-node ->
+  its edge's corners from `_TET_EDGES`; ArgumentError if a corner is not a candidate); visibility, matching,
+  diffusion and push-out on the candidate corners only; the table rule (u_z = 0) on the corners first, then
+  `_on_chords!` puts every candidate mid-node on its chord (v = NaN: placed, not matched). In
+  `_guarded_interior(...; edges)` a mid-node's share = mean of its corners' shares and its move = mean of their
+  scaled moves + share x ((X_a + X_b)/2 - X_m): halving keeps the edge straight, undoing both corners puts it
+  back exactly (also an edge curved before the step). Deviates in wording from the plan ("its own share").
+- Review (code-task-reviewer; opencode 401 / exit 3): fixes in 7781a49 = straight_edges refuses non-Tet10 meshes
+  at the entry (a P1 mesh with guard=false reached `_surface_edges`, which indexes by Tet10 node position), the
+  guard skips its second solve when nothing was straightened, docstring on how undone chord mid-nodes count.
+  Proposed test for the refusal (P1 mesh, guard off) awaits the owner; the check was tried once by hand.
+- Tests: volume_fill_test.jl testset "straight surface edges" (4 approved tests, 13 checks; 124 in the file), each
+  mutation-checked. Pkg.test() after the fixes: 98 409 pass + the 5 known failures (Aqua stale deps, fit_model_3d).
+- Scripts: render_fill.jl `run_fill(...; straight_edges)`, chord mid-nodes in no node group, new column
+  `inside_indentor_chords` (`inside_indentor` keeps its meaning); stl_fill.jl `--straight-edges`. Flag-off rerun of
+  the 15 mm press after the fixes = press_12_d15's tables exactly (34 columns but ms, same folds).
+- Runs (SSD stl_dough_24112026/press_12_d15_straight, press_4_straight, press_1_straight; saved 4799-node mesh;
+  STL field, depth correction off). Today vs straight, run A:
+  15 mm/12 frames: inside out at the 14 points 34 element-frames (11 elements, frames 8-18) vs 8 (element 1598
+  only, frames 17-24, none on the way in); nodes inside the sphere at frame 12: 74 (corners + mid-nodes) vs 67
+  (18 corners + 49 mid-nodes on chords; a chord between corners on the sphere lies inside it); largest distance to
+  the surface at full depth / end 5.91 / 1.87 vs 6.35 / 7.45 mm; worst 14-point mean ratio -0.151 vs -0.266;
+  volume at the end -0.40 vs -2.48 %. 5 mm/4: worst ratio 0.179 vs 0.344, no folds; distance 0.89 / 0.57 vs
+  1.19 / 0.64 mm. 5 mm/1: 0.109 vs 0.335, no folds; dent kept after the release 4.91 vs 4.62 mm.
+  Every straight run loses ~1.2 % volume at frame 1, with or without contact (today -0.17 to -0.20 %; the 1-frame
+  press with contact -0.68 vs -1.67 %, its press is frame 1): the conform mesh's surface mid-nodes sit on the curved
+  surface at frame 0 and frame 1 puts them on chords. Median ms per frame today 114-188, straight 77-139 (35-55 ms
+  less; repeats differ by ~20 ms). Runs B: no folds either way; at rest distance 0.29 vs 0.43 mm.
+- Element 1598 (15 mm straight, frames 14-24, scratch e1598_trace.py): face on the surface (c0, c1, c2) straight,
+  corner tet positive (0.53 of frame 0 at frame 14, 0.28 at frame 20), inside edges bent 0.74-1.45 mm off their
+  chords by the quasi-elastic solve; det J < 0 at c1 from frame 17. Inside out before the step from then on, so
+  the guard undoes its surface nodes every frame (moved 0.00) while the interior moves: the dent stays (c1 = node
+  446 ends 8.7 mm from its start, most of any node; neighbours 4.6-6.6 mm). corner_tets_all.py: no corner tet <= 0
+  in any frame of the straight run (smallest 0.158 of frame-0 volume), worst corner-tet mean ratio 0.183 (frame 9),
+  0.19 (frames 20-24). Inferred, not run: with straight inside edges too the element would be affine and right side
+  up; a run with them would take another path.
+- Decision 1 for the owner (page v39 #release-options): (a) every edge straight (inside mid-nodes onto chords after
+  the solve; recommended, then the three runs again), (b) remesh (B) when the corner tets fall below 0.2, (c) the
+  guard leaves alone an element already inside out before the step. Also: keep the 1.2 % volume step at frame 1, or
+  conform the first mesh with straight edges. Nothing of (a)/(b)/(c) built.
