@@ -477,5 +477,78 @@ end
             end
             @test mdl.mesh.NodeList == X                    # the solver does not move the mesh
         end
+
+        @testset "straight surface edges" begin
+            # every free-surface edge, mid-node => its corners (built here, not by the code under test)
+            surface_edges = Dict{Int,Tuple{Int,Int}}()
+            for e in axes(IEN, 2), (ia, im, ib) in smearFEM._TET_EDGES
+                haskey(loc, IEN[im, e]) && (surface_edges[IEN[im, e]] = (IEN[ia, e], IEN[ib, e]))
+            end
+            off_chord(Y) = maximum(norm(Y[:, m] - (Y[:, a] + Y[:, b]) / 2) for (m, (a, b)) in surface_edges)
+            @test off_chord(X) < 1e-12                      # Gmsh's edges are straight
+            # option A's fill output: corners moved, each mid-node at the midpoint of its corners
+            function on_chords(U)
+                U = copy(U)
+                for (m, (a, b)) in surface_edges
+                    U[:, loc[m]] = (U[:, loc[a]] + U[:, loc[b]]) / 2
+                end
+                return U
+            end
+            guarded_straight(U, Y=X) = smearFEM._guarded_interior(Y, IEN, nodes, U, solver(Y), Gq;
+                                                                   quality_floor=0.1, rounds=8,
+                                                                   edges=surface_edges)
+            top_corners = [a for a in nodes if on_top(a) && any(==(a), view(IEN, 1:4, :))]
+
+            @testset "the fill on the corners, each mid-node on its chord" begin
+                # the cylinder with a sphere (r 15) pressed 5 mm into its top; a 30° gate, so the top corners
+                # within ~7 mm of the axis match the sphere. The side leans 5.7°, so the rim's corners move in
+                # z too and the table rule (u_z = 0) must come before their mid-nodes follow them.
+                dent = test_field((x, y, z) -> max(hypot(x, y) - 25.0 - 0.1 * (20.0 - z), z - 40.0,
+                                                   15.0 - norm([x, y, z] - [0.0, 0.0, 50.0])),
+                                  (-32.0, -32.0, -3.0), (32.0, 32.0, 46.0), 0.5)
+                wide = GatedClosestPointCost(; patch=5.0, max_angle_deg=30.0)
+                a = volume_update!(model(), dent; gate=wide, straight_edges=true)
+                b = volume_update!(model(), dent; gate=wide)
+                @test smearFEM._surface_edges(IEN, nodes) == surface_edges
+                @test off_chord(X + a.u) < 1e-12
+                @test off_chord(X + b.u) > 1e-3             # today's fill bends them: the two differ
+                mid = [haskey(surface_edges, n) for n in a.nodes]
+                @test a.nodes == b.nodes && all(isnan, a.v[mid]) && !any(isnan, a.v[.!mid])
+                @test minimum(a.u[3, top_corners]) < -1.0     # the dent is followed
+            end
+
+            @testset "the guard keeps the edges straight while it halves and undoes" begin
+                c = top_corners[argmin([hypot(X[1, a], X[2, a]) for a in top_corners])]
+                U = zeros(3, length(nodes))
+                U[1, :] .= 0.5
+                U[:, loc[c]] = [0.0, 0.0, -150.0]
+                U = on_chords(U)
+                r = guarded_straight(U)
+                @test r.guard.undone > 0 && isempty(r.guard.unresolved) && all(quality(X + r.u).qs .> 0)
+                @test X[:, c] + r.u[:, c] == X[:, c]
+                @test off_chord(X + r.u) < 1e-12
+                # today's guard, same straight start: it halves node by node and bends them again
+                @test off_chord(X + guarded(U).u) > 1e-3
+            end
+
+            @testset "an edge curved before the step: back exactly when its corners are undone" begin
+                a, m, b = edge_where(on_top)
+                Y = copy(X)
+                Y[3, m] += 0.3                              # 0.3 mm above its chord
+                U = zeros(3, length(nodes))
+                U[:, loc[a]] = U[:, loc[b]] = [0.0, 0.0, -150.0]    # both corners through the cylinder
+                r = guarded_straight(U, Y)
+                @test isempty(r.guard.unresolved)
+                @test Y[:, a] + r.u[:, a] == Y[:, a] && Y[:, b] + r.u[:, b] == Y[:, b]
+                @test Y[:, m] + r.u[:, m] == Y[:, m]
+            end
+
+            @testset "a candidate mid-node without both corners: ArgumentError" begin
+                some = setdiff(nodes, top_corners[1:1])
+                @test_throws ArgumentError volume_update!(model(), field_r(25.5); gate, nodes=some,
+                                                          straight_edges=true)
+                @test size(volume_update!(model(), field_r(25.5); gate, nodes=some).u) == size(X)
+            end
+        end
     end
 end

@@ -224,6 +224,49 @@ function _fill(nbrs::Vector{Vector{Int}}, v::AbstractVector{Float64}, u_obs::Abs
     return u, v
 end
 
+"""
+    _surface_edges(IEN, nodes) -> Dict{Int,Tuple{Int,Int}}
+
+Each candidate mid-node of a Tet10 mesh with its edge's two corners (node numbers). A candidate mid-node
+without both corners among the candidates cannot be put on its chord: an `ArgumentError` (the free surface,
+the default candidates, always has them).
+"""
+function _surface_edges(IEN::AbstractMatrix{Int}, nodes::AbstractVector{Int})
+    candidate = falses(maximum(IEN))
+    candidate[nodes] .= true
+    edges = Dict{Int,Tuple{Int,Int}}()
+    for e in axes(IEN, 2), (ia, im, ib) in _TET_EDGES
+        a, m, b = IEN[ia, e], IEN[im, e], IEN[ib, e]
+        candidate[m] || continue
+        candidate[a] && candidate[b] ||
+            throw(ArgumentError("straight_edges: candidate mid-node $m needs both corners of its edge " *
+                                "($a, $b) among the candidates"))
+        edges[m] = (a, b)
+    end
+    return edges
+end
+
+"""
+    _on_chords!(U, s, X, edges, loc) -> U
+
+Puts each mid-node of `edges` (mid-node => its corners) on its chord, from its corners' moves in `U`
+(columns indexed by `loc`, each move already at its share `s`): its share becomes the mean of its corners',
+and its move the mean of theirs plus that share of its own step onto the chord, (X_a + X_b)/2 − X_m, zero
+once the edge is straight. So the edge stays straight while the guard halves its corners, and goes back
+exactly to `X` when both are undone.
+"""
+function _on_chords!(U::AbstractMatrix{Float64}, s::AbstractVector{Float64}, X::AbstractMatrix{Float64},
+                     edges::Dict{Int,Tuple{Int,Int}}, loc::Dict{Int,Int})
+    for (m, (a, b)) in edges
+        km, ka, kb = loc[m], loc[a], loc[b]
+        s[km] = (s[ka] + s[kb]) / 2
+        for i in 1:3
+            U[i, km] = (U[i, ka] + U[i, kb]) / 2 + s[km] * ((X[i, a] + X[i, b]) / 2 - X[i, m])
+        end
+    end
+    return U
+end
+
 # Candidate nodes by default: the free surface of a mesh that names it.
 function _free_surface_nodes(mesh::AbstractMeshgrid)
     hasproperty(mesh, :IEN_free) ||
@@ -322,7 +365,9 @@ and below its value at `X`, before the step. When any is bad, the bad elements' 
 corners are candidates too go onto the midpoint of their corners' proposed positions. Then, while any element
 is bad, for at most `rounds` rounds, each candidate node of each bad element has its proposed move (the
 straightening included) halved, once per bad element it is in, down to 1/16, then undone: exactly where it was
-before the step. The interior is solved again after each change.
+before the step. The interior is solved again after each change. The mid-nodes of `edges` (mid-node => its
+corners; `volume_update!`'s straight edges) are not moved on their own but follow their corners on the chord
+at every change (`_on_chords!`).
 
 Returns the displacement `u` and `guard = (; acted, straightened, rounds, undone, unresolved)`: the elements
 bad after the fill, the number of mid-nodes straightened, of halving rounds and of candidate nodes undone, and
@@ -330,7 +375,8 @@ the elements still bad at the end (with a warning).
 """
 function _guarded_interior(X::Matrix{Float64}, IEN::AbstractMatrix{Int}, nodes::AbstractVector{Int},
                            u_surface::AbstractMatrix{Float64}, solve, Gq::Vector{Matrix{Float64}};
-                           quality_floor::Real, rounds::Int)
+                           quality_floor::Real, rounds::Int,
+                           edges::Dict{Int,Tuple{Int,Int}}=Dict{Int,Tuple{Int,Int}}())
     Gs = _tet2_jacobian_gradients()
     ne = size(IEN, 2)
     o = _orientation(X, IEN, Gq)
@@ -349,16 +395,17 @@ function _guarded_interior(X::Matrix{Float64}, IEN::AbstractMatrix{Int}, nodes::
         for (m, (a, b)) in straight
             U[:, loc[m]] = (X[:, a] + u_surface[:, loc[a]] + X[:, b] + u_surface[:, loc[b]]) / 2 - X[:, m]
         end
-        return U .* s'
+        U .*= s'
+        return _on_chords!(U, s, X, edges, loc)
     end
 
-    u = solve(u_surface)
+    u = solve(moves())
     acted = bad_elements(u)
     bad = acted
     if !isempty(bad)
         for e in bad, (ia, im, ib) in _TET_EDGES
             a, m, b = IEN[ia, e], IEN[im, e], IEN[ib, e]
-            haskey(loc, m) && haskey(loc, a) && haskey(loc, b) && (straight[m] = (a, b))
+            haskey(loc, m) && haskey(loc, a) && haskey(loc, b) && !haskey(edges, m) && (straight[m] = (a, b))
         end
         u = solve(moves())
         bad = bad_elements(u)
@@ -383,7 +430,7 @@ end
 """
     volume_update!(mdl::LinearElasticity, field; gate, nodes, probe=nothing, contact=false, cap=10.0,
                    partial_patch=10.0, interior=:elastic, β_table=0.0, guard=true, quality_floor=0.1,
-                   guard_rounds=8) -> (; u, nodes, v, guard)
+                   guard_rounds=8, straight_edges=false) -> (; u, nodes, v, guard)
 
 Volume update of a window start with hole filling (owner's four steps, spec
 `claud_docs/specs/2026-12-01-occlusion-fill-design.md`): (1) each candidate node gets a visibility v from the
@@ -422,11 +469,17 @@ affected: it pairs only gated camera matches.
   the step takes below it, and below its value before the step, counts as bad.
 - `guard_rounds::Int`: `[not decided]` The guard's most halving rounds (≥ 0); 8 lets a node be halved four
   times and then undone.
+- `straight_edges::Bool`: `[not decided]` Tet10 meshes: steps 1–3 run on the candidate corners only, and each
+  candidate mid-node goes to the midpoint of its corners, in the guard too (`_on_chords!`), so the surface's
+  edges stay straight (an independently placed mid-node bent them until elements turned inside out at a
+  corner, owner's 15 mm press). Every candidate mid-node needs both corners among the candidates, else an
+  `ArgumentError`. Off: every candidate is matched on its own.
 
 # Returns
 - `u::Matrix{Float64}`: Nodal displacements (3 × nNodes).
 - `nodes::Vector{Int}`: The candidate nodes, unique.
-- `v::Vector{Float64}`: Visibility of each candidate after the push-out: 1, 0 or 0.5 (in between).
+- `v::Vector{Float64}`: Visibility of each candidate after the push-out: 1, 0 or 0.5 (in between); NaN for a
+  mid-node placed on its chord (`straight_edges`).
 - `guard`: `nothing` without the guard, else `(; acted, straightened, rounds, undone, unresolved)`: the
   elements bad after the fill, the number of mid-nodes straightened, of halving rounds and of candidate nodes
   undone, and the elements still bad at the end (a warning names them).
@@ -435,7 +488,7 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
                         nodes::AbstractVector{Int}=_free_surface_nodes(mdl.mesh), probe=nothing,
                         contact::Bool=false, cap::Real=10.0, partial_patch::Real=10.0,
                         interior::Symbol=:elastic, β_table::Real=0.0, guard::Bool=true,
-                        quality_floor::Real=0.1, guard_rounds::Int=8)
+                        quality_floor::Real=0.1, guard_rounds::Int=8, straight_edges::Bool=false)
     interior in (:poisson, :elastic) ||
         throw(ArgumentError("interior must be :poisson or :elastic, got $interior"))
     isempty(nodes) && throw(ArgumentError("no candidate nodes"))
@@ -453,16 +506,29 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
     nN::Int = mesh.nNodes
     X::Matrix{Float64} = mesh.NodeList
     nodes = unique(nodes)
-    x = X[:, nodes]
+    edges = straight_edges ? _surface_edges(mesh.IEN, nodes) : Dict{Int,Tuple{Int,Int}}()
+    matched = findall(a -> !haskey(edges, a), nodes)          # all candidates, or the corners
+    x = X[:, nodes[matched]]
     probe_world = contact ? _probe_in_world(probe) : nothing
-    v, u_obs = _visibility(gate, x, _boundary_normals(mesh, X, nodes), field, probe_world, cap, partial_patch)
-    u_surface, v = _fill(_surface_neighbours(mesh.IEN, nodes), v, u_obs, x, probe_world)
+    v_matched, u_obs = _visibility(gate, x, _boundary_normals(mesh, X, nodes[matched]), field, probe_world,
+                                   cap, partial_patch)
+    u_matched, v_matched = _fill(_surface_neighbours(mesh.IEN, nodes[matched]), v_matched, u_obs, x,
+                                 probe_world)
+    u_surface, v = zeros(3, length(nodes)), fill(NaN, length(nodes))
+    u_surface[:, matched], v[matched] = u_matched, v_matched
+    if straight_edges
+        # the table wins at the rim, as in the interior solve, before the mid-nodes follow their corners
+        on_table = falses(nN)
+        on_table[vec(mesh.IEN_bottom)] .= true
+        u_surface[3, on_table[nodes]] .= 0.0
+        _on_chords!(u_surface, ones(length(nodes)), X, edges, Dict(a => k for (k, a) in enumerate(nodes)))
+    end
 
     solve = _interior_solver(mdl, nodes; interior, β_table)
     if guard
         Gq = get_volume_basis_functions(mesh)[2]
         u, report = _guarded_interior(X, mesh.IEN, nodes, u_surface, solve, Gq; quality_floor,
-                                      rounds=guard_rounds)
+                                      rounds=guard_rounds, edges)
     else
         u, report = solve(u_surface), nothing
     end

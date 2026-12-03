@@ -57,8 +57,9 @@ function _camera_visibility(mesh, nodes, field)
     return first(smearFEM._visibility(GATE, X[:, nodes], n̂, field, nothing, CAP, PARTIAL_PATCH))
 end
 
-_groups(v, camera_v) = (; camera=camera_v .== 1, probe=(v .== 1) .& (camera_v .!= 1), between=v .== 0.5,
-                        unseen=v .== 0)
+# A mid-node the fill put on its chord (`straight_edges`, v NaN) is in no group.
+_groups(v, camera_v) = (; camera=(camera_v .== 1) .& .!isnan.(v), probe=(v .== 1) .& (camera_v .!= 1),
+                        between=v .== 0.5, unseen=v .== 0)
 
 _median(x) = isempty(x) ? NaN : median(x)
 _max(x) = isempty(x) ? NaN : maximum(x)
@@ -69,16 +70,18 @@ _p95(x) = isempty(x) ? NaN : quantile(x, 0.95)
 
 One row of a run's table: the step's force and flags; the candidate nodes per group (`GROUPS`: how many, how
 far they moved); how far the camera-matched nodes end from the measured surface (`to_surface`); how many
-candidates end inside the indentor (NaN without a pose); the worst element and the elements inside out, at the
-quadrature points and at the guard's 14 points (`quality`, from `element_checks`); what the guard did; the
-time of `volume_update!`.
+candidates end inside the indentor (NaN without a pose; mid-nodes the fill put on their chords counted
+apart); the worst element and the elements inside out, at the quadrature points and at the guard's 14 points
+(`quality`, from `element_checks`); what the guard did; the time of `volume_update!`.
 """
 function step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, contact)
     X = mdl.mesh.NodeList
     moved = vec(sqrt.(sum(abs2, X[:, r.nodes] - X_before[:, r.nodes]; dims=1)))
     gap = to_surface(step.points, step.normals, X[:, r.nodes[groups.camera]])
     world = smearFEM._probe_in_world(probe)
-    inside = isnothing(world) ? NaN : Float64(count(smearFEM._inside_probe(world, X[:, r.nodes]).inside))
+    chord = isnan.(r.v)
+    in_probe(k) = isnothing(world) ? NaN :
+                  Float64(count(smearFEM._inside_probe(world, X[:, r.nodes[k]]).inside))
     counts = NamedTuple(g => count(groups[g]) for (g, _, _) in GROUPS)
     move = NamedTuple(Symbol("moved_$(g)_$s") => f(moved[groups[g]])
                       for (g, _, _) in GROUPS for (s, f) in (("med", _median), ("max", _max)))
@@ -89,7 +92,8 @@ function step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, 
             counts...,
             move...,
             camera_to_surface_med=_median(gap), camera_to_surface_p95=_p95(gap),
-            inside_indentor=inside,
+            inside_indentor=in_probe(.!chord),
+            inside_indentor_chords=in_probe(chord),
             worst_mean_ratio=minimum(quality.q),
             inverted=count(m -> !(m > 0), quality.q),       # NaN (non-finite nodes) counts too
             worst_mean_ratio_14=minimum(quality.q14),
@@ -127,31 +131,33 @@ _folds(n, quality) = [(; n, element=e, at_quadrature=!(quality.q[e] > 0), at_14=
 
 # Untimed: the first call of volume_update! compiles it (seconds), so it runs once on a copy of the model,
 # without and with contact, and every timed step is a steady one (run A and B alike).
-function _warm_up(mdl, recon, probe_samples)
+function _warm_up(mdl, recon, probe_samples, straight_edges)
     pressed = something(findfirst(s -> s.contact == 1, recon.steps), 2)
     for (step, contact) in ((recon.steps[2], false), (recon.steps[pressed], true))
         volume_update!(deepcopy(mdl), (; phi=step.phi, recon.grid); gate=GATE,
                        probe=(; probe_samples..., pose=step.probe_pose), contact, cap=CAP,
-                       partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR)
+                       partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR, straight_edges)
     end
 end
 
 """
-    run_fill(mesh, recon; probe_samples, use_contact, frames=SECTION_FRAMES)
+    run_fill(mesh, recon; probe_samples, use_contact, frames=SECTION_FRAMES, straight_edges=false)
         -> (; rows, snapshots, scene, folds)
 
 Carry `mesh` (step 0's, not changed) through every later step of `recon` (`read_perception_steps`) with
-`volume_update!`; the contact flag is perception's when `use_contact`, else off. Stops at a step that inverts
-an element at its quadrature points or leaves a non-finite one (`@error`). `snapshots[n]` keeps the nodes,
-candidates, groups, crossings and probe pose of the `frames`; `scene` has one entry per step from step 0
-(`_scene_step`, for `write_series`), `folds` the elements inside out at either check.
+`volume_update!` (with `straight_edges` as given); the contact flag is perception's when `use_contact`, else
+off. Stops at a step that inverts an element at its quadrature points or leaves a non-finite one (`@error`).
+`snapshots[n]` keeps the nodes, candidates, groups, crossings and probe pose of the `frames`; `scene` has one
+entry per step from step 0 (`_scene_step`, for `write_series`), `folds` the elements inside out at either
+check.
 """
-function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_FRAMES)
+function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_FRAMES,
+                  straight_edges::Bool=false)
     λ, μ = lame_parameters(1.0, 0.3)
     mdl = LinearElasticity(; mesh=deepcopy(mesh), λ, μ)
     checks = (; ΔN=BasisFunctionCache(mdl.mesh).ΔN, Gs=smearFEM._tet2_jacobian_gradients())
     nodes = unique(vec(mdl.mesh.IEN_free))            # volume_update!'s default candidates, same order
-    _warm_up(mdl, recon, probe_samples)
+    _warm_up(mdl, recon, probe_samples, straight_edges)
     smearFEM._interior_solver(mdl, nodes; interior=:elastic, β_table=0.0)   # first factorization, untimed
     rows = NamedTuple[]
     snapshots = Dict{Int,NamedTuple}()
@@ -166,7 +172,8 @@ function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_
         probe = (; probe_samples..., pose=step.probe_pose)
         contact = use_contact && step.contact == 1
         seconds = @elapsed r = volume_update!(mdl, field; gate=GATE, probe, contact, cap=CAP,
-                                              partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR)
+                                              partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR,
+                                              straight_edges)
         r.nodes == nodes || error("volume_update! took other candidates than the free surface")
         groups = _groups(r.v, camera_v)
         quality = element_checks(mdl.mesh.NodeList, mdl.mesh.IEN, checks)

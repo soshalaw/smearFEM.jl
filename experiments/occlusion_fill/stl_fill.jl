@@ -8,11 +8,12 @@
 # against step 0's.
 #
 # usage: julia -O3 --threads=auto --project=<repo> stl_fill.jl <field.h5> <indentor_samples.csv> <out_dir>
-#        [elem_size_mm] [--press-depth=D] [--press-frames=N] [--mesh=DIR] [--no-still]
+#        [elem_size_mm] [--press-depth=D] [--press-frames=N] [--mesh=DIR] [--no-still] [--straight-edges]
 # field.h5: `stl_field.py`; indentor_samples.csv: smearPerception `tools/analysis/indentor_gt.py` (a sphere).
 # --press-depth: how deep the sphere goes [mm], 5 by default; --press-frames: frames to reach it (and as many
 # back out), 10 by default; --mesh: read the conform mesh a run made before in DIR instead of meshing again;
-# --no-still: leave out the held-still test.
+# --no-still: leave out the held-still test; --straight-edges: `volume_update!(...; straight_edges=true)`, the
+# fill on the surface corners with the mid-nodes on their chords (owner's pick for the 15 mm folds).
 include(joinpath(@__DIR__, "render_fill.jl"))
 
 const STILL_STEPS = 20
@@ -21,7 +22,7 @@ const PRESS_STEPS = 10           # in, then as many out
 const CONTACT_OVERLAP = 0.1      # mm, as the indentor ground truth's contact flag
 const MESH_FOLDERS = ("mesh_a", "mesh_b", joinpath("deeper", "path", "mesh_c"))   # Gmsh can depend on it
 const STL_USAGE = "usage: stl_fill.jl <field.h5> <indentor_samples.csv> <out_dir> [elem_size_mm] " *
-                  "[--press-depth=D] [--press-frames=N] [--mesh=DIR] [--no-still]"
+                  "[--press-depth=D] [--press-frames=N] [--mesh=DIR] [--no-still] [--straight-edges]"
 
 """
     read_stl_field(path) -> (; phi, grid, table_z)
@@ -172,7 +173,7 @@ end
 function stl_main(args)
     flags, positional = filter(startswith("--"), args), filter(!startswith("--"), args)
     valued = ("press-depth", "press-frames", "mesh")
-    known(f) = f == "--no-still" || any(startswith(f, "--$o=") for o in valued)
+    known(f) = f in ("--no-still", "--straight-edges") || any(startswith(f, "--$o=") for o in valued)
     unknown = filter(!known, flags)
     isempty(unknown) && length(positional) in (3, 4) || error(STL_USAGE)
     option(name) = (i = findlast(startswith("--$name="), flags);
@@ -182,6 +183,7 @@ function stl_main(args)
     press_frames = parse(Int, something(option("press-frames"), string(PRESS_STEPS)))
     press_frames >= 1 || error("--press-frames must be at least 1, got $press_frames")
     mesh_dir = option("mesh")
+    straight_edges = "--straight-edges" in flags
     field_path, samples_path, out_dir = positional[1:3]
     elem_size = length(positional) == 4 ? parse(Float64, positional[4]) : ELEM_SIZE
     field = read_stl_field(field_path)
@@ -210,7 +212,7 @@ function stl_main(args)
         for (test, steps) in tests, (name, use_contact) in (test == "still" ? (("still", false),) :
                                                              (("press_A", true), ("press_B", false)))
             res = run_fill(mesh, (; steps, field.grid); probe_samples, use_contact,
-                           frames=test == "press" ? section_frames(press_frames) : ())
+                           frames=test == "press" ? section_frames(press_frames) : (), straight_edges)
             table = sort(outerjoin(truth_measures(res.scene, steps, field.grid, nodes, mesh), res.rows;
                                    on=:n), :n)
             CSV.write(joinpath(dir, "$name.csv"), table)
