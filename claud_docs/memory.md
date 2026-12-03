@@ -3209,3 +3209,20 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
   det J(c0) = t03 . (t01 x t02), and 2181's interior edge c0->c3 goes from 84.5 deg into the dough (frame 0) to 0.3
   deg outside the surface's tangent plane at c0 (frame 8), the plane tilted by the bent surface edges. Scratch
   e2181_face.py, fold_faces.py; page v37.
+- 2026-12-03, owner: "remeshing makes sense", then "what are the other viable options?" Options on page v38 (#edges):
+  A straight surface edges; B remesh the volume inside the current surface when the worst mean ratio at the 14
+  points < 0.2 [not decided]; C = A + B (was recommended); D the solve places the surface mid-nodes (untested);
+  E the guard halves whole edges; F finer top elements. Not viable: remeshing the surface too, stiffer small elements.
+  Remesh trial (scratch remesh_spike/, numpy check against the run's own measure: 0.179 on frame 4): the run's
+  frame-4 / frame-8 surfaces (463 corners, 922 corner triangles, one discrete surface, MSH 2.2) filled by the Gmsh
+  CLI (`Surface Loop(1)={1}; Volume(1)={1}`, CharacteristicLengthMax 6.667, Optimize 1) in 0.08 / 0.06 s wall,
+  2877 / 2859 tets; with the run's curved surface mid-nodes kept 2 / 3 tets are inside out at once, with the
+  surface mid-nodes straightened 0, worst mean ratio 0.401 / 0.415 (today's mesh 0.179 / -0.034). So a remesh must
+  straighten the surface. Not timed: writing the surface, reading back, rebuilding the model and factorization.
+  OWNER'S PICK (2026-12-03): "lets try straight surface edges first" (A). Plan on page v38 (#plan-a), awaits go:
+  `volume_update!(...; straight_edges=false)`; with true, `_surface_edges(IEN, nodes)` (candidate mid-node ->
+  corners, ArgumentError if a corner is not a candidate), fill on corners only, mid-nodes at their corners'
+  midpoint (v NaN), and in `_guarded_interior(...; edges)` a surface mid-node moves by the mean of its corners'
+  scaled moves plus its own share of the step onto its chord (undo exact; halving keeps the edge straight).
+  Runs press_12_d15_straight/, press_4_straight/, press_1_straight/ on the 4799-node mesh; flag-off check against
+  press_12_d15/; four tests to approve. B only if the corner tets degrade.
