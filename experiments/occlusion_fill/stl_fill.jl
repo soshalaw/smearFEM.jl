@@ -1,16 +1,18 @@
 # The fill on a field that is the whole truth (the owner's STL test): the signed distance field of an STL
 # (smearPerception `tools/test_objects/stl_field.py`) is meshed with conform in three folders, then
 # `volume_update!` with its guard runs on (i) the same field held still for 20 steps, where nothing should
-# move or wear, and (ii) a sphere (the render's indentor) pressed 5 mm into the top over 10 steps and back
-# out, the field max(φ, r − |x − c|): run A with the indentor in contact while it overlaps the dough by more
-# than 0.1 mm, run B without. To render_fill.jl's table each step adds every free node's distance to the
-# field's surface (|φ| at the node: the field is a signed distance here) and the volume against step 0's.
+# move or wear, and (ii) a sphere (the render's indentor) pressed into the top (by default 5 mm over 10
+# steps) and back out, the field max(φ, r − |x − c|): run A with the indentor in contact while it overlaps
+# the dough by more than 0.1 mm, run B without. To render_fill.jl's table each step adds every free node's
+# distance to the field's surface (|φ| at the node: the field is a signed distance here) and the volume
+# against step 0's.
 #
 # usage: julia -O3 --threads=auto --project=<repo> stl_fill.jl <field.h5> <indentor_samples.csv> <out_dir>
-#        [elem_size_mm] [--press-frames=N] [--mesh=DIR] [--no-still]
+#        [elem_size_mm] [--press-depth=D] [--press-frames=N] [--mesh=DIR] [--no-still]
 # field.h5: `stl_field.py`; indentor_samples.csv: smearPerception `tools/analysis/indentor_gt.py` (a sphere).
-# --press-frames: frames to reach the full depth (and as many back out), 10 by default; --mesh: read the
-# conform mesh a run made before in DIR instead of meshing again; --no-still: leave out the held-still test.
+# --press-depth: how deep the sphere goes [mm], 5 by default; --press-frames: frames to reach it (and as many
+# back out), 10 by default; --mesh: read the conform mesh a run made before in DIR instead of meshing again;
+# --no-still: leave out the held-still test.
 include(joinpath(@__DIR__, "render_fill.jl"))
 
 const STILL_STEPS = 20
@@ -19,7 +21,7 @@ const PRESS_STEPS = 10           # in, then as many out
 const CONTACT_OVERLAP = 0.1      # mm, as the indentor ground truth's contact flag
 const MESH_FOLDERS = ("mesh_a", "mesh_b", joinpath("deeper", "path", "mesh_c"))   # Gmsh can depend on it
 const STL_USAGE = "usage: stl_fill.jl <field.h5> <indentor_samples.csv> <out_dir> [elem_size_mm] " *
-                  "[--press-frames=N] [--mesh=DIR] [--no-still]"
+                  "[--press-depth=D] [--press-frames=N] [--mesh=DIR] [--no-still]"
 
 """
     read_stl_field(path) -> (; phi, grid, table_z)
@@ -169,11 +171,14 @@ end
 
 function stl_main(args)
     flags, positional = filter(startswith("--"), args), filter(!startswith("--"), args)
-    known(f) = f == "--no-still" || startswith(f, "--press-frames=") || startswith(f, "--mesh=")
+    valued = ("press-depth", "press-frames", "mesh")
+    known(f) = f == "--no-still" || any(startswith(f, "--$o=") for o in valued)
     unknown = filter(!known, flags)
     isempty(unknown) && length(positional) in (3, 4) || error(STL_USAGE)
     option(name) = (i = findlast(startswith("--$name="), flags);
                     isnothing(i) ? nothing : split(flags[i], '='; limit=2)[2])
+    press_depth = parse(Float64, something(option("press-depth"), string(PRESS_DEPTH)))
+    press_depth > 0 || error("--press-depth must be positive, got $press_depth")
     press_frames = parse(Int, something(option("press-frames"), string(PRESS_STEPS)))
     press_frames >= 1 || error("--press-frames must be at least 1, got $press_frames")
     mesh_dir = option("mesh")
@@ -183,11 +188,11 @@ function stl_main(args)
     probe_samples = read_probe_samples(samples_path)
     r = median(norm.(eachcol(probe_samples.points)))
     top = top_point(field.phi, field.grid)
-    @info "indentor r $(round(r, digits=3)) mm, pressed at $(round.(top, digits=2)) mm over $press_frames " *
-          "frames"
+    @info "indentor r $(round(r, digits=3)) mm, pressed $press_depth mm deep at " *
+          "$(round.(top, digits=2)) mm over $press_frames frames"
     tests = Pair{String,Vector}[]
     "--no-still" in flags || push!(tests, "still" => still_steps(field, top + [0.0, 0.0, r]))
-    push!(tests, "press" => press_steps(field, top, r; frames=press_frames))
+    push!(tests, "press" => press_steps(field, top, r; frames=press_frames, depth=press_depth))
 
     meshes, names = if isnothing(mesh_dir)
         meshes_in_folders(field, out_dir, elem_size)
