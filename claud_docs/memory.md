@@ -3295,3 +3295,9 @@ fixes 7781a49, NOT pushed or merged.
   0.01; run B, `surface_med`). Options unchanged: keep the curved frame 0 (best fit at frame 0, a step no press
   caused) or conform frame 0 with straight edges (no step, the same gap from frame 0; recommended if straight
   edges stay). Recorded in CLAUDE.md's fill section.
+- Why the straight runs drop at frame 1 (owner asked), measured (scratch chord_volume.py, pvbatch, exact P2 volume
+  by a 5x5x5 collapsed-cube Gauss rule; it reproduces the run tables' -1.188 / -0.167 %): on the frame-0 mesh
+  (2893 Tet10, 922 boundary faces) moving only the 1291 boundary mid-nodes onto their chords (median 0.108 mm,
+  max 0.452 mm), nothing else, gives -1.029 % (= the -1.03 % of 2026-12-02's vol_chords.log). The other ~0.16 %
+  is today's fill's own frame-1 change (-0.17 %, not traced). Stays flat after frame 1: every frame keeps the
+  mid-nodes on chords and the corners on the surface. Page v42.
