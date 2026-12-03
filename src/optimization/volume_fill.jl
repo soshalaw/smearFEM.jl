@@ -543,7 +543,8 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
     # :straight and :curved move the mesh's straight-sided copy: putting a curved mid-node on its chord
     # changes the element's shape, no press did it, so the interior must not follow it (under :curved it would
     # sink a little every frame, as step 2 holds the corners when it curves the edges again)
-    X = edges == :matched ? X_mesh : _straightened(X_mesh, _tet_edges(mesh.IEN))
+    all_edges = edges == :matched ? nothing : _tet_edges(mesh.IEN)
+    X = edges == :matched ? X_mesh : _straightened(X_mesh, all_edges)
     matched = findall(a -> !haskey(chords, a), nodes)          # all candidates, or the corners
     x = X[:, nodes[matched]]
     probe_world = contact ? _probe_in_world(probe) : nothing
@@ -564,7 +565,7 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
 
     solve = _interior_solver(mdl, nodes; interior, β_table)
     edges == :matched ||
-        (solve = _straight_inside(solve, X, filter(p -> !haskey(chords, first(p)), _tet_edges(mesh.IEN))))
+        (solve = _straight_inside(solve, X, filter(p -> !haskey(chords, first(p)), all_edges)))
     Gq = guard || edges == :curved ? get_volume_basis_functions(mesh)[2] : nothing
     if guard
         u, report = _guarded_interior(X, mesh.IEN, nodes, u_surface, solve, Gq; quality_floor,

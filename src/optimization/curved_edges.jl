@@ -70,8 +70,7 @@ end
     _bezier_ratios(Y, IEN, o) -> Vector{Float64}
 
 `_bezier_ratios!` for every element: ≤ 0 where the Bézier check cannot certify the element (an upper bound on
-the
-elements inside out; the 14-point check gives a lower bound).
+the elements inside out; the 14-point check gives a lower bound).
 """
 _bezier_ratios(Y::AbstractMatrix{Float64}, IEN::AbstractMatrix{Int}, o::Float64) =
     _bezier_ratios!(zeros(size(IEN, 2)), Y, IEN, o, axes(IEN, 2))
@@ -118,7 +117,8 @@ Step 2's surface part. For each surface mid-node `mids` (`chords`: mid-node => i
 straight) the move from its chord's midpoint onto the observed surface, found as the fill's step 1 finds a
 node's (`_visibility_at`: the nearest same-facing crossing along the edge's normal, the mean of its corners'
 normals, the gate's angle; in contact the probe), within `_CURVE_REACH` of the edge's length. `curved[k]`
-tells whether mid-node k found one; the others keep Δ = 0, on their chord.
+tells whether mid-node k found one; the others keep Δ = 0, on their chord. A mid-node whose corners' normals
+cancel (a sheet one element thick) has no direction to search along and is not curved.
 """
 function _surface_curving(gate::GatedClosestPointCost, mesh::AbstractMeshgrid, Y::AbstractMatrix{Float64},
                           mids::AbstractVector{Int}, chords::Dict{Int,Tuple{Int,Int}},
@@ -130,10 +130,15 @@ function _surface_curving(gate::GatedClosestPointCost, mesh::AbstractMeshgrid, Y
     col = Dict(a => k for (k, a) in enumerate(corners))
     n̂ = _boundary_normals(mesh, Y, corners)
     p = reduce(hcat, (Y[:, a] + Y[:, b]) / 2 for (a, b) in ends)
-    normals = reduce(hcat, normalize(n̂[:, col[a]] + n̂[:, col[b]]) for (a, b) in ends)
+    sums = reduce(hcat, n̂[:, col[a]] + n̂[:, col[b]] for (a, b) in ends)
     reach = [_CURVE_REACH * norm(Y[:, b] - Y[:, a]) for (a, b) in ends]
-    v, Δ = _visibility_at(gate, p, normals, crossings, crossing_normals, width, probe, maximum(reach), 0.0)
-    curved = [v[k] == 1 && norm(view(Δ, :, k)) <= reach[k] for k in eachindex(mids)]
+    Δ, curved = zeros(3, length(mids)), falses(length(mids))
+    k = findall(s -> norm(s) > 1e-6, eachcol(sums))
+    isempty(k) && return (; Δ, curved)
+    normals = reduce(hcat, normalize(s) for s in eachcol(sums[:, k]))
+    v, Δ[:, k] = _visibility_at(gate, p[:, k], normals, crossings, crossing_normals, width, probe,
+                                maximum(reach[k]), 0.0)
+    curved[k] = [v[i] == 1 && norm(view(Δ, :, j)) <= reach[j] for (i, j) in enumerate(k)]
     Δ[:, .!curved] .= 0.0
     return (; Δ, curved)
 end
@@ -155,20 +160,29 @@ function _limit_curving(Y::AbstractMatrix{Float64}, δ::AbstractMatrix{Float64},
                         o::Float64; floor::Real, rounds::Int)
     ne = size(IEN, 2)
     scale = ones(size(Y, 2))
+    Ys = Y + δ                      # Y + δ s
     ratio = zeros(ne)
     straight_ok = [o * _corner_det(Y, IEN, e) > 0 for e in 1:ne]
     checked, skipped = findall(straight_ok), findall(!, straight_ok)
-    function below()
-        _bezier_ratios!(ratio, Y .+ δ .* scale', IEN, o, checked)
+    # a round rechecks only the elements of the mid-nodes it changed: the limiter runs every frame
+    touching = [Int[] for _ in axes(Y, 2)]
+    for e in checked, a in view(IEN, 5:10, e)
+        push!(touching[a], e)
+    end
+    function below(changed)
+        Ys[:, changed] = Y[:, changed] .+ δ[:, changed] .* scale[changed]'
+        _bezier_ratios!(ratio, Ys, IEN, o, unique(e for a in changed for e in touching[a]))
         return filter(e -> !(ratio[e] >= floor), checked)
     end
-    bad = below()
+    _bezier_ratios!(ratio, Ys, IEN, o, checked)
+    bad = filter(e -> !(ratio[e] >= floor), checked)
     acted = Set(bad)
     r = 0
     while !isempty(bad) && r < rounds
         r += 1
-        scale[unique(vec(IEN[5:10, bad]))] ./= 2
-        bad = below()
+        m = unique(vec(IEN[5:10, bad]))
+        scale[m] ./= 2
+        bad = below(m)
         union!(acted, bad)
     end
     flattened = 0
@@ -177,7 +191,7 @@ function _limit_curving(Y::AbstractMatrix{Float64}, δ::AbstractMatrix{Float64},
         isempty(m) && break         # straight and still below: δ moved a corner, or the floor is too high
         flattened += length(m)
         scale[m] .= 0.0
-        bad = below()
+        bad = below(m)
         union!(acted, bad)
     end
     return (; scale, acted=sort!(collect(acted)), rounds=r, flattened, skipped, unresolved=bad)

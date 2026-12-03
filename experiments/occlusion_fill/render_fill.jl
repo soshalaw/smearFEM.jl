@@ -57,9 +57,10 @@ function _camera_visibility(mesh, nodes, field)
     return first(smearFEM._visibility(GATE, X[:, nodes], n̂, field, nothing, CAP, PARTIAL_PATCH))
 end
 
-# A mid-node the fill put on its chord (`edges=:straight` or `:curved`, v NaN) is in no group.
-_groups(v, camera_v) = (; camera=(camera_v .== 1) .& .!isnan.(v), probe=(v .== 1) .& (camera_v .!= 1),
-                        between=v .== 0.5, unseen=v .== 0)
+# Under `edges=:straight` or `:curved` the mid-nodes (`mid`) are in no group: they follow their corners
+# (v NaN) or the curving's own search (v 1), not the fill's matching. `mid` is all false under `:matched`.
+_groups(v, camera_v, mid) = (; camera=(camera_v .== 1) .& .!mid, probe=(v .== 1) .& (camera_v .!= 1) .& .!mid,
+                             between=(v .== 0.5) .& .!mid, unseen=(v .== 0) .& .!mid)
 
 _median(x) = isempty(x) ? NaN : median(x)
 _max(x) = isempty(x) ? NaN : maximum(x)
@@ -169,6 +170,7 @@ function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_
     o = smearFEM._orientation(mdl.mesh.NodeList, mdl.mesh.IEN, get_volume_basis_functions(mdl.mesh)[2])
     checks = (; ΔN=BasisFunctionCache(mdl.mesh).ΔN, Gs=smearFEM._tet2_jacobian_gradients(), o)
     nodes = unique(vec(mdl.mesh.IEN_free))            # volume_update!'s default candidates, same order
+    mid = edges == :matched ? falses(length(nodes)) : in.(nodes, Ref(Set(vec(mdl.mesh.IEN[5:10, :]))))
     _warm_up(mdl, recon, probe_samples, edges)
     smearFEM._interior_solver(mdl, nodes; interior=:elastic, β_table=0.0)   # first factorization, untimed
     rows = NamedTuple[]
@@ -186,7 +188,7 @@ function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_
         seconds = @elapsed r = volume_update!(mdl, field; gate=GATE, probe, contact, cap=CAP,
                                               partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR, edges)
         r.nodes == nodes || error("volume_update! took other candidates than the free surface")
-        groups = _groups(r.v, camera_v)
+        groups = _groups(r.v, camera_v, mid)
         quality = element_checks(mdl.mesh.NodeList, mdl.mesh.IEN, checks)
         row = step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, contact)
         push!(rows, row)
