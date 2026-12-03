@@ -3149,3 +3149,9 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
   camera-matched nodes move <= 0.07 mm, so the dent's nodes find no crossing within the 5 deg gate (normals tilted vs
   the flat top) -> the gate sweep. Without contact never follows (4.91 mm, 44 nodes in the sphere). 114-133 ms median.
   ParaView cut views: `fill_view.py <series> --field move_since_0 --origin 0.04 -0.09 61.73 --normal 1 0 0`.
+- **Fact check of the press results (research-fact-checker; opencode 401):** no wrong number in ~120. Four wording
+  fixes on page v31: B moved 0.10-0.14 mm (the held-still settling, not "never moved"); 60 ms is the PROPOSED target
+  (scripts' BUDGET_MS is 100); timing spread ~20 ms between runs (the 10-frame setup: 117-123 ms median in the
+  2026-12-03 check run vs 98-100 earlier), so the rows' time differences are noise; moved_since_0_max is any node,
+  not "the top". Runs used the working tree that became f70397e (only a docstring and a comment changed after).
+  New research check (timings need a repeat's spread) added to ~/.claude/review/research-checks.md.
