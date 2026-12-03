@@ -3171,3 +3171,23 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
   guard-round frames 204-299 ms. B: 13.57 mm off at full depth, 88 nodes inside. Inferred (not traced): total depth,
   not step size (same rate fine to 5 mm); ~6.7 mm elements crushed; guard undo pins probe nodes inside (finding A).
   Ideas only: finer top elements, remesh on quality drop, undone nodes follow neighbours.
+
+- 2026-12-03 (later), 15 mm folds TRACED (owner: "remeshing when element quality drops; quasi-elastic, right?" and
+  "this is basically a displacement controlled problem, same as displacement-controlled Stokes/elastic squeeze flow,
+  what goes wrong here?"). Interior is `:elastic` (E 1, ν 0.3 from render_fill.jl, one solve per frame on the current
+  shape, every free-surface node prescribed, table u_z = 0). Corrects the earlier "crushed" inference: in all 34
+  element-frames inside out at the 14 points, the corner tet is at 0.44-1.53 of its frame-0 volume (median 0.85),
+  never negative, so every fold is a BENT EDGE, not a crushed element (scratch pvbatch on series_press_A: det J at
+  the 14 points, corner-tet volumes). Element 2181 (first fold, frame 8, one face on the top): top-edge mid-node 0.93
+  mm off its chord by frame 7; inside out only at that edge's corner c0 (det J -0.015 x frame 0), corners at 86 %
+  volume; mean ratio 14 pts 0.772 / 0.110 / -0.035 at frames 0 / 7 / 8. Frame 7 -> 8 its six face nodes moved 0 (the
+  guard undid the frame's move, restoring the bent edge by design) and the solve moved its 4 interior nodes 0.03-0.11
+  mm, which tipped it. 9 of 11 folded elements have 3 corners + 3 mid-nodes on the free surface. Difference with the
+  squeeze: there only the plates are prescribed (rigid) and every other node, mid-nodes included, comes from one
+  solve; here all 1510 free-surface nodes (frame 8: 55 sphere, 1357 camera, 98 between) are placed on their own.
+  Remesh trigger, if ever: the 14-point ratio (0.344 -> 0.179 at frame 4, 0.095 at 7), never the quadrature ratio
+  (min 0.250 in this run). Proposed (page v34, decision 1, awaits owner): `straight_edges` option = corners filled,
+  surface mid-nodes at their corners' midpoint (scratch `update_p1!` of 2026-12-02), runs press_12_d15_straight/
+  and press_4_straight/, one test; remeshing (Gmsh from the current boundary, ~1-2 s each) only if corner tets
+  degrade. Fact check of the 15 mm section: element size is 8.49 mm mean edge (p5-p95 5.64-11.52) not the 6.667
+  target; repeats differ by up to 45 ms (press_1 A 132.7 vs 177.3); both fixed on the page.
