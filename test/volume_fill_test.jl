@@ -636,6 +636,31 @@ end
                 @test maximum(norm, eachcol(r2.u)) < 0.05
             end
 
+            @testset "no step where nothing is matched: unmatched mid-nodes keep their offset" begin
+                # the side mid-nodes on the arc at their corners' radius, as a curved mesh carries them (the
+                # rims' corners lie inside r 25: marching cubes bevels them); the side y > 10 hidden
+                edge_of = Dict(IEN[im, e] => (IEN[ia, e], IEN[ib, e])
+                               for e in axes(IEN, 2) for (ia, im, ib) in smearFEM._TET_EDGES)
+                radius(a) = hypot(X[1, a], X[2, a])
+                Y0 = copy(X)
+                for m in surface_mids
+                    a, b = edge_of[m]
+                    X[3, m] < 40.0 - 1e-6 && min(radius(a), radius(b)) > 20.0 &&
+                        (Y0[1:2, m] .*= (radius(a) + radius(b)) / 2 / radius(m))
+                end
+                offset(Y, m) = Y[:, m] - (Y[:, edge_of[m][1]] + Y[:, edge_of[m][2]]) / 2
+                hidden = field_closed(; hidden=(x, y, z) -> y > 10.0)
+                r = volume_update!(model(Y0), hidden; gate, edges=:curved)
+                k = Dict(a => i for (i, a) in enumerate(r.nodes))
+                unmatched = [m for m in surface_mids if isnan(r.v[k[m]])]
+                # far on the hidden side: their corners unmatched too (v = 0), so nothing there may move
+                far = [m for m in unmatched if Y0[2, m] > 20.0 && all(c -> r.v[k[c]] == 0, edge_of[m])]
+                @test count(m -> norm(offset(Y0, m)) > 0.1, far) > 10     # they came curved
+                @test isempty(r.curve.acted)
+                @test all(m -> norm(offset(Y0 + r.u, m) - offset(Y0, m)) < 1e-9, unmatched)
+                @test maximum(m -> norm(r.u[:, m]), far) < 1e-6
+            end
+
             @testset "the limiter on a crease: every element above the floor" begin
                 s = volume_update!(model(), dent; gate=wide, edges=:straight)
                 c = volume_update!(model(), dent; gate=wide, edges=:curved)
@@ -692,11 +717,13 @@ end
                 @test all(==(1.0), r.scale[[12, 13, 14]]) && r.scale[9] < 1
             end
 
-            @testset "step 2 never moves a corner" begin
+            @testset "step 2 moves no corner; the inside mid-nodes follow the curving" begin
                 s = volume_update!(model(), dent; gate=wide, edges=:straight)
                 c = volume_update!(model(), dent; gate=wide, edges=:curved)
                 @test c.u[:, corners] == s.u[:, corners] && c.guard == s.guard
                 @test maximum(abs.(c.u - s.u)) > 0.01         # the mid-nodes curved
+                inside_mids = setdiff(unique(vec(IEN[5:10, :])), nodes)
+                @test maximum(a -> norm(c.curve.offsets[:, a]), inside_mids) > 1e-3    # not left straight
             end
 
             @testset "in contact: surface mid-nodes curved onto the probe, none inside it" begin
