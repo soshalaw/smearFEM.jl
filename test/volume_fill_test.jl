@@ -764,4 +764,146 @@ end
             end
         end
     end
+
+    @testset "sticking to the indentor" begin
+        # Owner (2026-12-03): the dough the sphere touched sticks to it on the way out until it is back where
+        # it was before contact. The r 25 cylinder, its top hidden within r 12; a sphere of r 15 from above.
+        hidden_top = field_closed(; hidden=(x, y, z) -> hypot(x, y) < 12.0)
+        ball = sphere_samples([0.0, 0.0, 0.0], 15.0; n=20_000)
+        at(z) = (; ball..., pose=[1.0 0 0 0; 0 1 0 0; 0 0 1 z; 0 0 0 1])     # the sphere's centre at height z
+        free_of(X) = findall((hypot.(X[1, :], X[2, :]) .> 25.0 - 1e-6) .| (X[3, :] .> 40.0 - 1e-6))
+        X0 = cylinder().NodeList
+        nodes = free_of(X0)
+        k = findfirst(i -> norm(X0[:, i] - [0.0, 0.0, 40.0]) < 1e-9, axes(X0, 2))      # the top centre
+        step!(mdl, z, contact; field=hidden_top, stick=nothing) =
+            volume_update!(mdl, field; gate, nodes, probe=at(z), contact, guard=false, stick)
+        # 3 mm in, then out in three steps; contact while the sphere (bottom at z - 15) is in the top
+        path = [(52.0, true), (53.0, true), (54.0, true), (55.5, false)]
+        function press(; stick=StickState(), fields=fill(hidden_top, length(path)), heights=first.(path))
+            mdl = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ)
+            Ys, held, reports = Matrix{Float64}[], BitVector[], Any[]
+            for ((_, contact), z, f) in zip(path, heights, fields)
+                r = step!(mdl, z, contact; field=f, stick)
+                push!(Ys, copy(mdl.mesh.NodeList))
+                push!(held, isnothing(stick) || isempty(stick.held) ? falses(0) : copy(stick.held))
+                push!(reports, r.stick)
+            end
+            return (; Ys, held, reports, stick)
+        end
+        ever_held(held) = reduce(.|, filter(h -> length(h) == size(X0, 2), held))
+
+        @testset "off: today's fill" begin
+            run(stick, contact) = step!(LinearElasticity(mesh=cylinder(), λ=λ, μ=μ), 52.0, contact; stick)
+            s = StickState()
+            today, with = run(nothing, false), run(s, false)
+            @test with.u == today.u && with.v == today.v && isnothing(today.stick)
+            @test isempty(s.x0) && !any(s.held)
+            # the first contact step holds nobody yet, so it is today's step too
+            today, with = run(nothing, true), run(StickState(), true)
+            @test with.u == today.u && with.v == today.v
+        end
+
+        @testset "back where it was before contact" begin
+            r = press()
+            ever = ever_held(r.held)
+            @test ever[k] && count(ever) > 1
+            Y = r.Ys[end]
+            @test maximum(norm(Y[:, a] - X0[:, a]) for a in findall(ever)) < 1e-9
+            @test isempty(r.stick.x0) && !any(r.stick.held)          # every node let go, the contact over
+            @test r.reports[1].held == count(r.held[1]) && r.reports[end].held == 0
+            @test r.reports[end].released > 0
+            # control: without the rule the probe match follows the sphere only while in contact, then the
+            # hidden top keeps the prediction, 1 mm down
+            @test press(; stick=nothing).Ys[end][3, k] < 39.5
+        end
+
+        @testset "on the way out the held nodes stay on the sphere" begin
+            r = press()
+            for (i, z) in ((2, 53.0), (3, 54.0))
+                before, Y = r.Ys[i - 1], r.Ys[i]
+                for a in findall(r.held[i - 1])
+                    x = Y[:, a]
+                    # on the segment from where it was to x0: never past x0
+                    path_length = norm(before[:, a] - x) + norm(x - X0[:, a])
+                    @test path_length ≈ norm(before[:, a] - X0[:, a]) atol=1e-9
+                    # on the sphere, or at x0 where the sphere is clear of it
+                    d = norm(x - [0.0, 0.0, z]) - 15.0
+                    @test norm(x - X0[:, a]) < 1e-9 || 0 <= d < 0.01
+                end
+                @test abs(Y[3, k] - (z - 15.0)) < 0.01
+            end
+        end
+
+        @testset "a camera match wins over the rule" begin
+            # at the last step the cameras see the top 0.5 mm low within r 12: a dent the dough kept
+            kept = test_field((x, y, z) -> max(hypot(x, y) - 25.0, z - (hypot(x, y) < 12.0 ? 39.5 : 40.0)),
+                              (-30.0, -30.0, -3.0), (30.0, 30.0, 43.0), 0.5)
+            r = press(; fields=[hidden_top, hidden_top, hidden_top, kept])
+            @test abs(r.Ys[end][3, k] - 39.5) < 1e-6
+            @test !any(r.stick.held)
+        end
+
+        @testset "an untracked pose: the held nodes wait" begin
+            r = press(; heights=[52.0, NaN, 54.0, 55.5])
+            @test r.Ys[2][:, k] == r.Ys[1][:, k] && r.held[2][k]
+            @test abs(r.Ys[3][3, k] - 39.0) < 0.01
+            @test norm(r.Ys[4][:, k] - X0[:, k]) < 1e-9
+        end
+
+        @testset "a new contact keeps new x0" begin
+            s = StickState()
+            mdl = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ)
+            foreach(((z, contact),) -> step!(mdl, z, contact; stick=s), path)
+            @test isempty(s.x0)
+            # the cameras now see the whole top 1 mm higher, and the fill follows them
+            top_at(h; hidden=(x, y, z) -> false) =
+                test_field((x, y, z) -> max(hypot(x, y) - 25.0, z - h), (-30.0, -30.0, -3.0),
+                           (30.0, 30.0, 44.0), 0.5; hidden)
+            step!(mdl, 70.0, false; field=top_at(41.0), stick=s)
+            Xh = copy(mdl.mesh.NodeList)
+            @test abs(Xh[3, k] - 41.0) < 1e-6
+            # the second press, 3 mm into that top, and out again
+            hidden_higher = top_at(41.0; hidden=(x, y, z) -> hypot(x, y) < 12.0)
+            for (i, (z, contact)) in enumerate(path)
+                step!(mdl, z + 1.0, contact; field=hidden_higher, stick=s)
+                i == 1 && @test s.x0 == Xh
+            end
+            @test norm(mdl.mesh.NodeList[:, k] - Xh[:, k]) < 1e-9
+        end
+
+        @testset ":straight: the held corners back at x0, the mid-nodes on their chords" begin
+            closed = test_field((x, y, z) -> max(hypot(x, y) - 25.0, z - 40.0), (-32.0, -32.0, -3.0),
+                                (32.0, 32.0, 46.0), 1.0)
+            mesh0 = mesh_from_field(closed.phi, closed.grid; table_z=0.0, elem_size=8.0)
+            hidden = test_field((x, y, z) -> max(hypot(x, y) - 25.0, z - 40.0), (-32.0, -32.0, -3.0),
+                                (32.0, 32.0, 46.0), 1.0; hidden=(x, y, z) -> hypot(x, y) < 12.0)
+            s = StickState()
+            mdl = LinearElasticity(mesh=deepcopy(mesh0), λ=λ, μ=μ)
+            ever = falses(mesh0.nNodes)
+            for (z, contact) in [path; (70.0, false)]
+                volume_update!(mdl, hidden; gate, probe=at(z), contact, edges=:straight, stick=s)
+                isempty(s.held) || (ever .|= s.held)
+            end
+            Y, corners = mdl.mesh.NodeList, unique(vec(mesh0.IEN[1:4, :]))
+            @test any(ever) && all(in(corners), findall(ever))           # only corners are held
+            # to the rule's own tolerance for "back at x0": the guarded elastic solve rounds at ~1e-8 mm
+            @test maximum(norm(Y[:, a] - mesh0.NodeList[:, a]) for a in findall(ever)) < 1e-6
+            edges = smearFEM._surface_edges(mesh0.IEN, unique(vec(mesh0.IEN_free)))
+            @test maximum(norm(Y[:, m] - (Y[:, a] + Y[:, b]) / 2) for (m, (a, b)) in edges) < 1e-9
+        end
+
+        @testset "the touch distance" begin
+            for (gap, held) in ((0.2, true), (0.3, false))          # touch 0.25 mm
+                s = StickState()
+                mdl = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ)
+                step!(mdl, 55.0 + gap, true; field=field_closed(), stick=s)
+                @test s.held[k] == held
+            end
+        end
+
+        @testset "the arguments" begin
+            @test_throws ArgumentError StickState(; touch=0.0)
+            @test_throws ArgumentError StickState(; touch=-1.0)
+        end
+    end
 end

@@ -51,6 +51,7 @@ export PerceptionGrid, PerceptionStep, PerceptionLink, read_perception_steps, op
        next_step!, close_link, sample_field
 export zero_crossings # io/field_crossings.jl
 export volume_correspondences # optimization/volume_correspondences.jl
+export StickState # optimization/sticking.jl
 export mesh_from_field, observed_cylinder_meshes # fem/meshes/mesh_observed.jl
 export plot_mesh, animate_fields, set_plot, set_subplot, set_plot_from_config # plotting.jl
 
@@ -92,6 +93,7 @@ include("optimization/cost_functions.jl")
 include("optimization/node_normals.jl")
 include("optimization/smearOptimize.jl")
 include("optimization/volume_correspondences.jl")
+include("optimization/sticking.jl")
 include("optimization/volume_fill.jl")
 include("optimization/curved_edges.jl")
 include("optimization/window_estimation.jl")

@@ -89,6 +89,12 @@ function _visibility_at(cost::GatedClosestPointCost, x::AbstractMatrix{Float64},
                         width::Real, probe, cap::Real, partial_patch::Real)
     v, u_obs = _corridor_visibility(x, n̂, crossings, crossing_normals, width, cap, partial_patch,
                                     cosd(cost.max_angle_deg))
+    return _probe_matches!(v, u_obs, cost, x, n̂, probe)
+end
+
+# The probe part of step 1, in place: the nodes the cameras left open (v < 1) against the probe, if any.
+function _probe_matches!(v::Vector{Float64}, u_obs::Matrix{Float64}, cost::GatedClosestPointCost,
+                         x::AbstractMatrix{Float64}, n̂::AbstractMatrix{Float64}, probe)
     isnothing(probe) && return v, u_obs
     open = findall(<(1), v)
     (; inside, push) = _inside_probe(probe, x[:, open])
@@ -182,20 +188,23 @@ function _diffuse(nbrs::Vector{Vector{Int}}, v::AbstractVector{Float64}, u_fixed
 end
 
 """
-    _inside_probe(probe, points) -> (; inside, push)
+    _inside_probe(probe, points; tree=KDTree(probe.points)) -> (; inside, push, distance)
 
 Which `points` (3 × n) lie inside the probe (`(; points, normals)`, outward normals, world frame): behind the
-tangent plane of the closest probe sample. `push` moves each inside point onto that plane (0 elsewhere). The
-samples must be dense: on a convex patch a point up to ~s²/(2R) outside (spacing s, radius R; 0.04 mm at 2 mm
-on R 15) counts as inside and is pushed by that much.
+tangent plane of the closest probe sample. `push` moves each inside point onto that plane (0 elsewhere);
+`distance` is each point's signed distance to that plane (> 0 outside). The samples must be dense: on a convex
+patch a point up to ~s²/(2R) outside (spacing s, radius R; 0.04 mm at 2 mm on R 15) counts as inside and is
+pushed by that much. `tree`: a KD-tree of the samples built before, for repeated calls.
 """
-function _inside_probe(probe, points::AbstractMatrix{Float64})
-    nearest, _ = nn(KDTree(probe.points), points)
+function _inside_probe(probe, points::AbstractMatrix{Float64}; tree=KDTree(probe.points))
+    nearest, _ = nn(tree, points)
     inside = falses(size(points, 2))
     push = zeros(size(points))
+    distance = zeros(size(points, 2))
     for i in axes(points, 2)
         j = nearest[i]
         δ = _onto_plane(view(points, :, i), view(probe.points, :, j), view(probe.normals, :, j))
+        distance[i] = -dot(δ, view(probe.normals, :, j)) / norm(view(probe.normals, :, j))
         # the plane is ahead of the point along the outward normal: the point is inside (by more than
         # round-off, else a node already pushed onto the plane would count as inside again)
         if dot(δ, view(probe.normals, :, j)) > _INSIDE_TOL * norm(view(probe.normals, :, j))
@@ -203,7 +212,7 @@ function _inside_probe(probe, points::AbstractMatrix{Float64})
             push[:, i] = δ
         end
     end
-    return (; inside, push)
+    return (; inside, push, distance)
 end
 
 """
@@ -439,7 +448,8 @@ end
 """
     volume_update!(mdl::LinearElasticity, field; gate, nodes, probe=nothing, contact=false, cap=10.0,
                    partial_patch=10.0, interior=:elastic, β_table=0.0, guard=true, quality_floor=0.1,
-                   guard_rounds=8, edges=:matched, curve_floor=0.1) -> (; u, nodes, v, guard, curve)
+                   guard_rounds=8, edges=:matched, curve_floor=0.1, stick=nothing)
+                   -> (; u, nodes, v, guard, curve, stick)
 
 Volume update of a window start with hole filling (owner's four steps, spec
 `claud_docs/specs/2026-12-01-occlusion-fill-design.md`): (1) each candidate node gets a visibility v from the
@@ -492,6 +502,11 @@ affected: it pairs only gated camera matches.
   every candidate mid-node's corners among the candidates, else an `ArgumentError`.
 - `curve_floor::Real`: `[not decided]` `:curved`: the limiter's floor on an element's smallest Bézier
   coefficient of det J over its corner tet's det J, in (0, 1) (a straight element's is 1, up to rounding).
+- `stick`: `nothing` (default: no sticking) or a [`StickState`](@ref) kept by the caller from step to step:
+  the owner's sticking rule (2026-12-03), the dough the probe touched sticks to it on the way out until it is
+  back where it was before contact. In step 1 a held node that no camera matches moves toward that place as
+  far as the probe lets it, and is fixed there (v = 1) in place of a probe match; the probe's pose is used
+  with `contact` on or off.
 
 # Returns
 - `u::Matrix{Float64}`: Nodal displacements (3 × nNodes).
@@ -509,13 +524,15 @@ affected: it pairs only gated camera matches.
   its halving rounds, the mid-nodes it straightened in the end, the elements it left out because their corner
   tet is inside out, and the elements still below the floor at the end (none unless the offsets moved a
   corner; a warning names them).
+- `stick`: `nothing` without `stick`, else `(; held, released, moved_max)`: the nodes held after the step, the
+  nodes let go in it, and the rule's largest move in mm (0 when it moved none).
 """
 function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCost,
                         nodes::AbstractVector{Int}=_free_surface_nodes(mdl.mesh), probe=nothing,
                         contact::Bool=false, cap::Real=10.0, partial_patch::Real=10.0,
                         interior::Symbol=:elastic, β_table::Real=0.0, guard::Bool=true,
                         quality_floor::Real=0.1, guard_rounds::Int=8, edges::Symbol=:matched,
-                        curve_floor::Real=0.1)
+                        curve_floor::Real=0.1, stick::Union{Nothing,StickState}=nothing)
     interior in (:poisson, :elastic) ||
         throw(ArgumentError("interior must be :poisson or :elastic, got $interior"))
     isempty(nodes) && throw(ArgumentError("no candidate nodes"))
@@ -550,8 +567,19 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
     x = X[:, nodes[matched]]
     probe_world = contact ? _probe_in_world(probe) : nothing
     crossings, crossing_normals = zero_crossings(field.phi, field.grid)
-    v_matched, u_obs = _visibility_at(gate, x, _boundary_normals(mesh, X, nodes[matched]), crossings,
-                                      crossing_normals, field.grid.delta, probe_world, cap, partial_patch)
+    n̂ = _boundary_normals(mesh, X, nodes[matched])
+    v_matched, u_obs = _corridor_visibility(x, n̂, crossings, crossing_normals, field.grid.delta, cap,
+                                            partial_patch, cosd(gate.max_angle_deg))
+    seen = v_matched .== 1                                   # the cameras' matches
+    if !isnothing(stick)
+        # the sticking rule: after the cameras, before the probe; the pose counts with contact on or off
+        _stick_start!(stick, contact, X_mesh)
+        sticking = _stick_moves(stick, nodes[matched], x, _probe_in_world(probe))
+        applied = .!seen[sticking.k]
+        v_matched[sticking.k[applied]] .= 1.0
+        u_obs[:, sticking.k[applied]] = sticking.u[:, applied]
+    end
+    v_matched, u_obs = _probe_matches!(v_matched, u_obs, gate, x, n̂, probe_world)
     u_matched, v_matched = _fill(_surface_neighbours(mesh.IEN, nodes[matched]), v_matched, u_obs, x,
                                  probe_world)
     u_surface, v = zeros(3, length(nodes)), fill(NaN, length(nodes))
@@ -603,5 +631,11 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
     end
     edges == :matched || (u = (X - X_mesh) + u)       # from the mesh as it came, 0 at every corner
     mesh.NodeList = X_mesh + u      # a new array: callers may hold the old one
-    return (; u, nodes, v, guard=report, curve)
+    stick_report = nothing
+    if !isnothing(stick)
+        moves = sticking.u[:, applied]
+        stick_report = (; _stick_update!(stick, nodes[matched], mesh.NodeList, seen, contact, probe_world)...,
+                        moved_max=isempty(moves) ? 0.0 : maximum(norm, eachcol(moves)))
+    end
+    return (; u, nodes, v, guard=report, curve, stick=stick_report)
 end
