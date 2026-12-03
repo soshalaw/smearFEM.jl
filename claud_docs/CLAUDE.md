@@ -205,6 +205,9 @@ the owner (memory.md 2026-12-03 evening; page v41).
 **The volume update does not conserve volume (owner, 2026-12-03): the material is assumed compressible.** A volume
 change in the fill is no loss or cost in itself; judge the fill by its fit to the observed surface and by steps no
 press caused. `volume_pct` in the run tables is a shape check only.
+**The Stokes model needs P2/P1 elements, else unstable (owner, 2026-12-03):** every fill option must keep Tet10.
+`straight_edges` does (mid-nodes at edge midpoints, velocity still quadratic); Gmsh's observed meshes are straight-edged
+Tet10 by default (`Mesh.SecondOrderLinear = 1`).
 
 ## Initial mesh from φ_s (2026-10-31) — `src/fem/meshes/mesh_observed.jl`
 

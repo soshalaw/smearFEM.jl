@@ -3301,3 +3301,8 @@ fixes 7781a49, NOT pushed or merged.
   max 0.452 mm), nothing else, gives -1.029 % (= the -1.03 % of 2026-12-02's vol_chords.log). The other ~0.16 %
   is today's fill's own frame-1 change (-0.17 %, not traced). Stays flat after frame 1: every frame keeps the
   mid-nodes on chords and the corners on the surface. Page v42.
+- Owner, 2026-12-03: "the stokes model requires P2/P1 elements if not it becomes unstable." Straight edges keep Tet10
+  (10 nodes, quadratic velocity, linear pressure); only the element's shape becomes straight-sided, as on Gmsh's
+  observed meshes (`Mesh.SecondOrderLinear = 1`, `curved_boundary=false` default), on which the observed Stokes
+  squeeze already ran. Inferred, not run: with prediction in the loop each Stokes window curves edges again and
+  each straight-edge update flattens them (a step per update, as large as the window bent them). Page v43.
