@@ -3203,3 +3203,9 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
   so which element held c0 is not shown (inferred: the guard). Hence the proposed `straight_edges` must also keep
   each surface mid-node at the mean of its corners' scaled moves inside the guard. Scratch: e2181_corner.py,
   e2181_sphere.py, e2181_guard.py (pvbatch on series_press_A), page_v35_splice.py.
+- 2026-12-03, owner: "surface mesh or volume mesh?" Volume. Of the 34 folded element-frames, 32 have a face on the
+  free surface and none of those 6-node surface triangles folds (corner normals keep their side against the centre
+  normal; 2181's normal at c0 turns 34 deg by frame 7); 2 touch the surface by an edge only. What flips is the tet:
+  det J(c0) = t03 . (t01 x t02), and 2181's interior edge c0->c3 goes from 84.5 deg into the dough (frame 0) to 0.3
+  deg outside the surface's tangent plane at c0 (frame 8), the plane tilted by the bent surface edges. Scratch
+  e2181_face.py, fold_faces.py; page v37.
