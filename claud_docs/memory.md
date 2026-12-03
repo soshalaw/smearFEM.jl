@@ -3133,3 +3133,19 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
   visualization) and in 1 frame for testing ("worst case scenario"). Page v29 decision 1: both, runs A/B each,
   today's fill; stl_fill.jl gets an optional press-frame count (sections at half/full/1.5x, defaults = today's 10 ->
   5/10/15) and can skip the held-still run; outputs stl_dough_24112026/press_4/, press_1/. Awaiting the go.
+- **Owner's go (2026-12-03): the 5 mm STL press in 4 frames and in 1 frame; "keep as is for now" for the
+  node-motion-along-the-normal direction (parked; its plans v26/v27 in the page record).** Built: stl_fill.jl
+  `--press-frames=N` (section frames half/full/1.5x), `--mesh=DIR` (read the saved conform mesh: a new out_dir would
+  remesh in a new folder, and Gmsh can give another mesh there, 4649 vs 4799 nodes seen), `--no-still`. Check: the
+  defaults with `--mesh=stl_dough_24112026/mesh_a` reproduced every non-timing value of the earlier summary/still/
+  press tables exactly (scratch stl_check_default). Level 1: opencode 401 -> code-task-reviewer PASS, 3 minor notes
+  (2 taken: docstring for odd N, pointer comment; elem_size with --mesh only labels the mesh). Commit f70397e on
+  occlusion-fill, not pushed. Depth correction off (STL field).
+- **Results** (SSD stl_dough_24112026/press_4, press_1; page v30): with contact the mesh follows 5 mm in ONE frame
+  (0.50 mm max off at full depth, probe nodes moved 4.95 mm, no fold, guard never acted); worst mean ratio falls with
+  the step: 0.284 (10 frames), 0.179 (4), 0.109 (1, just above the 0.1 floor). Release lags: 4 frames 0.89 mm max on
+  the way out, 0.57 at the end, top 1.20 mm from start; 1 frame: the whole dent stays (4.91 mm off, moved 4.95,
+  volume -0.68 % vs -0.17 held still). Inferred cause (counts only, not traced): at the release between 78 -> 140,
+  camera-matched nodes move <= 0.07 mm, so the dent's nodes find no crossing within the 5 deg gate (normals tilted vs
+  the flat top) -> the gate sweep. Without contact never follows (4.91 mm, 44 nodes in the sphere). 114-133 ms median.
+  ParaView cut views: `fill_view.py <series> --field move_since_0 --origin 0.04 -0.09 61.73 --normal 1 0 0`.

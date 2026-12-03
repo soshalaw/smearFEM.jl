@@ -192,6 +192,10 @@ worse than before; straighten mid-nodes, halve, undo; returns `guard` stats), re
 ParaView series (`fill_view.py`), `stl_fill.jl` (the owner's STL test). Mask erosion 0-2 px does not clear the thin
 sheets for conform: P3 (3x3x3 opening + give-back in `_close_field`) awaits the owner, runs A/B wait on it. Guard
 finding B (a straightened mid-node uses its corners' full moves) not fixed. memory.md 2026-12-03.
+`stl_fill.jl --press-frames=N --mesh=DIR --no-still` (f70397e): N frames in and N out (default 10); `--mesh` reads a
+conform mesh saved by an earlier run (DIR/observed.msh + `_conform_to_observations!` again, a copy of
+`mesh_from_field`'s tail: keep in step) so remade runs use the same mesh despite Gmsh's folder dependence. Owner's
+press in 4 frames (to present) and 1 frame (worst case): SSD `stl_dough_24112026/press_4/`, `press_1/`.
 
 ## Initial mesh from φ_s (2026-10-31) — `src/fem/meshes/mesh_observed.jl`
 
