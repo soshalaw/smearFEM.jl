@@ -106,8 +106,7 @@ function _summary(mesh_name, run, table, folds, t)
     last_row = table[end, :]
     folded(col) = (f = folds[folds[!, col], :n]; isempty(f) ? missing : minimum(f))
     fill_rows = dropmissing(table, :ms)
-    return (; mesh=mesh_name, run, steps=nrow(fill_rows),
-            first_fold_quadrature=folded(:at_quadrature), first_fold_14=folded(:at_14),
+    return (; mesh=mesh_name, run, first_fold_quadrature=folded(:at_quadrature), first_fold_14=folded(:at_14),
             worst_mean_ratio_14=minimum(fill_rows.worst_mean_ratio_14),
             guard_acted_steps=count(>(0), fill_rows.guard_acted),
             guard_unresolved=sum(fill_rows.guard_unresolved),
@@ -120,7 +119,7 @@ function stl_main(args)
     length(args) in (3, 4) ||
         error("usage: stl_fill.jl <field.h5> <indentor_samples.csv> <out_dir> [elem_size_mm]")
     field_path, samples_path, out_dir = args[1:3]
-    elem_size = length(args) == 4 ? parse(Float64, args[4]) : 6.667
+    elem_size = length(args) == 4 ? parse(Float64, args[4]) : ELEM_SIZE
     field = read_stl_field(field_path)
     probe_samples = read_probe_samples(samples_path)
     r = median(norm.(eachcol(probe_samples.points)))

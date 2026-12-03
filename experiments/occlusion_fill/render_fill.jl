@@ -19,6 +19,7 @@ const CAP = 10.0             # volume_update!'s defaults, passed explicitly so t
 const PARTIAL_PATCH = 10.0
 const QUALITY_FLOOR = 0.1    # the guard's floor, [not decided]
 const BUDGET_MS = 100.0      # one perception step (10 Hz): the fill should take less [not decided]
+const ELEM_SIZE = 6.667      # mm, the step-0 mesh's default element size
 # Candidate nodes by how the fill placed them: v = 1 from a camera crossing, v = 1 from the indentor (contact
 # only), v = 0.5, v = 0.
 const GROUPS = ((:camera, "seen by the cameras", "#1b7837"), (:probe, "on the indentor", "#2166ac"),
@@ -320,7 +321,7 @@ function main(args)
     length(args) in (3, 4) ||
         error("usage: render_fill.jl <recon.h5> <indentor_samples.csv> <out_dir> [elem_size_mm]")
     recon_path, samples_path, out_dir = args[1:3]
-    elem_size = length(args) == 4 ? parse(Float64, args[4]) : 6.667
+    elem_size = length(args) == 4 ? parse(Float64, args[4]) : ELEM_SIZE
     mkpath(out_dir)
     recon = read_perception_steps(recon_path)
     probe_samples = read_probe_samples(samples_path)
