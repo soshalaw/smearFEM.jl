@@ -3122,3 +3122,10 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
   interior + guard once after both passes; crossings once per step. The 5 mm cut would have acted on 1 node-step in
   the measured runs (3415 A, seen, 5.51 mm 3D), none over 10 mm: the change is the direction plus the second match.
   Cost [estimate]: +~16 ms a step (normals 3 + corridor 12 + fill 1). Nothing implemented.
+- **Correction: the two-pass reading above was wrong.** Owner: "I mean the indentation in two steps. Consider two
+  frames during the indentation I see that you do the complete indentation in one step." Checked: no run pressed in
+  one frame (STL test 0.5 mm/frame, 5 mm over 10; render 1 mm/frame, presses at frames 6-19, 48-61, 102-115, force =
+  overlap at 1 N/mm). The 5.5 mm one-frame moves were 3415 A frames 70-73 (sliver folds), not an indentation.
+  Proposed (page v28, decision 1): the STL test pressed in 2 frames of 5 mm (10 mm deep; alt. 2 x 2.5 mm), out in 2,
+  runs A/B, today's fill; stl_fill.jl press depth/frames/section frames become arguments (defaults = today); output
+  stl_dough_24112026/press_2x5/; no new test. The motion-along-normal direction stays open (r follows this run).
