@@ -7,16 +7,19 @@
 # field's surface (|φ| at the node: the field is a signed distance here) and the volume against step 0's.
 #
 # usage: julia -O3 --threads=auto --project=<repo> stl_fill.jl <field.h5> <indentor_samples.csv> <out_dir>
-#        [elem_size_mm]
+#        [elem_size_mm] [--press-frames=N] [--mesh=DIR] [--no-still]
 # field.h5: `stl_field.py`; indentor_samples.csv: smearPerception `tools/analysis/indentor_gt.py` (a sphere).
+# --press-frames: frames to reach the full depth (and as many back out), 10 by default; --mesh: read the
+# conform mesh a run made before in DIR instead of meshing again; --no-still: leave out the held-still test.
 include(joinpath(@__DIR__, "render_fill.jl"))
 
 const STILL_STEPS = 20
 const PRESS_DEPTH = 5.0          # mm
 const PRESS_STEPS = 10           # in, then as many out
 const CONTACT_OVERLAP = 0.1      # mm, as the indentor ground truth's contact flag
-const PRESS_FRAMES = (5, 10, 15)
 const MESH_FOLDERS = ("mesh_a", "mesh_b", joinpath("deeper", "path", "mesh_c"))   # Gmsh can depend on it
+const STL_USAGE = "usage: stl_fill.jl <field.h5> <indentor_samples.csv> <out_dir> [elem_size_mm] " *
+                  "[--press-frames=N] [--mesh=DIR] [--no-still]"
 
 """
     read_stl_field(path) -> (; phi, grid, table_z)
@@ -71,13 +74,62 @@ end
 """The field held still for `STILL_STEPS` after step 0; the sphere rests on the top (`c` its centre)."""
 still_steps(field, c) = [truth_step(n, field.phi, field.grid, c, 0.0) for n in 0:STILL_STEPS]
 
-"""The sphere (radius `r`) pressed `PRESS_DEPTH` into the top at `top` over `PRESS_STEPS` and back out."""
-function press_steps(field, top, r)
-    return map(0:2PRESS_STEPS) do n
-        depth = PRESS_DEPTH * min(n, 2PRESS_STEPS - n) / PRESS_STEPS
-        c = top + [0.0, 0.0, r - depth]
-        truth_step(n, pressed_field(field.phi, field.grid, c, r), field.grid, c, depth)
+"""The sphere (radius `r`) pressed `depth` into the top at `top` over `frames` steps and back out."""
+function press_steps(field, top, r; frames=PRESS_STEPS, depth=PRESS_DEPTH)
+    return map(0:2frames) do n
+        d = depth * min(n, 2frames - n) / frames
+        c = top + [0.0, 0.0, r - d]
+        truth_step(n, pressed_field(field.phi, field.grid, c, r), field.grid, c, d)
     end
+end
+
+"""
+Frames with a section plot for a press over `frames` steps: half way in, full depth, half way out
+(rounded down for odd `frames`; for 1, full depth and the release).
+"""
+function section_frames(frames)
+    half = max(1, frames ÷ 2)
+    return Tuple(unique((half, frames, frames + half)))
+end
+
+"""
+    read_conform_mesh(dir, phi, grid; elem_size) -> MeshgridObserved
+
+The mesh `mesh_from_field(phi, grid; conform=true, elem_size, out_dir=dir)` made before, read from its
+`observed.msh` instead of meshed again (Gmsh's mesh can depend on the folder). The file holds the mesh before
+conform, so its boundary nodes go onto `phi`'s crossings again, as in `mesh_from_field`.
+"""
+function read_conform_mesh(dir, phi, grid; elem_size)
+    path = joinpath(dir, "observed.msh")
+    isfile(path) || error("no observed.msh in $dir")
+    # a copy of mesh_from_field's read-and-conform tail (src/fem/meshes/mesh_observed.jl): keep them in step
+    n_free = count(l -> occursin("\"Patch", l), eachline(path))
+    NodeList, IEN, faces, nNodes, sets, ne = smearFEM._get_mesh_data(path; mesh_order=2, mesh_dim=3,
+        body_group="Volume", body_dim=3, face_groups=["Bottom", "Free", ["Patch$i" for i in 1:n_free]...],
+        node_set_groups=["Bottom", "Free"])
+    smearFEM._conform_to_observations!(NodeList, IEN, faces[3:end], unique(vec(faces[1])),
+                                       zero_crossings(phi, grid)...; delta=grid.delta)
+    return MeshgridObserved(NodeList=NodeList, IEN=IEN, IEN_bottom=faces[1], IEN_free=faces[2],
+        ID=smearFEM._dof_ids(3, nNodes), basis_order=2, nNodes=nNodes, ne=ne, bottom_nodes=sets[1],
+        free_nodes=sets[2], effect_elem_sze=Float64(elem_size))
+end
+
+"""
+    meshes_in_folders(field, out_dir, elem_size) -> (meshes, names)
+
+`field` meshed with conform in each of `MESH_FOLDERS` under `out_dir`; only the first when all agree.
+"""
+function meshes_in_folders(field, out_dir, elem_size)
+    meshes = map(MESH_FOLDERS) do folder
+        t = @elapsed m = mesh_from_field(field.phi, field.grid; field.table_z, elem_size, conform=true,
+                                         out_dir=mkpath(joinpath(out_dir, folder)))
+        @info "$folder: $(m.nNodes) nodes, $(size(m.IEN, 2)) elements, $(round(t, digits=1)) s"
+        m
+    end
+    same = [m.NodeList == meshes[1].NodeList && m.IEN == meshes[1].IEN for m in meshes]
+    @info "meshes identical to $(MESH_FOLDERS[1]): $same" * (all(same) ? "; the runs use it alone" : "")
+    keep = all(same) ? [1] : collect(eachindex(meshes))
+    return collect(meshes)[keep], [basename(MESH_FOLDERS[i]) for i in keep]
 end
 
 """
@@ -116,35 +168,44 @@ function _summary(mesh_name, run, table, folds, t)
 end
 
 function stl_main(args)
-    length(args) in (3, 4) ||
-        error("usage: stl_fill.jl <field.h5> <indentor_samples.csv> <out_dir> [elem_size_mm]")
-    field_path, samples_path, out_dir = args[1:3]
-    elem_size = length(args) == 4 ? parse(Float64, args[4]) : ELEM_SIZE
+    flags, positional = filter(startswith("--"), args), filter(!startswith("--"), args)
+    known(f) = f == "--no-still" || startswith(f, "--press-frames=") || startswith(f, "--mesh=")
+    unknown = filter(!known, flags)
+    isempty(unknown) && length(positional) in (3, 4) || error(STL_USAGE)
+    option(name) = (i = findlast(startswith("--$name="), flags);
+                    isnothing(i) ? nothing : split(flags[i], '='; limit=2)[2])
+    press_frames = parse(Int, something(option("press-frames"), string(PRESS_STEPS)))
+    press_frames >= 1 || error("--press-frames must be at least 1, got $press_frames")
+    mesh_dir = option("mesh")
+    field_path, samples_path, out_dir = positional[1:3]
+    elem_size = length(positional) == 4 ? parse(Float64, positional[4]) : ELEM_SIZE
     field = read_stl_field(field_path)
     probe_samples = read_probe_samples(samples_path)
     r = median(norm.(eachcol(probe_samples.points)))
     top = top_point(field.phi, field.grid)
-    @info "indentor r $(round(r, digits=3)) mm, pressed at $(round.(top, digits=2)) mm"
-    tests = ("still" => still_steps(field, top + [0.0, 0.0, r]), "press" => press_steps(field, top, r))
+    @info "indentor r $(round(r, digits=3)) mm, pressed at $(round.(top, digits=2)) mm over $press_frames " *
+          "frames"
+    tests = Pair{String,Vector}[]
+    "--no-still" in flags || push!(tests, "still" => still_steps(field, top + [0.0, 0.0, r]))
+    push!(tests, "press" => press_steps(field, top, r; frames=press_frames))
 
-    meshes = map(MESH_FOLDERS) do folder
-        t = @elapsed m = mesh_from_field(field.phi, field.grid; field.table_z, elem_size, conform=true,
-                                         out_dir=mkpath(joinpath(out_dir, folder)))
-        @info "$folder: $(m.nNodes) nodes, $(size(m.IEN, 2)) elements, $(round(t, digits=1)) s"
-        m
+    meshes, names = if isnothing(mesh_dir)
+        meshes_in_folders(field, out_dir, elem_size)
+    else
+        m = read_conform_mesh(mesh_dir, field.phi, field.grid; elem_size)
+        @info "$(mesh_dir): $(m.nNodes) nodes, $(size(m.IEN, 2)) elements (read, not meshed)"
+        [m], [basename(normpath(mesh_dir))]
     end
-    same = [m.NodeList == meshes[1].NodeList && m.IEN == meshes[1].IEN for m in meshes]
-    @info "meshes identical to $(MESH_FOLDERS[1]): $same" * (all(same) ? "; the runs use it alone" : "")
     summary = NamedTuple[]
-    for i in (all(same) ? [1] : eachindex(meshes))
-        mesh, dir = meshes[i], mkpath(joinpath(out_dir, "fill_" * basename(MESH_FOLDERS[i])))
+    for (mesh, mesh_name) in zip(meshes, names)
+        dir = mkpath(joinpath(out_dir, "fill_" * mesh_name))
         step0_report(mesh)
         nodes = unique(vec(mesh.IEN_free))
         press_runs = Pair{String,DataFrame}[]
         for (test, steps) in tests, (name, use_contact) in (test == "still" ? (("still", false),) :
                                                              (("press_A", true), ("press_B", false)))
             res = run_fill(mesh, (; steps, field.grid); probe_samples, use_contact,
-                           frames=test == "press" ? PRESS_FRAMES : ())
+                           frames=test == "press" ? section_frames(press_frames) : ())
             table = sort(outerjoin(truth_measures(res.scene, steps, field.grid, nodes, mesh), res.rows;
                                    on=:n), :n)
             CSV.write(joinpath(dir, "$name.csv"), table)
@@ -156,7 +217,7 @@ function stl_main(args)
                              path=joinpath(dir, "section_$(name)_$(lpad(n, 3, '0')).png"))
             end
             test == "press" && push!(press_runs, name => res.rows)
-            s = _summary(basename(MESH_FOLDERS[i]), name, table, res.folds, timing_summary(res.rows.ms))
+            s = _summary(mesh_name, name, table, res.folds, timing_summary(res.rows.ms))
             push!(summary, s)
             mm(x) = round(x, digits=3)
             @info "$(s.mesh) $name: $(s.steps) steps, first fold (quadrature / 14 points) " *
