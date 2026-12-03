@@ -3271,3 +3271,20 @@ fixes 7781a49, NOT pushed or merged.
   the solve; recommended, then the three runs again), (b) remesh (B) when the corner tets fall below 0.2, (c) the
   guard leaves alone an element already inside out before the step. Also: keep the 1.2 % volume step at frame 1, or
   conform the first mesh with straight edges. Nothing of (a)/(b)/(c) built.
+- CORRECTIONS after the Level 1 fact-check (research-fact-checker; opencode 401) of the same day, each checked:
+  timing above ("35-55 ms less") compared afternoon straight runs with MORNING runs; today's 15 mm run repeated in
+  the afternoon on 5d317d2 (scratch stl_check_d15_off.before_fix, 14:16, same code as the straight runs) has
+  median 151 / 98 ms (A / B), after the fixes 155 / 89 ms, morning 188 / 118 ms: repeats differ by 20-37 ms;
+  straight is 12-15 ms faster at 15 mm in the same session, the 5 mm presses have no same-session repeat. Most
+  frames are over 100 ms either way (straight A 17 of 24). Today's 34 folded element-frames: 14 on the way in
+  (worst -0.126 at frame 12), 20 on the release. The straight run stays positive pressing in only just: worst
+  14-point mean ratio < 0.2 from frame 7, 0.002 at frame 10, while every corner tet is >= 0.175 of frame 0
+  with ratio >= 0.183 (rerun corner_tets_all.py: < 0.2 at frames 9-10 and 20-24) -> the near-zero quality also
+  comes from bent inside edges (an all-straight Tet10 has its corner tet's ratio at all 14 points). The straight
+  runs (14:17-14:19) ran on 5d317d2; the fixes (applied 14:21, committed 14:30) change no node position; the
+  flag-off rerun (14:23) and Pkg.test (14:28) ran on the fixed code. 1-frame press with contact: frame 1 is the
+  press (-1.67 vs -0.68 %), so "1.2 % at frame 1" holds for the other runs. 1598's inside nodes move only at
+  frames 17, 18, 20 after the fold (not "keeps moving"). Mutation checks of the 4 tests were done by hand while
+  writing them; no log kept. Page v40 corrected; it also explains the volume step (owner asked): keep it, or
+  conform frame 0 with straight edges (recommended; no step, same deficit; report volume against the observed
+  shape).
