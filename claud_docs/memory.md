@@ -3191,3 +3191,15 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
   and press_4_straight/, one test; remeshing (Gmsh from the current boundary, ~1-2 s each) only if corner tets
   degrade. Fact check of the 15 mm section: element size is 8.49 mm mean edge (p5-p95 5.64-11.52) not the 6.667
   target; repeats differ by up to 45 ms (press_1 A 132.7 vs 177.3); both fixed on the page.
+- 2026-12-03 (later still), element 2181 frame by frame (owner asked for an illustration; page v35). det J at c0 =
+  t01 . (t02 x t03), t0i = chord + 4 * (mid-node offset): c1's height above the plane of c0's other two edges stays
+  3.4-3.9 mm; the bend's tilt (4 x the offset across that plane) grows 0 -> 1.9 mm by frame 6 while c0, the mid-node
+  and c1 sit on the sphere (within 0.02 mm from frame 2; the edge follows the sphere's curve, offset 0.48-0.56 mm),
+  jumps to 3.41 at frame 7 and passes the height at frame 8 (3.45 vs 3.42): edge leaves c0 at 53 / 17 / 1.7 / -0.3
+  deg at frames 0 / 6 / 7 / 8. CORRECTION to the entry above: at frame 7 c0 ends 0.65 mm inside the sphere while its
+  mid-node and c1 go fully onto it; the guard ran 3 halving rounds that frame (27 straightened, 29 nodes inside), and
+  `_guarded_interior` halves the shares of EVERY node of each bad element node by node (corners and mid-nodes), so a
+  held corner bends its other edges. Its `acted` record lists only the first round's bad elements (none of c0's 8),
+  so which element held c0 is not shown (inferred: the guard). Hence the proposed `straight_edges` must also keep
+  each surface mid-node at the mean of its corners' scaled moves inside the guard. Scratch: e2181_corner.py,
+  e2181_sphere.py, e2181_guard.py (pvbatch on series_press_A), page_v35_splice.py.
