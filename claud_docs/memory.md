@@ -3423,3 +3423,37 @@ fixes 7781a49, NOT pushed or merged.
   in a scratch copy and run the tests; a change acting only on inputs no fixture makes passes everything.
 - Page v48 (version 1796325407-f547): status on top, decisions 1/2 resolved and the afternoon section closed as a
   record, D2 table, nine-run table, the step-0 inside-edge decision with a figure, two proposed tests.
+
+## 2026-12-03 (night, last) — Owner's "approved both": the two curved-edge tests written; ParaView views
+
+- **Owner, 2026-12-03: "approved both once done get the paraview visulaization".** My reading, said to the owner and
+  on the page: the step-0 inside-edge decision -> (a) leave them straight (nothing built), and both proposed tests.
+  If the owner meant (b) (bend inside edges once at meshing), that is still open.
+- occlusion-fill 6838dbe (not pushed), test/volume_fill_test.jl only:
+  - "no step where nothing is matched: unmatched mid-nodes keep their offset": the first `:curved` fixture with
+    pre-curved mid-nodes. Each side mid-node (z < 40, both corners at radius > 20) goes on the arc at its two
+    corners' MEAN radius, not onto r 25 as the approved wording said: the mesh's rim corners are bevelled (radius
+    ~24.1, marching cubes), so r 25 gave offsets up to 4.86 mm, the limiter acted on 52 elements and some far
+    mid-nodes barely moved; on the arc offsets are <= ~0.45 mm and the limiter acts on none. Field: y > 10 hidden.
+    Checks: > 10 far mid-nodes (y > 20, both corners v = 0) came curved by > 0.1 mm (55 of 97), `curve.acted`
+    empty, every unmatched mid-node keeps its offset (to ~8e-15), far ones move < 1e-6 (0 measured).
+  - The dent testset renamed "step 2 moves no corner; the inside mid-nodes follow the curving": + some inside
+    mid-node's `curve.offsets` > 1e-3 mm.
+  - Mutations (scratch copy $TMPDIR/mut_d2, mutate_d2.py; log scratchpad mutate_new_tests.log): `no_kept_offset`
+    (line `Δ[:, .!curved] = ...` deleted) fails only test 1 (lines 660, 661); `inside_straight` ((c): offsets
+    zero, mids = Δ) fails only test 2 (line 726). Fill tests 223/223; Pkg.test 98 508 + the 5 known failures.
+  - Level 1 review (opencode: Spike timed out, exit 3; code-task-reviewer): PASS, nothing to fix. It re-ran
+    223/223 and the D1 revert (lines 660, 661 fail); fixture: 97 far mid-nodes, 55 > 0.1 mm, max 0.446; 314
+    unmatched; test 2's largest inside offset 0.66 mm over 867. Asked that the owner see the r 25 -> corner-radius
+    change (on page v52 and in the reply). Real rims (mid-nodes on r 25, corners inside) are covered by the
+    limiter's tests, not this one. `inside_mids` also holds table mid-nodes (harmless: 0 under (c)).
+- ParaView (pvbatch, /opt/ParaView 5.13.2). In Claude's sandbox pvbatch cannot reach X ("bad X server
+  connection"; `--mesa` too): run it unsandboxed with `--force-offscreen-rendering`, e.g.
+  `/opt/ParaView/bin/pvbatch --force-offscreen-rendering experiments/occlusion_fill/fill_view.py
+  $S/edges_20261203c/press_12_d15_curved/fill_mesh_a/series_press_A --step 12 --origin 0.04 -0.09 61.73
+  --normal 1 0 0 --size 2800 2000 --png out.png` (S = SSD stl_dough_24112026). Views on page v52: frame 12 of
+  the 15 mm press, run A, :matched beside :curved (mean ratio at 14 points; :matched 4 elements inside out
+  (680, 724, 1029, 2181), worst -0.126, worst surface node 5.91 mm; :curved none, worst 0.026, Bézier 0.104,
+  2.61 mm); and press_4 run B frame 1 :curved coloured by move_since_0 (max 0.267 mm, inside mid-nodes).
+  move_since_0 auto-ranges: compare two runs' images only with the same range. ImageMagick crops keep a page
+  offset: `mogrify +repage` before combining.

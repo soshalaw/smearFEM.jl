@@ -205,9 +205,12 @@ unmatched one keeps its offset from the chord in the mesh as it came (owner's D1
 back-substitution on step 1's factorization, every corner's offset then set back to 0 (owner's D2 b: leaving them
 straight lost up to 0.49 mm on the 15 mm press); then the exact Bézier check of det J limits the curving (floor 0.1
 [not decided]). STL runs (edges_20261203c): no fold, end fit 0.010 mm median, 111-126 ms a frame (`:straight` 74-81).
-The 0.27 mm left at frame 1 is inside mid-nodes bending once (the step-0 mesh's inside edges are straight): owner
-decides whether to bend them at meshing (memory.md 2026-12-03 late night; page v48). NO TEST covers D1(b) yet (every
-test mesh is straight-edged, so kept offset == chord): the proposed fixture with pre-curved mid-nodes awaits the owner.
+The 0.27 mm left at frame 1 is inside mid-nodes bending once (the step-0 mesh's inside edges are straight): left as
+it is (owner's "approved both", 2026-12-03, read as option (a); memory.md 2026-12-03 night, last). D1(b) and D2(b) each
+have a test since 6838dbe; the D1 fixture is the only `:curved` test mesh with pre-curved mid-nodes (on the arc at
+their corners' mean radius: the rims are bevelled, so the true r 25 makes the limiter act). Every other fixture is
+straight-edged, where kept offset == chord. ParaView views of a run: `fill_view.py` under pvbatch; in Claude's sandbox
+run pvbatch unsandboxed with `--force-offscreen-rendering` (no X there).
 **The volume update does not conserve volume (owner, 2026-12-03): the material is assumed compressible.** A volume
 change in the fill is no loss or cost in itself; judge the fill by its fit to the observed surface and by steps no
 press caused. `volume_pct` in the run tables is a shape check only.
