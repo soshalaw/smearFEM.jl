@@ -3288,3 +3288,10 @@ fixes 7781a49, NOT pushed or merged.
   writing them; no log kept. Page v40 corrected; it also explains the volume step (owner asked): keep it, or
   conform frame 0 with straight edges (recommended; no step, same deficit; report volume against the observed
   shape).
+- Owner, 2026-12-03, on the "1.2 % volume loss": "this is called volume update step the volume is not expected to be
+  conserved. The material is assumed to be compressible." So volume change in the fill is no cost; the frame-1 step
+  is restated as shape (page v41 #volume-step): straight edges move the surface mid-nodes up to 0.43 mm inward at
+  frame 1 with no press, median distance of a surface node to the observed surface 0.03 -> 0.09 mm (today's fill
+  0.01; run B, `surface_med`). Options unchanged: keep the curved frame 0 (best fit at frame 0, a step no press
+  caused) or conform frame 0 with straight edges (no step, the same gap from frame 0; recommended if straight
+  edges stay). Recorded in CLAUDE.md's fill section.

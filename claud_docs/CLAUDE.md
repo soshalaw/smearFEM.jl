@@ -199,8 +199,12 @@ press in 4 frames (to present) and 1 frame (worst case): SSD `stl_dough_24112026
 **`straight_edges` (2026-12-03, owner's go; occlusion-fill 5d317d2 + 7781a49, not pushed, off by default):** the fill
 matches surface corners only, each candidate mid-node on its chord (v NaN), also inside the guard (`_on_chords!`);
 `stl_fill.jl --straight-edges`. No fold pressing in, but on the 15 mm release element 1598 folds through inside edges
-the solve bends and the guard holds its face; ~1.2 % volume lost at frame 1. Options (a) all edges straight / (b)
-remesh / (c) guard await the owner (memory.md 2026-12-03 evening; page v39).
+the solve bends and the guard holds its face; at frame 1 the surface mid-nodes step up to 0.43 mm inward onto their
+chords. Options (a) all edges straight / (b) remesh / (c) guard, and keep the step or start from straight edges, await
+the owner (memory.md 2026-12-03 evening; page v41).
+**The volume update does not conserve volume (owner, 2026-12-03): the material is assumed compressible.** A volume
+change in the fill is no loss or cost in itself; judge the fill by its fit to the observed surface and by steps no
+press caused. `volume_pct` in the run tables is a shape check only.
 
 ## Initial mesh from φ_s (2026-10-31) — `src/fem/meshes/mesh_observed.jl`
 
