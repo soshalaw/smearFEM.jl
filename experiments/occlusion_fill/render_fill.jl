@@ -6,12 +6,14 @@
 # sphere passes into it): the runs show the fill's behaviour against what the cameras measured.
 #
 # usage: julia -O3 --threads=auto --project=<repo> render_fill.jl <recon.h5> <indentor_samples.csv>
-#        <out_dir> [elem_size_mm] [--mesh=DIR] [--no-conform] [--edges=E]
+#        <out_dir> [elem_size_mm] [--mesh=DIR] [--no-conform] [--edges=E] [--stick]
 # recon.h5: smearPerception `reconstruct_bag.py --save-field --contact-threshold F`; indentor_samples.csv:
 # smearPerception `tools/analysis/indentor_gt.py` (the indentor's vertices and outward normals, its frame,
 # mm). --mesh: read the step-0 mesh a run made before in DIR instead of meshing again; --no-conform: leave
 # the step-0 mesh's boundary nodes where Gmsh put them (conform fails on fields with thin sheets);
-# --edges: `volume_update!`'s `edges`, matched (default), straight or curved.
+# --edges: `volume_update!`'s `edges`, matched (default), straight or curved; --stick: the owner's sticking
+# rule (`StickState`): the dough the indentor touched follows it out until it is back where it was before
+# contact.
 ENV["GKSwstype"] = get(ENV, "GKSwstype", "100")   # GR without a display
 using smearFEM, CSV, DataFrames, HDF5, LinearAlgebra, NearestNeighbors, Plots, Statistics
 
@@ -115,6 +117,9 @@ function step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, 
             curve_rounds=isnothing(r.curve) ? missing : r.curve.rounds,
             curve_flattened=isnothing(r.curve) ? missing : r.curve.flattened,
             curve_unresolved=isnothing(r.curve) ? missing : length(r.curve.unresolved),
+            held=isnothing(r.stick) ? missing : r.stick.held,
+            released=isnothing(r.stick) ? missing : r.stick.released,
+            stick_moved_max=isnothing(r.stick) ? missing : r.stick.moved_max,
             ms=1e3 * seconds)
 end
 
@@ -128,15 +133,17 @@ element_checks(X, IEN, checks) = (; q=mesh_quality(X, IEN, checks.ΔN).mean_rati
 # One step of the ParaView series (`write_series`): the positions; point data v (NaN off the candidates), this
 # step's move and the move since step 0; cell data the two checks and the guard's action (0 untouched, 1 acted
 # on, 2 still bad after its rounds).
-function _scene_step(X, X_before, X0, nodes, v, quality, guard)
+function _scene_step(X, X_before, X0, nodes, v, quality, guard, stick=nothing)
     v_all = fill(NaN, size(X, 2))
     v_all[nodes] = v
+    held = zeros(size(X, 2))                    # 1: held by the sticking rule after this step
+    isnothing(stick) || isempty(stick.held) || (held[stick.held] .= 1.0)
     action = zeros(Int, length(quality.q))
     if !isnothing(guard)
         action[guard.acted] .= 1
         action[guard.unresolved] .= 2
     end
-    return (; X=copy(X), v=v_all, move=X - X_before, since_0=X - X0, quality..., guard=action)
+    return (; X=copy(X), v=v_all, move=X - X_before, since_0=X - X0, held, quality..., guard=action)
 end
 
 # The step's elements inside out at either check (NaN counts as inside out), one row each.
@@ -145,17 +152,20 @@ _folds(n, quality) = [(; n, element=e, at_quadrature=!(quality.q[e] > 0), at_14=
 
 # Untimed: the first call of volume_update! compiles it (seconds), so it runs once on a copy of the model,
 # without and with contact, and every timed step is a steady one (run A and B alike).
-function _warm_up(mdl, recon, probe_samples, edges)
+function _warm_up(mdl, recon, probe_samples, edges, stick::Bool)
     pressed = something(findfirst(s -> s.contact == 1, recon.steps), 2)
-    for (step, contact) in ((recon.steps[2], false), (recon.steps[pressed], true))
+    # with the rule, a second contact call holds nodes and so compiles the rule's moves too
+    calls = ((recon.steps[2], false), (recon.steps[pressed], true), (recon.steps[pressed], true))
+    state = stick ? StickState() : nothing
+    for (step, contact) in (stick ? calls : calls[1:2])
         volume_update!(deepcopy(mdl), (; phi=step.phi, recon.grid); gate=GATE,
                        probe=(; probe_samples..., pose=step.probe_pose), contact, cap=CAP,
-                       partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR, edges)
+                       partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR, edges, stick=state)
     end
 end
 
 """
-    run_fill(mesh, recon; probe_samples, use_contact, frames=SECTION_FRAMES, edges=:matched)
+    run_fill(mesh, recon; probe_samples, use_contact, frames=SECTION_FRAMES, edges=:matched, stick=false)
         -> (; rows, snapshots, scene, folds)
 
 Carry `mesh` (step 0's, not changed) through every later step of `recon` (`read_perception_steps`) with
@@ -166,14 +176,15 @@ entry per step from step 0 (`_scene_step`, for `write_series`), `folds` the elem
 check.
 """
 function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_FRAMES,
-                  edges::Symbol=:matched)
+                  edges::Symbol=:matched, stick::Bool=false)
     λ, μ = lame_parameters(1.0, 0.3)
     mdl = LinearElasticity(; mesh=deepcopy(mesh), λ, μ)
     o = smearFEM._orientation(mdl.mesh.NodeList, mdl.mesh.IEN, get_volume_basis_functions(mdl.mesh)[2])
     checks = (; ΔN=BasisFunctionCache(mdl.mesh).ΔN, Gs=smearFEM._tet2_jacobian_gradients(), o)
     nodes = unique(vec(mdl.mesh.IEN_free))            # volume_update!'s default candidates, same order
     mid = edges == :matched ? falses(length(nodes)) : in.(nodes, Ref(Set(vec(mdl.mesh.IEN[5:10, :]))))
-    _warm_up(mdl, recon, probe_samples, edges)
+    _warm_up(mdl, recon, probe_samples, edges, stick)
+    state = stick ? StickState() : nothing
     smearFEM._interior_solver(mdl, nodes; interior=:elastic, β_table=0.0)   # first factorization, untimed
     rows = NamedTuple[]
     snapshots = Dict{Int,NamedTuple}()
@@ -188,13 +199,14 @@ function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_
         probe = (; probe_samples..., pose=step.probe_pose)
         contact = use_contact && step.contact == 1
         seconds = @elapsed r = volume_update!(mdl, field; gate=GATE, probe, contact, cap=CAP,
-                                              partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR, edges)
+                                              partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR, edges,
+                                              stick=state)
         r.nodes == nodes || error("volume_update! took other candidates than the free surface")
         groups = _groups(r.v, camera_v, mid)
         quality = element_checks(mdl.mesh.NodeList, mdl.mesh.IEN, checks)
         row = step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, contact)
         push!(rows, row)
-        push!(scene, _scene_step(mdl.mesh.NodeList, X_before, X0, nodes, r.v, quality, r.guard))
+        push!(scene, _scene_step(mdl.mesh.NodeList, X_before, X0, nodes, r.v, quality, r.guard, state))
         append!(folds, _folds(step.n, quality))
         step.n in frames && (snapshots[step.n] = (; X=copy(mdl.mesh.NodeList), r.nodes, groups,
                                                     points=copy(step.points), pose=copy(step.probe_pose)))
@@ -223,7 +235,7 @@ function write_series(dir, scene, steps, IEN)
         throw(ArgumentError("the steps are not numbered 0, 1, 2, …: the series' times would not be their n"))
     write_scene(dir, [s.X for s in scene], IEN, 3, nothing; element_shape=:Tet, basis_order=2, name="fill",
                 point_fields=(; v=[s.v for s in scene], move=[s.move for s in scene],
-                              move_since_0=[s.since_0 for s in scene]),
+                              move_since_0=[s.since_0 for s in scene], held=[s.held for s in scene]),
                 cell_fields=(; mean_ratio=[s.q for s in scene], mean_ratio_14=[s.q14 for s in scene],
                              bezier=[s.bezier for s in scene], guard=[s.guard for s in scene],
                              element=fill(collect(1:ne), length(scene))))
@@ -363,11 +375,11 @@ function read_saved_mesh(dir, phi, grid; elem_size, conform=true)
 end
 
 const RENDER_USAGE = "usage: render_fill.jl <recon.h5> <indentor_samples.csv> <out_dir> [elem_size_mm] " *
-                     "[--mesh=DIR] [--no-conform] [--edges=E]"
+                     "[--mesh=DIR] [--no-conform] [--edges=E] [--stick]"
 
 function main(args)
     flags, positional = filter(startswith("--"), args), filter(!startswith("--"), args)
-    known(f) = f == "--no-conform" || startswith(f, "--mesh=") || startswith(f, "--edges=")
+    known(f) = f in ("--no-conform", "--stick") || startswith(f, "--mesh=") || startswith(f, "--edges=")
     all(known, flags) && length(positional) in (3, 4) || error(RENDER_USAGE)
     option(name) = (i = findlast(startswith("--$name="), flags);
                     isnothing(i) ? nothing : split(flags[i], '='; limit=2)[2])
@@ -390,14 +402,15 @@ function main(args)
         read_saved_mesh(mesh_dir, s0.phi, recon.grid; elem_size, conform)
     end
     @info "step-0 mesh$(isnothing(mesh_dir) ? "" : " read from $mesh_dir"), conform $conform, " *
-          "edges $edges: $(mesh.nNodes) nodes, $(size(mesh.IEN, 2)) elements, $(round(t_mesh, digits=1)) s"
+          "edges $edges, stick $("--stick" in flags): " *
+          "$(mesh.nNodes) nodes, $(size(mesh.IEN, 2)) elements, $(round(t_mesh, digits=1)) s"
     step0_report(mesh)
     base = mesh.NodeList[1, unique(vec(mesh.IEN_bottom))]
     x_c = (minimum(base) + maximum(base)) / 2     # through the middle of the dough's footprint
     runs = Pair{String,DataFrame}[]
     timing = NamedTuple[]
     for (name, use_contact) in (("A", true), ("B", false))
-        res = run_fill(mesh, recon; probe_samples, use_contact, edges)
+        res = run_fill(mesh, recon; probe_samples, use_contact, edges, stick="--stick" in flags)
         CSV.write(joinpath(out_dir, "run_$name.csv"), res.rows)
         CSV.write(joinpath(out_dir, "folds_$name.csv"), res.folds)
         write_series(joinpath(out_dir, "series_$name"), res.scene, recon.steps, mesh.IEN)

@@ -9,7 +9,7 @@
 #
 # usage: julia -O3 --threads=auto --project=<repo> stl_fill.jl <field.h5> <indentor_samples.csv> <out_dir>
 #        [elem_size_mm] [--press-depth=D] [--press-frames=N] [--trajectory=CSV] [--mesh=DIR] [--no-still]
-#        [--edges=E]
+#        [--edges=E] [--stick]
 # field.h5: `stl_field.py`; indentor_samples.csv: smearPerception `tools/analysis/indentor_gt.py` (a sphere).
 # --press-depth: how deep the sphere goes [mm], 5 by default; --press-frames: frames to reach it (and as many
 # back out), 10 by default; --trajectory: move the sphere through the centres of an
@@ -17,7 +17,8 @@
 # instead of the straight press, the tables then carry the file's phase; --mesh: read the conform mesh a run
 # made before in DIR instead of meshing again; --no-still: leave out the held-still test; --edges:
 # `volume_update!`'s `edges`, matched (default), straight (every edge straight) or curved (straight, then the
-# mid-nodes onto the surface, limited so nothing folds).
+# mid-nodes onto the surface, limited so nothing folds); --stick: the owner's sticking rule (`StickState`),
+# which acts in run A only (it needs contact).
 include(joinpath(@__DIR__, "render_fill.jl"))
 
 const STILL_STEPS = 20
@@ -27,7 +28,7 @@ const CONTACT_OVERLAP = 0.1      # mm, as the indentor ground truth's contact fl
 const MESH_FOLDERS = ("mesh_a", "mesh_b", joinpath("deeper", "path", "mesh_c"))   # Gmsh can depend on it
 const STL_USAGE = "usage: stl_fill.jl <field.h5> <indentor_samples.csv> <out_dir> [elem_size_mm] " *
                   "[--press-depth=D] [--press-frames=N] [--trajectory=CSV] [--mesh=DIR] [--no-still] " *
-                  "[--edges=E]"
+                  "[--edges=E] [--stick]"
 
 """
     read_stl_field(path) -> (; phi, grid, table_z)
@@ -212,7 +213,7 @@ end
 function stl_main(args)
     flags, positional = filter(startswith("--"), args), filter(!startswith("--"), args)
     valued = ("press-depth", "press-frames", "trajectory", "mesh", "edges")
-    known(f) = f == "--no-still" || any(startswith(f, "--$o=") for o in valued)
+    known(f) = f in ("--no-still", "--stick") || any(startswith(f, "--$o=") for o in valued)
     unknown = filter(!known, flags)
     isempty(unknown) && length(positional) in (3, 4) || error(STL_USAGE)
     option(name) = (i = findlast(startswith("--$name="), flags);
@@ -265,7 +266,7 @@ function stl_main(args)
         for (test, steps) in tests, (name, use_contact) in (test == "still" ? (("still", false),) :
                                                              (("press_A", true), ("press_B", false)))
             res = run_fill(mesh, (; steps, field.grid); probe_samples, use_contact,
-                           frames=test == "press" ? sections : (), edges)
+                           frames=test == "press" ? sections : (), edges, stick="--stick" in flags)
             table = sort(outerjoin(truth_measures(res.scene, steps, field.grid, nodes, mesh), res.rows;
                                    on=:n), :n)
             # frames run 0, 1, 2, … (read_trajectory checks), so frame n is row n + 1

@@ -14,8 +14,10 @@ and seen from inside: a Crinkle clip keeps every element the plane crosses, so c
 element near the surface would remove nothing. Without --element it is x. --element E also draws that
 element on its own, outlined. Fields: mean_ratio_14 (default; at the guard's 14 points, <= 0 = inside out),
 mean_ratio (at the quadrature points), guard (0 untouched, 1 acted on, 2 unresolved), element; point data
-v, move, move_since_0. v is NaN (grey) at nodes that are not surface candidates, so the default cut through
-the mesh centre is grey: look at v with --element on the surface.
+v, move, move_since_0, held (1: held by the sticking rule, --stick). v is NaN (grey) at nodes that are not
+surface candidates, so the default cut through the mesh centre is grey: look at v with --element on the
+surface. Vector fields colour by their length. --range fixes the colour scale (to compare screenshots);
+--sphere X Y Z R draws a sphere's outline in the cut (the indentor, when it crosses the cut).
 """
 import argparse
 import os
@@ -23,10 +25,11 @@ import shlex
 import sys
 
 from paraview.simple import (Clip, ColorBy, GetActiveViewOrCreate, GetAnimationScene,
-                             GetColorTransferFunction, PVDReader, Render, SaveScreenshot, Show, Threshold)
+                             GetColorTransferFunction, PVDReader, Render, SaveScreenshot, Show, Slice,
+                             Sphere, Threshold)
 
 QUALITY_FIELDS = ("mean_ratio", "mean_ratio_14")
-POINT_FIELDS = ("v", "move", "move_since_0")
+POINT_FIELDS = ("v", "move", "move_since_0", "held")
 
 
 def parse(argv):
@@ -39,6 +42,9 @@ def parse(argv):
     parser.add_argument("--origin", type=float, nargs=3, metavar=("X", "Y", "Z"),
                         help="a point on the cut [mm]")
     parser.add_argument("--normal", type=float, nargs=3, metavar=("NX", "NY", "NZ"))
+    parser.add_argument("--range", type=float, nargs=2, metavar=("LO", "HI"), help="colour scale")
+    parser.add_argument("--sphere", type=float, nargs=4, metavar=("X", "Y", "Z", "R"),
+                        help="draw this sphere's outline in the cut [mm]")
     parser.add_argument("--png", help="save a screenshot here (pvbatch)")
     parser.add_argument("--size", type=int, nargs=2, default=(1400, 1000), metavar=("W", "H"))
     return parser.parse_args(argv)
@@ -110,7 +116,19 @@ def main(args):
         lut.RescaleTransferFunction(-0.5, 1.0)
     else:
         display.RescaleTransferFunctionToDataRange(True, False)
+    if args.range:
+        lut.RescaleTransferFunction(*args.range)
     display.SetScalarBarVisibility(view, True)
+
+    if args.sphere:
+        ball = Sphere(Center=args.sphere[:3], Radius=args.sphere[3], ThetaResolution=128, PhiResolution=128)
+        outline = Slice(Input=ball)
+        outline.SliceType = "Plane"
+        outline.SliceType.Origin = origin
+        outline.SliceType.Normal = normal
+        ring = Show(outline, view)
+        ring.AmbientColor = ring.DiffuseColor = [0.7, 0.1, 0.5]
+        ring.LineWidth = 3.0
 
     kept_crossings = Clip(Input=crossings, ClipType="Plane")   # those on the camera's side hide the cut
     kept_crossings.ClipType.Origin = origin
