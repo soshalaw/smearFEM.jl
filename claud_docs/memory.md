@@ -3129,3 +3129,7 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
   Proposed (page v28, decision 1): the STL test pressed in 2 frames of 5 mm (10 mm deep; alt. 2 x 2.5 mm), out in 2,
   runs A/B, today's fill; stl_fill.jl press depth/frames/section frames become arguments (defaults = today); output
   stl_dough_24112026/press_2x5/; no new test. The motion-along-normal direction stays open (r follows this run).
+- **Owner's answer:** keep 5 mm deep; press it in 4 frames (1.25 mm/frame) "for presenting purposes" (better
+  visualization) and in 1 frame for testing ("worst case scenario"). Page v29 decision 1: both, runs A/B each,
+  today's fill; stl_fill.jl gets an optional press-frame count (sections at half/full/1.5x, defaults = today's 10 ->
+  5/10/15) and can skip the held-still run; outputs stl_dough_24112026/press_4/, press_1/. Awaiting the go.
