@@ -356,7 +356,7 @@ function _element_quality!(q::AbstractVector{Float64}, qs::Union{Nothing,Abstrac
 end
 
 """
-    _guarded_interior(X, IEN, nodes, u_surface, solve, Gq; quality_floor, rounds) -> (; u, guard)
+    _guarded_interior(X, IEN, nodes, u_surface, solve, Gq; quality_floor, rounds, edges) -> (; u, guard)
 
 The fill's guard (Tet10 meshes). `solve(U)` is `_interior_solver`'s: every node's displacement for the
 candidates' `U`. An element is bad when it is inside out at any of its 14 sample points (corners, mid-edges,
@@ -370,8 +370,9 @@ corners; `volume_update!`'s straight edges) are not moved on their own but follo
 at every change (`_on_chords!`).
 
 Returns the displacement `u` and `guard = (; acted, straightened, rounds, undone, unresolved)`: the elements
-bad after the fill, the number of mid-nodes straightened, of halving rounds and of candidate nodes undone, and
-the elements still bad at the end (with a warning).
+bad after the fill, the number of mid-nodes straightened, of halving rounds and of candidate nodes undone (a
+mid-node of `edges` counts when both its corners are: it is then back where it was too), and the elements
+still bad at the end (with a warning).
 """
 function _guarded_interior(X::Matrix{Float64}, IEN::AbstractMatrix{Int}, nodes::AbstractVector{Int},
                            u_surface::AbstractMatrix{Float64}, solve, Gq::Vector{Matrix{Float64}};
@@ -407,8 +408,10 @@ function _guarded_interior(X::Matrix{Float64}, IEN::AbstractMatrix{Int}, nodes::
             a, m, b = IEN[ia, e], IEN[im, e], IEN[ib, e]
             haskey(loc, m) && haskey(loc, a) && haskey(loc, b) && !haskey(edges, m) && (straight[m] = (a, b))
         end
-        u = solve(moves())
-        bad = bad_elements(u)
+        if !isempty(straight)           # else the same moves again: skip the solve
+            u = solve(moves())
+            bad = bad_elements(u)
+        end
     end
     r = 0
     while !isempty(bad) && r < rounds
@@ -495,6 +498,9 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
     cap > 0 || throw(ArgumentError("cap must be positive, got $cap"))
     partial_patch >= 0 || throw(ArgumentError("partial_patch must not be negative, got $partial_patch"))
     mesh = mdl.mesh
+    straight_edges && size(mesh.IEN, 1) != 10 &&
+        throw(ArgumentError("straight_edges needs a Tet2 (10-node) mesh, this one has " *
+                            "$(size(mesh.IEN, 1))-node elements"))
     if guard
         size(mesh.IEN, 1) == 10 ||
             throw(ArgumentError("the guard needs a Tet2 (10-node) mesh, this one has " *
