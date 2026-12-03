@@ -1,15 +1,17 @@
 # The volume fill on the indentor render (owner's go, 2026-12-01): perception's reconstruction of
 # smear-rendering's indentor run feeds the FE side. Step 0's φ_s is meshed (Gmsh, `mesh_from_field`, nodes
-# conformed to the crossings); no prediction: at every later step `volume_update!` (with its guard) moves
-# the mesh carried from the step before onto that step's observations. Run A takes perception's contact
-# flag, run B forces it off. There is no ground truth (the rendered dough is rigid, the sphere passes into
-# it): the runs show the fill's behaviour against what the cameras measured.
+# conformed to the crossings unless --no-conform); no prediction: at every later step `volume_update!` (with
+# its guard) moves the mesh carried from the step before onto that step's observations. Run A takes
+# perception's contact flag, run B forces it off. There is no ground truth (the rendered dough is rigid, the
+# sphere passes into it): the runs show the fill's behaviour against what the cameras measured.
 #
 # usage: julia -O3 --threads=auto --project=<repo> render_fill.jl <recon.h5> <indentor_samples.csv>
-#        <out_dir> [elem_size_mm]
+#        <out_dir> [elem_size_mm] [--mesh=DIR] [--no-conform] [--edges=E]
 # recon.h5: smearPerception `reconstruct_bag.py --save-field --contact-threshold F`; indentor_samples.csv:
 # smearPerception `tools/analysis/indentor_gt.py` (the indentor's vertices and outward normals, its frame,
-# mm).
+# mm). --mesh: read the step-0 mesh a run made before in DIR instead of meshing again; --no-conform: leave
+# the step-0 mesh's boundary nodes where Gmsh put them (conform fails on fields with thin sheets);
+# --edges: `volume_update!`'s `edges`, matched (default), straight or curved.
 ENV["GKSwstype"] = get(ENV, "GKSwstype", "100")   # GR without a display
 using smearFEM, CSV, DataFrames, HDF5, LinearAlgebra, NearestNeighbors, Plots, Statistics
 
@@ -338,27 +340,64 @@ function plot_steps(runs, path)
     return path
 end
 
+"""
+    read_saved_mesh(dir, phi, grid; elem_size, conform=true) -> MeshgridObserved
+
+The mesh `mesh_from_field(phi, grid; conform, elem_size, out_dir=dir)` made before, read from its
+`observed.msh` instead of meshed again (Gmsh's mesh can depend on the folder). The file holds the mesh before
+conform, so with `conform` its boundary nodes go onto `phi`'s crossings again, as in `mesh_from_field`.
+"""
+function read_saved_mesh(dir, phi, grid; elem_size, conform=true)
+    path = joinpath(dir, "observed.msh")
+    isfile(path) || error("no observed.msh in $dir")
+    # a copy of mesh_from_field's read-and-conform tail (src/fem/meshes/mesh_observed.jl): keep them in step
+    n_free = count(l -> occursin("\"Patch", l), eachline(path))
+    NodeList, IEN, faces, nNodes, sets, ne = smearFEM._get_mesh_data(path; mesh_order=2, mesh_dim=3,
+        body_group="Volume", body_dim=3, face_groups=["Bottom", "Free", ["Patch$i" for i in 1:n_free]...],
+        node_set_groups=["Bottom", "Free"])
+    conform && smearFEM._conform_to_observations!(NodeList, IEN, faces[3:end], unique(vec(faces[1])),
+                                                  zero_crossings(phi, grid)...; delta=grid.delta)
+    return MeshgridObserved(NodeList=NodeList, IEN=IEN, IEN_bottom=faces[1], IEN_free=faces[2],
+        ID=smearFEM._dof_ids(3, nNodes), basis_order=2, nNodes=nNodes, ne=ne, bottom_nodes=sets[1],
+        free_nodes=sets[2], effect_elem_sze=Float64(elem_size))
+end
+
+const RENDER_USAGE = "usage: render_fill.jl <recon.h5> <indentor_samples.csv> <out_dir> [elem_size_mm] " *
+                     "[--mesh=DIR] [--no-conform] [--edges=E]"
+
 function main(args)
-    length(args) in (3, 4) ||
-        error("usage: render_fill.jl <recon.h5> <indentor_samples.csv> <out_dir> [elem_size_mm]")
-    recon_path, samples_path, out_dir = args[1:3]
-    elem_size = length(args) == 4 ? parse(Float64, args[4]) : ELEM_SIZE
+    flags, positional = filter(startswith("--"), args), filter(!startswith("--"), args)
+    known(f) = f == "--no-conform" || startswith(f, "--mesh=") || startswith(f, "--edges=")
+    all(known, flags) && length(positional) in (3, 4) || error(RENDER_USAGE)
+    option(name) = (i = findlast(startswith("--$name="), flags);
+                    isnothing(i) ? nothing : split(flags[i], '='; limit=2)[2])
+    mesh_dir, conform = option("mesh"), !("--no-conform" in flags)
+    edges = Symbol(something(option("edges"), "matched"))
+    edges in (:matched, :straight, :curved) ||
+        error("--edges must be matched, straight or curved, got $edges")
+    recon_path, samples_path, out_dir = positional[1:3]
+    elem_size = length(positional) == 4 ? parse(Float64, positional[4]) : ELEM_SIZE
     mkpath(out_dir)
     recon = read_perception_steps(recon_path)
     probe_samples = read_probe_samples(samples_path)
     table_z = table_z_mm(recon_path)
     s0, s1 = recon.steps[1], recon.steps[2]
     shift = to_surface(s0.points, s0.normals, Float64.(s1.points))
-    t_mesh = @elapsed mesh = mesh_from_field(s0, recon.grid; table_z, elem_size, conform=true,
-                                             out_dir=mkpath(joinpath(out_dir, "mesh")))
-    @info "step-0 mesh: $(mesh.nNodes) nodes, $(size(mesh.IEN, 2)) elements, $(round(t_mesh, digits=1)) s"
+    t_mesh = @elapsed mesh = if isnothing(mesh_dir)
+        mesh_from_field(s0, recon.grid; table_z, elem_size, conform,
+                        out_dir=mkpath(joinpath(out_dir, "mesh")))
+    else
+        read_saved_mesh(mesh_dir, s0.phi, recon.grid; elem_size, conform)
+    end
+    @info "step-0 mesh$(isnothing(mesh_dir) ? "" : " read from $mesh_dir"), conform $conform, " *
+          "edges $edges: $(mesh.nNodes) nodes, $(size(mesh.IEN, 2)) elements, $(round(t_mesh, digits=1)) s"
     step0_report(mesh)
     base = mesh.NodeList[1, unique(vec(mesh.IEN_bottom))]
     x_c = (minimum(base) + maximum(base)) / 2     # through the middle of the dough's footprint
     runs = Pair{String,DataFrame}[]
     timing = NamedTuple[]
     for (name, use_contact) in (("A", true), ("B", false))
-        res = run_fill(mesh, recon; probe_samples, use_contact)
+        res = run_fill(mesh, recon; probe_samples, use_contact, edges)
         CSV.write(joinpath(out_dir, "run_$name.csv"), res.rows)
         CSV.write(joinpath(out_dir, "folds_$name.csv"), res.folds)
         write_series(joinpath(out_dir, "series_$name"), res.scene, recon.steps, mesh.IEN)

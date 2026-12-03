@@ -144,28 +144,6 @@ function trajectory_section_frames(trajectory)
 end
 
 """
-    read_conform_mesh(dir, phi, grid; elem_size) -> MeshgridObserved
-
-The mesh `mesh_from_field(phi, grid; conform=true, elem_size, out_dir=dir)` made before, read from its
-`observed.msh` instead of meshed again (Gmsh's mesh can depend on the folder). The file holds the mesh before
-conform, so its boundary nodes go onto `phi`'s crossings again, as in `mesh_from_field`.
-"""
-function read_conform_mesh(dir, phi, grid; elem_size)
-    path = joinpath(dir, "observed.msh")
-    isfile(path) || error("no observed.msh in $dir")
-    # a copy of mesh_from_field's read-and-conform tail (src/fem/meshes/mesh_observed.jl): keep them in step
-    n_free = count(l -> occursin("\"Patch", l), eachline(path))
-    NodeList, IEN, faces, nNodes, sets, ne = smearFEM._get_mesh_data(path; mesh_order=2, mesh_dim=3,
-        body_group="Volume", body_dim=3, face_groups=["Bottom", "Free", ["Patch$i" for i in 1:n_free]...],
-        node_set_groups=["Bottom", "Free"])
-    smearFEM._conform_to_observations!(NodeList, IEN, faces[3:end], unique(vec(faces[1])),
-                                       zero_crossings(phi, grid)...; delta=grid.delta)
-    return MeshgridObserved(NodeList=NodeList, IEN=IEN, IEN_bottom=faces[1], IEN_free=faces[2],
-        ID=smearFEM._dof_ids(3, nNodes), basis_order=2, nNodes=nNodes, ne=ne, bottom_nodes=sets[1],
-        free_nodes=sets[2], effect_elem_sze=Float64(elem_size))
-end
-
-"""
     meshes_in_folders(field, out_dir, elem_size) -> (meshes, names)
 
 `field` meshed with conform in each of `MESH_FOLDERS` under `out_dir`; only the first when all agree.
@@ -274,7 +252,7 @@ function stl_main(args)
     meshes, names = if isnothing(mesh_dir)
         meshes_in_folders(field, out_dir, elem_size)
     else
-        m = read_conform_mesh(mesh_dir, field.phi, field.grid; elem_size)
+        m = read_saved_mesh(mesh_dir, field.phi, field.grid; elem_size)
         @info "$(mesh_dir): $(m.nNodes) nodes, $(size(m.IEN, 2)) elements (read, not meshed)"
         [m], [basename(normpath(mesh_dir))]
     end
