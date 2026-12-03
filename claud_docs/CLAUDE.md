@@ -193,9 +193,12 @@ ParaView series (`fill_view.py`), `stl_fill.jl` (the owner's STL test). Mask ero
 sheets for conform: P3 (3x3x3 opening + give-back in `_close_field`) awaits the owner, runs A/B wait on it. Guard
 finding B (a straightened mid-node uses its corners' full moves) not fixed. memory.md 2026-12-03.
 `stl_fill.jl --press-frames=N --mesh=DIR --no-still` (f70397e): N frames in and N out (default 10); `--mesh` reads a
-conform mesh saved by an earlier run (DIR/observed.msh + `_conform_to_observations!` again, a copy of
-`mesh_from_field`'s tail: keep in step) so remade runs use the same mesh despite Gmsh's folder dependence. Owner's
-press in 4 frames (to present) and 1 frame (worst case): SSD `stl_dough_24112026/press_4/`, `press_1/`.
+conform mesh saved by an earlier run (`read_saved_mesh(dir, phi, grid; elem_size, conform=true)`, in render_fill.jl
+since 58f1e7f: DIR/observed.msh + `_conform_to_observations!` again, a copy of `mesh_from_field`'s tail: keep in
+step) so remade runs use the same mesh despite Gmsh's folder dependence. Owner's press in 4 frames (to present) and 1
+frame (worst case): SSD `stl_dough_24112026/press_4/`, `press_1/`. `render_fill.jl` takes `--mesh=DIR`,
+`--no-conform` (plain step-0 mesh, made or read) and `--edges=E` (58f1e7f); the render with each mode on the plain
+mesh: SSD `carreau5_rigid_top_py_my/edges_plain_20261203/`, no fold (memory.md 2026-12-03, before midnight).
 **`edges` (2026-12-03, owner's go; occlusion-fill cacc4f9, 4bf9e27, fdc45e6, 52a893d, not pushed, default `:matched`):**
 `volume_update!(...; edges=:matched | :straight | :curved, curve_floor=0.1)` replaces `straight_edges` (5d317d2,
 7781a49). `:straight`: surface corners matched, every mid-node on its chord (surface ones in steps 1-3 and the guard,

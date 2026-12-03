@@ -3496,3 +3496,35 @@ fixes 7781a49, NOT pushed or merged.
   the owner. stl_fill minor (no change): a CSV starting in a hold would list frame 0, never snapshotted.
 - Report files: SSD `trajectory_d15_20261203/report/` (press_report.py/.txt, residue.py, residue_v.py, residue.log,
   runs_traj.sh/.log, free_nodes.txt, the ParaView pairs). Page v57 (#path-results).
+
+## 2026-12-03 (before midnight) — The render with each edge mode; the owner's sticking rule planned
+
+- **Owner (2026-12-03, night): "Do render first. And one more thing when the sphere leaves the material after
+  indentation assume the material sticks to the indentor returning to the original state".** "Render" = hole-filling
+  option C (the cylinder render, plain mesh). The sticking rule is new behaviour: planned on the page, awaits approval.
+- occlusion-fill 58f1e7f (not pushed): render_fill.jl `--mesh=DIR` (read a saved step-0 mesh), `--no-conform`,
+  `--edges=E`; `read_conform_mesh` (stl_fill.jl) moved to render_fill.jl as `read_saved_mesh(dir, phi, grid;
+  elem_size, conform=true)`; stl_fill still conforms. Level 1 (opencode: no Spike model, exit 3; code-task-reviewer):
+  PASS, no findings.
+- Runs (23:46-23:50, SSD `carreau5_rigid_top_py_my/edges_plain_20261203/<mode>/`, plain mesh fill_text2/mesh, 3322
+  nodes / 1905 Tet10, contacts: top 6-19, +y 48-61, -y 102-115, 5 N = 5 mm at k 1 N/mm, depth correction off):
+  no fold in any mode/run (14 points, quadrature, Bezier). Median ms: matched 54.8 / 53.2 (A/B), straight 49.1 / 50.3,
+  curved 84.6 / 74.6 (A: 28 frames > 100 ms; its first frame 352 ms, A runs first). Candidates inside the sphere
+  (A): matched 3; straight 0 + 26 chord mid-nodes; curved 0 + 2. B (contact off): 54 / 14 / 14 inside. Camera fit
+  p95 <= 0.030 mm. Half-seen max 594 (matched, mid-nodes counted) / 170 (corners); unseen max 18.
+- Residue (report/residue_render.py, touched.py; |phi_step0| at the 1182 free nodes): before any contact 143-151
+  nodes are > 0.5 mm off (plain mesh, not conformed), so count against the frame before each contact. After the top
+  contact: 0 left in every mode. After +y / -y: 27-43 nodes > 0.5 mm (17-27 > 1 mm); 19-26 of them came within
+  0.25 mm of the sphere (touched, up to 2.71 mm off), 6-17 never did (moved by the diffusion, up to 1.95 mm). Run B
+  keeps its start count (matched) or +11 / +6 from frame 101 (straight / curved; not traced).
+- render_fill's `inside_indentor` column is a COUNT of candidate nodes, not a depth.
+- recon_text.h5 `probe_pose` is in metres (sphere centre = translation x 1e3); smearFEM's reader gives mm. Python
+  sampling of a PerceptionStep field: origin = grid.x0 - grid.offset * delta (export.jl writes phi.bin + grid.txt;
+  checked against `sample_field` to 2e-16).
+- Sticking rule plan (page #stick, v61): held = candidates inside or within `touch` 0.25 mm of the indentor at the
+  end of a contact step (corners under straight/curved); x0 = positions at contact onset; each step a held node no
+  camera matches and not inside the indentor moves toward x0 along the segment as far as the indentor allows
+  (0.25 mm samples + bisection, `_inside_probe`), fixed (v = 1) in the diffusion, replacing its probe match; let go at
+  x0; pose used with contact on or off; NaN pose = wait. `StickState(; touch)` kept by the caller,
+  `volume_update!(...; stick=nothing)`. Owner's choice asked: scope (1) touched only (recommended) or (2) every node
+  the contact moved; 9 tests proposed. The dent trace (page decision) would be dropped if the rule is approved.
