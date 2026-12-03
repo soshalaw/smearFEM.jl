@@ -3095,3 +3095,23 @@ Owner: "I think guard makes sense." Tested in scratch only (session scratch `occ
   `read_stl_field` contract test (STL review point 1), render_fill -> `write_series` wiring (task-4 review finding 1).
 - Pre-existing bug seen: `scripts/reconstruct_bag.py --help` raises TypeError on smearPerception's main checkout.
 - Plan page v25: https://claude.ai/artifact/J6s8dh5dk2LzM6gto3invm (build results, decision 1 = the sheets).
+
+## 2026-12-03 (later) — Owner: node motion restricted to a small neighbourhood along the normal (plan, not built)
+
+- **Owner, 2026-12-03:** asked how nodes match if the search runs along the node normal (answer: the corridor along
+  n̂ picks the crossing, but the node then moves along the CROSSING's normal onto its plane, `_onto_plane`; in-between
+  nodes get the neighbours' mean 3D move; probe nodes go along the nearest sample's normal), then: **"The motion of
+  the node should be restricted to a small neighborhood along the normal."**
+- **Measured today's motion** (scratch `normal_motion.jl`/`.csv`; STL still/press A/B on a remade mesh, render 3118
+  A/B, 3415 A): tangential share of the motion: seen 4-5 % (the 5 deg gate), in between 21-45 %, probe 18-25 %;
+  largest move along the normal in one step: seen up to 5.49 mm, in between 4.58, probe 2.91 (10 mm reach). Node-steps
+  over 1 mm: seen 3-23 per run, in between 0-53, probe 4-10. At 0.5 mm the probe nodes would be cut in ~half their
+  steps (338 of 644 on 3118 A).
+- **Plan on page v26 (decision 1), awaiting the go:** every free-surface move x + t·n̂ (n̂ at the step's start),
+  |t| <= r: seen = line-plane intersection t = n_c·(c − x)/(n_c·n̂), search reach r, beyond r no match; in between =
+  diffuse the scalar t (max principle keeps |t| <= r); probe push along n̂ clipped to r (a node may stay inside a step);
+  guard straightening only along the mid-node normal from the corners' halved moves (fixes finding B); `cap` becomes r,
+  default 1.0 mm [not decided]. Choices for the owner: r (1 mm rec.), beyond r (no match rec. vs clip), probe obeys r
+  (rec.). 7 tests proposed; 5 existing testsets change.
+- **Gotcha:** the STL field's conform mesh remade in a temp folder has 4649 nodes, not the 4799 of stl_fill's three
+  folders: Gmsh's folder dependence is not only the thin sheets'.

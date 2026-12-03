@@ -275,7 +275,8 @@ bags put the specimen on the plate top (Carreau/5: 4.685 mm, perception's `table
   opening with give-back removes them and nothing on clean shapes (proposed for `_close_field`, not built). The system
   Gmsh 4.12.1 has no Netgen optimiser (`Mesh.OptimizeNetgen = 1` errors, no mesh).
 - **Gmsh's mesh can depend on the folder path** (2026-11-20; on the indentor render the thin sheets did it: without them
-  the same mesh came out in three folders, 2026-12-02). The conformed L-block's observed.msh differs between its
+  the same mesh came out in three folders, 2026-12-02; but the clean STL field's conform mesh has 4799 nodes in
+  stl_fill's three folders and 4649 in a temp folder, 2026-12-03, so not only the sheets). The conformed L-block's observed.msh differs between its
   data folder and any scratch folder (same .geo, same surface.msh bytes). Compare remade meshes with saved ones in the same
   folder, or compare against a run of the old template in the same folder.
 - Tests: `test/mesh_observed_test.jl` (43, incl. noisy fields; 104 on 2026-11-19 with sharp edges and conform; 121 on
