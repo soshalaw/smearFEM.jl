@@ -3528,3 +3528,55 @@ fixes 7781a49, NOT pushed or merged.
   x0; pose used with contact on or off; NaN pose = wait. `StickState(; touch)` kept by the caller,
   `volume_update!(...; stick=nothing)`. Owner's choice asked: scope (1) touched only (recommended) or (2) every node
   the contact moved; 9 tests proposed. The dent trace (page decision) would be dropped if the rule is approved.
+
+## 2026-12-04 (night, owner asleep) — The sticking rule built, tested, run; ParaView views for the 8 am meeting
+
+- **Owner (2026-12-04): "the dough sticks to the sphere until it returns to the original state", "complete this
+  without my input", "The plan is a go ... create the paraview visualization for the render. I need it for a meeting
+  today at 8 am".** Scope (1) (touched nodes), touch 0.25 mm, the nine tests: as planned.
+- occlusion-fill 51af5b8 (src/optimization/sticking.jl: `StickState`, `_stick_start!`, `_stick_moves`,
+  `_segment_reach`, `_stick_update!`; volume_fill.jl: `_visibility_at` = `_corridor_visibility` + `_probe_matches!`,
+  `_inside_probe` returns `distance`, `volume_update!(...; stick)` returns `stick = (; held, released, moved_max)`;
+  63 new tests) and 52ff0ca (render_fill/stl_fill `--stick`; fill_view `--range`, `--sphere`). Not pushed.
+- TDD change from the plan: a held node back at x0 stays pinned until the contact is over. Let go at once, the
+  diffusion lifted it 0.135 mm past x0 while a neighbour was still rising (test 2).
+- Checks: volume_fill_test 286/286; Pkg.test 98 571 + the 5 known failures. Mutations 5/5 caught (no moves, rule over
+  cameras, touch = inside only, let go at x0, x0 kept), clean copy passes. **Run mutations in a copy** (`git archive
+  HEAD | tar -x` + Manifest.toml): the first mutation run, in the worktree, was killed by its timeout and left
+  sticking.jl mutated while runs that load the worktree were about to start. Level 1 (opencode: Spike timed out,
+  exit 3; code-task-reviewer): PASS, 3 minor: the "inside the probe" filter in `_stick_moves` is reached by no test
+  (deleting it leaves the stick tests green); no `:curved` + stick test; KDTree of the probe built 3x per step.
+- **Gotcha: write_scene numbers series files from 1, step n is `fill_{n+1}.vtu`.** The 3 Dec SSD report scripts
+  (render residue_render.py/touched.py, STL residue.py/residue_v.py) read fill_{n} as step n. Checked with
+  check_mapping.py: nodes inside the sphere per step from the files vs run_A.csv `inside_indentor` (0): fixed reading
+  0-2 (plain-sphere test vs the run's sampled probe), old reading 11-33 while the sphere goes in. Effect: counts left
+  after each contact unchanged except -y matched 29 -> 28; touched split 19-26 -> 14-22 touched (untouched 7-22, worst
+  1.97 mm); STL retract-end numbers unchanged (static frames). fill_view.py was always right (picks by time).
+- Render runs (SSD `carreau5_rigid_top_py_my/stick_plain_20261204/<mode>/`, plain mesh, --no-conform, run A uses
+  contact; depth correction off): no fold in any mode. Held per contact 7-12 corners (straight/curved), 34-49 nodes
+  (matched); rule moves <= 1.0 mm/step (the sphere's speed); all let go at steps 20, 62, 116-117. Left > 0.5 mm after
+  +y / -y (vs the step before contact; touched in brackets): matched 29 (22) -> 1 (0), 28 (21) -> 1 (0); straight
+  27 (14) -> 2 (0), 43 (21) -> 0; curved 29 (15) -> 2 (1), 41 (21) -> 4 (4). Nodes > 0.5 mm from their place before
+  the contact (all 3322): +y 84-207 -> 2-8, worst 3.10-3.74 -> 0.97-1.11 mm; top 42-60 -> 0.
+- **:curved leaves touched mid-nodes up to 0.91 mm** (node 824 traced): matched on the sphere in contact (v = 1),
+  unmatched after, and under owner's D1 keeps its chord offset, which the sphere gave it: ends 0.47 mm from its place.
+  The rule holds corners only (as planned). Proposed: restore the offset at contact start (a) or hold mid-nodes (b).
+- STL path, 15 mm (SSD `trajectory_d15_20261203/stick_20261204/<mode>/`): where the run gets there, 0 nodes > 0.5 mm
+  after every retract (without: curved 43/70/92, straight 44/71/100, matched 20/47/stopped at 189). But **:straight
+  folds at step 28 (top retract, element 2673) and :curved at 180 (-y retract, 1255/1897/2203)**; runs stop. Without
+  the rule those steps were marginal (ratio_14 0.07 at 27; 0.017-0.043 at 177-181, 2 unresolved at 181). With it the
+  held corners move up to 0.9 / 1.6 mm a step (sphere 0.75). Cause inferred, not traced. :matched with the rule runs
+  all 196 (14-point folds from 17 as before; without it stopped at 189). Proposed: trace step 28 first, then likely
+  cap a held node's move per step at the sphere's move.
+- ParaView for the meeting (SSD `stick_plain_20261204/report/`): views.py (cut x = 90 through the sphere centre,
+  move_since_0 0-5 mm, rows without/with, -y seen from -x), anim.py (GIFs, 4 fps), compare_state.py ->
+  paraview/compare_stick.pvsm (two linked views, sphere as a .vtp time series sphere/sphere.pvd; open with
+  `/opt/ParaView/bin/paraview --state=...`; load_state_check.py renders a step from the saved state). ParaView
+  gotchas: `GetCell` on the fetched Tet10 grid segfaulted when the file did not exist (my fill_0 bug); a whole
+  sphere with opacity hides the cut (only the ring); screenshot fonts scale unless `FontScaling="Do not scale fonts"`.
+- Time per frame (:curved, run A, one run each, back to back, quiet machine): median 85.1 ms with the rule, 78.3
+  without; but run B (the rule never acts) 83.9 vs 74.5, and 3 Dec's run without it 84.6: the rule's cost is below
+  run-to-run spread. Measure it with repeats if it matters.
+- Page v64 (1796341959-505d): #stick results on top (views per edge mode, 2 GIFs, the state's screenshot), the plan in
+  a closed record; #render-edges table corrected; four new decisions on top (STL folds, :curved mid-nodes, the
+  review's two tests, KDTree once per step); the dent-trace decision dropped (the rule acts on those nodes).

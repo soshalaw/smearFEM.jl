@@ -214,6 +214,19 @@ have a test since 6838dbe; the D1 fixture is the only `:curved` test mesh with p
 their corners' mean radius: the rims are bevelled, so the true r 25 makes the limiter act). Every other fixture is
 straight-edged, where kept offset == chord. `stl_fill.jl --trajectory=CSV` (f3e1f7a) moves the sphere through smear-rendering's indentor_trajectory.csv (`make_indentor_run.py --dough <stl> --trajectory-only`); overlap from the field at the centre, else the nearest crossing (centres can be off the STL field's 5 mm margin). The 15 mm render path (SSD `trajectory_d15_20261203/`): :curved/:straight no fold, :matched folds from frame 17; with contact the dent stays after each retract (4.74 mm, :curved), v = 0.5 nodes do not move back (memory.md 2026-12-03, after 23:20). ParaView views of a run: `fill_view.py` under pvbatch; in Claude's sandbox
 run pvbatch unsandboxed with `--force-offscreen-rendering` (no X there).
+**Sticking rule (2026-12-04, owner's go; occlusion-fill 51af5b8, 52ff0ca, not pushed):** "the dough sticks to the
+sphere until it returns to the original state". `volume_update!(...; stick=StickState(; touch=0.25))`, one state per
+run (`src/optimization/sticking.jl`): x0 = every node at the first contact step; held = candidates inside the probe or
+within `touch` at the end of a contact step (corners only under :straight/:curved); a held node no camera matches and
+not inside the probe moves toward x0 along the segment as far as the probe allows (fixed, v = 1, in place of the probe
+match; camera > rule > probe); back at x0 it stays pinned until the contact is over (flag off and every held node home,
+1e-6 mm), then x0 is emptied. Drivers `--stick` (render_fill.jl, stl_fill.jl; columns held/released/stick_moved_max,
+point field `held`); fill_view.py `--range LO HI`, `--sphere X Y Z R`. Render (5 mm contacts): after each side contact
+0-4 nodes stay > 0.5 mm off (27-43 without), no fold. STL path at 15 mm: dent gone after every retract where the run
+gets there, but :straight folds at step 28 and :curved at 180 (owner's decision pending; :curved's touched mid-nodes
+keep up to 0.91 mm, decision pending too). memory.md 2026-12-04; page #stick.
+**Series files are numbered from 1: step n is `fill_{n+1}.vtu`** (write_scene; `fill.pvd` maps them). Scripts that read
+the .vtu files directly must add 1; fill_view.py is safe (it picks steps by the series' time).
 **The volume update does not conserve volume (owner, 2026-12-03): the material is assumed compressible.** A volume
 change in the fill is no loss or cost in itself; judge the fill by its fit to the observed surface and by steps no
 press caused. `volume_pct` in the run tables is a shape check only.
@@ -580,6 +593,9 @@ plain `@threads`/`pmap`.
   in one and not the other decided whether the fill ran through.
 - A fold on a P2 mesh is traced to the node that moved (corner or mid-node) before it is called a sliver problem: the
   folds blamed on slivers were mid-node moves, three of four on elements of quality 0.28–0.70.
+- A script that reads a run's series files by step checks its step-to-file map against a number the run recorded
+  (e.g. `inside_indentor` per step): the 3 Dec residue scripts read `fill_{n}.vtu` as step n (it is n - 1), which put
+  node positions one step behind the sphere and changed the touched/untouched split (2026-12-04).
 
 ## Known gotchas
 
