@@ -225,6 +225,12 @@ point field `held`); fill_view.py `--range LO HI`, `--sphere X Y Z R`. Render (5
 0-4 nodes stay > 0.5 mm off (27-43 without), no fold. STL path at 15 mm: dent gone after every retract where the run
 gets there, but :straight folds at step 28 and :curved at 180 (owner's decision pending; :curved's touched mid-nodes
 keep up to 0.91 mm, decision pending too). memory.md 2026-12-04; page #stick.
+**The cost uses the fill's matching (2026-12-07, owner; occlusion-fill 5162e43, not pushed):** `NormalSearchCost(;
+reach, max_angle_deg, width)` pairs each node by `_match_along_normal` (node_surface_matching.jl), the fill's search
+along the node normal; residual/Jacobian as `GatedClosestPointCost`. `volume_update!` takes the same object (`match`,
+required; `cap` is gone); `gate` is now only the probe's patch test. Fill bit-identical (18-case A/B). On the 3D fit on
+φ_s fields it fails the same 4 checks as the gated cost (η ~83, β ~6300 vs 100/100; memory.md 2026-12-07 in the
+occlusion-fill worktree).
 **Series files are numbered from 1: step n is `fill_{n+1}.vtu`** (write_scene; `fill.pvd` maps them). Scripts that read
 the .vtu files directly must add 1; fill_view.py is safe (it picks steps by the series' time).
 **The volume update does not conserve volume (owner, 2026-12-03): the material is assumed compressible.** A volume
