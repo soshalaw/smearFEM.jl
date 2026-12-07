@@ -39,7 +39,8 @@ export def_problem, set_model # solver/stokes_setup.jl
 export volume_update! # solver/volume_update.jl
 export fit_model # optimization/smearOptimize.jl
 export set_time_window, estimate_window, predict_window # optimization/window_estimation.jl
-export ContourCost, ClosestPointCost, ChamferCost, GatedClosestPointCost, contour_cost, match_points,
+export ContourCost, ClosestPointCost, ChamferCost, GatedClosestPointCost, NormalSearchCost, contour_cost,
+       match_points,
        closest_point # optimization/cost_functions.jl (closest_point: deprecated alias of contour_cost)
 
 # io.jl
@@ -90,6 +91,7 @@ include("solver/stokes_setup.jl")
 include("solver/run_example.jl")
 
 include("optimization/cost_functions.jl")
+include("optimization/node_surface_matching.jl")
 include("optimization/node_normals.jl")
 include("optimization/smearOptimize.jl")
 include("optimization/volume_correspondences.jl")

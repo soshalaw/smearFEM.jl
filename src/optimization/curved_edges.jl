@@ -111,16 +111,18 @@ function _straight_inside(solve, X::AbstractMatrix{Float64}, inner::Dict{Int,Tup
 end
 
 """
-    _surface_curving(gate, mesh, Y, mids, chords, crossings, crossing_normals, width, probe) -> (; Δ, curved)
+    _surface_curving(gate, match, mesh, Y, mids, chords, crossings, crossing_normals, width, probe)
+        -> (; Δ, curved)
 
 Step 2's surface part. For each surface mid-node `mids` (`chords`: mid-node => its corners; `Y` has every edge
 straight) the move from its chord's midpoint onto the observed surface, found as the fill's step 1 finds a
 node's (`_visibility_at`: the nearest same-facing crossing along the edge's normal, the mean of its corners'
-normals, the gate's angle; in contact the probe), within `_CURVE_REACH` of the edge's length. `curved[k]`
-tells whether mid-node k found one; the others keep Δ = 0, on their chord. A mid-node whose corners' normals
-cancel (a sheet one element thick) has no direction to search along and is not curved.
+normals, the angle of `match`; in contact the probe and `gate`), within `_CURVE_REACH` of the edge's
+length. `curved[k]` tells whether mid-node k found one; the others keep Δ = 0, on their chord. A mid-node
+whose corners' normals cancel (a sheet one element thick) has no direction to search along and is not curved.
 """
-function _surface_curving(gate::GatedClosestPointCost, mesh::AbstractMeshgrid, Y::AbstractMatrix{Float64},
+function _surface_curving(gate::GatedClosestPointCost, match::NormalSearchCost, mesh::AbstractMeshgrid,
+                          Y::AbstractMatrix{Float64},
                           mids::AbstractVector{Int}, chords::Dict{Int,Tuple{Int,Int}},
                           crossings::AbstractMatrix{Float64}, crossing_normals::AbstractMatrix{Float64},
                           width::Real, probe)
@@ -136,7 +138,7 @@ function _surface_curving(gate::GatedClosestPointCost, mesh::AbstractMeshgrid, Y
     k = findall(s -> norm(s) > 1e-6, eachcol(sums))
     isempty(k) && return (; Δ, curved)
     normals = reduce(hcat, normalize(s) for s in eachcol(sums[:, k]))
-    v, Δ[:, k] = _visibility_at(gate, p[:, k], normals, crossings, crossing_normals, width, probe,
+    v, Δ[:, k] = _visibility_at(gate, match, p[:, k], normals, crossings, crossing_normals, width, probe,
                                 maximum(reach[k]), 0.0)
     curved[k] = [v[i] == 1 && norm(view(Δ, :, j)) <= reach[j] for (i, j) in enumerate(k)]
     Δ[:, .!curved] .= 0.0

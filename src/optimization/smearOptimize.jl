@@ -655,7 +655,7 @@ Optimize model parameters using Levenberg-Marquardt algorithm with adaptive damp
 - `conditions::Conditions` : Boundary and initial conditions
 - `obsBorderPts::AbstractVector` : Observed points per time step: 2D contours (2 × n) or
   3D surface points, which are compared with the side-surface nodes without the camera; perception
-  fields `(; phi, grid)` for `cost=GatedClosestPointCost(...)`
+  fields `(; phi, grid)` for `cost=GatedClosestPointCost(...)` or `cost=NormalSearchCost(...)`
 - `θ::Vector{Float64}` : Initial parameters [η, β]
 - `outliers::Vector{Int}` : Frame indices to skip (default: [])
 - `λ::Float64` : Initial damping parameter (default: 1e-3)

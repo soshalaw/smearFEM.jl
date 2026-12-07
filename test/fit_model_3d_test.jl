@@ -85,3 +85,21 @@ end
     @test isapprox(first(st["η"]), θ_gt[1]; rtol=1e-2)
     @test isapprox(first(st["β"]), θ_gt[2]; rtol=1e-2)
 end
+
+# T5 (owner, 2026-12-07): the same fits with the fill's node-to-surface matching as the cost
+@testset "fit_model with NormalSearchCost on φ_s fields" begin
+    search = NormalSearchCost(; reach=10.0, max_angle_deg=5.0)
+    fields = [surface_field(x) for x in pos3D]
+
+    m, s = fresh()
+    st = fit_model(m, s, cond, fields, copy(θ0); cost=search)
+    @test isapprox(first(st["η"]), θ_gt[1]; rtol=1e-2)
+    @test isapprox(first(st["β"]), θ_gt[2]; rtol=1e-2)
+
+    c = vec(sum(pos3D[1][1:2, side]; dims=2)) ./ length(side)
+    occluded = [surface_field(x; hidden=(px, py, pz) -> py > c[2] + 10.0) for x in pos3D]
+    m, s = fresh()
+    st = fit_model(m, s, cond, occluded, copy(θ0); cost=search)
+    @test isapprox(first(st["η"]), θ_gt[1]; rtol=1e-2)
+    @test isapprox(first(st["β"]), θ_gt[2]; rtol=1e-2)
+end

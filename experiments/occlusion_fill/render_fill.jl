@@ -18,8 +18,9 @@ ENV["GKSwstype"] = get(ENV, "GKSwstype", "100")   # GR without a display
 using smearFEM, CSV, DataFrames, HDF5, LinearAlgebra, NearestNeighbors, Plots, Statistics
 
 const SECTION_FRAMES = (3, 12, 19, 40, 54, 108)
-const GATE = GatedClosestPointCost(; patch=5.0, max_angle_deg=5.0)   # the owner's start values
-const CAP = 10.0             # volume_update!'s defaults, passed explicitly so the camera-only call matches
+const GATE = GatedClosestPointCost(; patch=5.0, max_angle_deg=5.0)   # the probe's patch test, owner's start
+# the search along the node normal, the estimation cost's too (reach and angle [not decided])
+const MATCH = NormalSearchCost(; reach=10.0, max_angle_deg=5.0)
 const PARTIAL_PATCH = 10.0
 const QUALITY_FLOOR = 0.1    # the guard's floor, [not decided]
 const BUDGET_MS = 100.0      # one perception step (10 Hz): the fill should take less [not decided]
@@ -58,7 +59,7 @@ end
 function _camera_visibility(mesh, nodes, field)
     X = mesh.NodeList
     n̂ = smearFEM._boundary_normals(mesh, X, nodes)
-    return first(smearFEM._visibility(GATE, X[:, nodes], n̂, field, nothing, CAP, PARTIAL_PATCH))
+    return first(smearFEM._visibility(GATE, MATCH, X[:, nodes], n̂, field, nothing, PARTIAL_PATCH))
 end
 
 # Under `edges=:straight` or `:curved` the mid-nodes (`mid`) are in no group: they follow their corners
@@ -159,7 +160,7 @@ function _warm_up(mdl, recon, probe_samples, edges, stick::Bool)
     state = stick ? StickState() : nothing
     for (step, contact) in (stick ? calls : calls[1:2])
         volume_update!(deepcopy(mdl), (; phi=step.phi, recon.grid); gate=GATE,
-                       probe=(; probe_samples..., pose=step.probe_pose), contact, cap=CAP,
+                       probe=(; probe_samples..., pose=step.probe_pose), contact, match=MATCH,
                        partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR, edges, stick=state)
     end
 end
@@ -198,7 +199,7 @@ function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_
         camera_v = _camera_visibility(mdl.mesh, nodes, field)
         probe = (; probe_samples..., pose=step.probe_pose)
         contact = use_contact && step.contact == 1
-        seconds = @elapsed r = volume_update!(mdl, field; gate=GATE, probe, contact, cap=CAP,
+        seconds = @elapsed r = volume_update!(mdl, field; gate=GATE, probe, contact, match=MATCH,
                                               partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR, edges,
                                               stick=state)
         r.nodes == nodes || error("volume_update! took other candidates than the free surface")

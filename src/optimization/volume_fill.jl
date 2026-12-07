@@ -3,8 +3,6 @@
 # probe, (2) v = 1 nodes move onto their match and v = 0 nodes keep the prediction, (3) nodes in between are
 # filled by diffusing the displacement, (4) the interior follows; then the guard against inside-out elements.
 
-# v of a node with surface near it but no gated match: a label only, the diffusion places it.
-const _IN_BETWEEN = 0.5
 # [mm] how far behind a probe sample's tangent plane a point must be to count as inside
 const _INSIDE_TOL = 1e-9
 
@@ -15,41 +13,20 @@ function _onto_plane(x::AbstractVector, c::AbstractVector, n::AbstractVector)
 end
 
 """
-    _corridor_visibility(x, n̂, points, normals, width, cap, partial_patch, min_cos) -> (v, u_obs)
+    _corridor_visibility(x, n̂, points, normals, width, reach, partial_patch, min_cos) -> (v, u_obs)
 
-The camera part of step 1. For each node (columns of `x`, unit outward normals `n̂`) the observed points in
-its corridor x ± t n̂ (|t| ≤ `cap`, at most `width` off the line); of those whose normal faces the same way
-as n̂ (one facing away is the far side; NaN normals are skipped), the one with the smallest |t| is the
-node's crossing. It gives v = 1 and `u_obs` onto the plane through it when the normals agree (cos ≥
-`min_cos`), else in between. Without one, any point inside the partial patch (a cube of edge `partial_patch`
-centred on the node) makes the node in between (partly observed); otherwise v = 0 and `u_obs` stays 0.
+The camera part of step 1: [`_match_along_normal`](@ref), the node-to-surface matching the estimation cost
+([`NormalSearchCost`](@ref)) uses too, and for a matched node (v = 1) `u_obs` onto the plane through its
+crossing; `u_obs` stays 0 elsewhere.
 """
 function _corridor_visibility(x::AbstractMatrix{Float64}, n̂::AbstractMatrix{Float64},
                               points::AbstractMatrix{Float64}, normals::AbstractMatrix{Float64},
-                              width::Real, cap::Real, partial_patch::Real, min_cos::Real)
-    v, u_obs = zeros(size(x, 2)), zeros(3, size(x, 2))
-    size(points, 2) == 0 && return v, u_obs
-    tree = KDTree(points)
-    half = partial_patch / 2
-    # one ball holds both the corridor and the partial patch
-    radius = max(hypot(cap, width), half * sqrt(3))
-    for i in axes(x, 2)
-        best, best_t, near = 0, Inf, false
-        for j in inrange(tree, x[:, i], radius)
-            δx, δy, δz = points[1, j] - x[1, i], points[2, j] - x[2, i], points[3, j] - x[3, i]
-            near |= max(abs(δx), abs(δy), abs(δz)) <= half
-            t = n̂[1, i] * δx + n̂[2, i] * δy + n̂[3, i] * δz
-            (abs(t) <= cap && abs(t) < best_t) || continue
-            δx^2 + δy^2 + δz^2 - t^2 <= width^2 || continue             # lateral distance
-            n̂[1, i] * normals[1, j] + n̂[2, i] * normals[2, j] + n̂[3, i] * normals[3, j] > 0 || continue
-            best, best_t = j, abs(t)
-        end
-        if best > 0 && _normals_agree(view(n̂, :, i), view(normals, :, best), min_cos)
-            v[i] = 1.0
-            u_obs[:, i] = _onto_plane(view(x, :, i), view(points, :, best), view(normals, :, best))
-        elseif best > 0 || near
-            v[i] = _IN_BETWEEN
-        end
+                              width::Real, reach::Real, partial_patch::Real, min_cos::Real)
+    (; matched, v) = _match_along_normal(x, n̂, points, normals; reach, width, min_cos, partial_patch)
+    u_obs = zeros(3, size(x, 2))
+    for i in findall(>(0), matched)
+        j = matched[i]
+        u_obs[:, i] = _onto_plane(view(x, :, i), view(points, :, j), view(normals, :, j))
     end
     return v, u_obs
 end
@@ -69,27 +46,29 @@ function _assign!(v, u_obs, idx, m, x, points, normals)
 end
 
 """
-    _visibility(cost, x, n̂, field, probe, cap, partial_patch) -> (v, u_obs)
+    _visibility(gate, match, x, n̂, field, probe, partial_patch) -> (v, u_obs)
 
 Step 1 of the fill: v and target of each candidate node (columns of `x`, outward normals `n̂`) against the
-field's zero crossings by [`_corridor_visibility`](@ref) (corridor width the voxel size, reach `cap`, the
-gate angle of `cost`). Then, when a `probe` is given (`(; points, normals)` in the world frame, normals
-outward; only while in contact), for the nodes the cameras did not match: inside the probe → v = 1 onto its
-surface; otherwise the patch test of `cost` against the probe surface. v is 1 (`u_obs` its target),
-`_IN_BETWEEN` or 0 (`u_obs` stays 0).
+field's zero crossings by [`_corridor_visibility`](@ref) with the reach and angle of `match` (the estimation
+cost's [`NormalSearchCost`](@ref)) and the voxel size as the corridor's width. Then, when a `probe` is given
+(`(; points, normals)` in the world frame, normals outward; only while in contact), for the nodes the cameras
+did not match: inside the probe → v = 1 onto its surface; otherwise the patch test of `gate` against the probe
+surface. v is 1 (`u_obs` its target), `_IN_BETWEEN` or 0 (`u_obs` stays 0).
 """
-_visibility(cost::GatedClosestPointCost, x::AbstractMatrix{Float64}, n̂::AbstractMatrix{Float64}, field,
-            probe, cap::Real, partial_patch::Real) =
-    _visibility_at(cost, x, n̂, zero_crossings(field.phi, field.grid)..., field.grid.delta, probe, cap,
-                   partial_patch)
+_visibility(gate::GatedClosestPointCost, match::NormalSearchCost, x::AbstractMatrix{Float64},
+            n̂::AbstractMatrix{Float64}, field, probe, partial_patch::Real) =
+    _visibility_at(gate, match, x, n̂, zero_crossings(field.phi, field.grid)..., field.grid.delta, probe,
+                   match.reach, partial_patch)
 
-# `_visibility` on crossings found before (`width` the corridor's: the voxel size).
-function _visibility_at(cost::GatedClosestPointCost, x::AbstractMatrix{Float64}, n̂::AbstractMatrix{Float64},
-                        crossings::AbstractMatrix{Float64}, crossing_normals::AbstractMatrix{Float64},
-                        width::Real, probe, cap::Real, partial_patch::Real)
-    v, u_obs = _corridor_visibility(x, n̂, crossings, crossing_normals, width, cap, partial_patch,
-                                    cosd(cost.max_angle_deg))
-    return _probe_matches!(v, u_obs, cost, x, n̂, probe)
+# `_visibility` on crossings found before (`width` the corridor's: the voxel size; `reach` may be shorter than
+# `match.reach`, as for the curved edges).
+function _visibility_at(gate::GatedClosestPointCost, match::NormalSearchCost, x::AbstractMatrix{Float64},
+                        n̂::AbstractMatrix{Float64}, crossings::AbstractMatrix{Float64},
+                        crossing_normals::AbstractMatrix{Float64}, width::Real, probe, reach::Real,
+                        partial_patch::Real)
+    v, u_obs = _corridor_visibility(x, n̂, crossings, crossing_normals, width, reach, partial_patch,
+                                    cosd(match.max_angle_deg))
+    return _probe_matches!(v, u_obs, gate, x, n̂, probe)
 end
 
 # The probe part of step 1, in place: the nodes the cameras left open (v < 1) against the probe, if any.
@@ -490,36 +469,37 @@ function _guarded_interior(X::Matrix{Float64}, IEN::AbstractMatrix{Int}, nodes::
 end
 
 """
-    volume_update!(mdl::LinearElasticity, field; gate, nodes, probe=nothing, contact=false, cap=10.0,
+    volume_update!(mdl::LinearElasticity, field; gate, match, nodes, probe=nothing, contact=false,
                    partial_patch=10.0, interior=:elastic, β_table=0.0, guard=true, quality_floor=0.1,
                    guard_rounds=8, edges=:matched, curve_floor=0.1, stick=nothing)
                    -> (; u, nodes, v, guard, curve, stick)
 
 Volume update of a window start with hole filling (owner's four steps, spec
 `claud_docs/specs/2026-12-01-occlusion-fill-design.md`): (1) each candidate node gets a visibility v from the
-field's zero crossings along its normal (1: the nearest same-facing crossing within `cap` passes the normal
-gate of `gate`; in between: it fails the gate, or there is none but surface lies within the partial patch; 0:
-nothing measured); while `contact`, a node the cameras did not match is matched to the probe (v = 1 when
-inside it, else the patch test of `gate`); (2) v = 1 nodes move onto the plane through their match, v = 0
-nodes keep the FE prediction; (3) in-between nodes take the mean displacement of their neighbours (one sparse
-solve), and, while `contact`, nodes that end inside the probe are pushed onto it; (4) the interior follows.
-Table nodes (`IEN_bottom`) keep u_z = 0. With `guard`, moves that turn an element inside out or take it below
-the quality floor are straightened, halved or undone (`_guarded_interior`). The estimation cost is not
-affected: it pairs only gated camera matches.
+field's zero crossings along its normal, the estimation cost's matching (`match`; 1: the nearest same-facing
+crossing within its reach passes its normal gate; in between: it fails the gate, or there is none but surface
+lies within the partial patch; 0: nothing measured); while `contact`, a node the cameras did not match is
+matched to the probe (v = 1 when inside it, else the patch test of `gate`); (2) v = 1 nodes move onto the
+plane through their match, v = 0 nodes keep the FE prediction; (3) in-between nodes take the mean displacement
+of their neighbours (one sparse solve), and, while `contact`, nodes that end inside the probe are pushed onto
+it; (4) the interior follows. Table nodes (`IEN_bottom`) keep u_z = 0. With `guard`, moves that turn an
+element inside out or take it below the quality floor are straightened, halved or undone
+(`_guarded_interior`). The estimation cost ([`NormalSearchCost`](@ref)) pairs only the cameras' matches of
+step 1, never the filled nodes.
 
 # Arguments
 - `mdl::LinearElasticity`: Model at its window-start geometry; its mesh is moved (`NodeList` replaced).
 - `field`: Perception's field, anything with `phi` and `grid` (e.g. `(; phi, grid)`), mm.
-- `gate::GatedClosestPointCost`: Normal gate (and the patch of the probe's patch test), shared with the
-  estimation cost.
+- `gate::GatedClosestPointCost`: The probe's patch test (patch and angle); used only with the probe.
+- `match::NormalSearchCost`: The search along each node's normal for the cameras' crossings (`reach`,
+  `max_angle_deg`), the same object the estimation cost is given, so the fill and the fit pair a node alike.
+  The corridor is one voxel wide (`field.grid.delta`); `match.width` is not used here.
 - `nodes::AbstractVector{Int}`: Candidate nodes; default the mesh's free surface (`IEN_free`, observed
   meshes). Duplicates are ignored.
 - `probe`: `nothing` or `(; points, normals, pose)`: probe surface samples and outward normals (3 × P, probe
   frame, mm) and the pose (4 × 4, probe → world, mm). A pose with NaN (untracked) leaves the probe out.
 - `contact::Bool`: The step's contact flag (|F| above perception's threshold); without it the probe is not
   used at all, so a node the prediction put inside it stays there.
-- `cap::Real`: `[not decided]` Reach of the search along the node normal, in mm (> 0). The search corridor
-  is one voxel wide.
 - `partial_patch::Real`: `[not decided]` Edge of the cube, centred on a node with no crossing along its
   normal, in which any crossing makes the node in between, in mm; 0 turns it off.
 - `interior::Symbol`: `:elastic` (the pseudo-elastic solve of `volume_update!(mdl, nodes, normals, d)` with
@@ -571,16 +551,15 @@ affected: it pairs only gated camera matches.
 - `stick`: `nothing` without `stick`, else `(; held, released, moved_max)`: the nodes held after the step, the
   nodes let go in it, and the rule's largest move in mm (0 when it moved none).
 """
-function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCost,
+function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCost, match::NormalSearchCost,
                         nodes::AbstractVector{Int}=_free_surface_nodes(mdl.mesh), probe=nothing,
-                        contact::Bool=false, cap::Real=10.0, partial_patch::Real=10.0,
+                        contact::Bool=false, partial_patch::Real=10.0,
                         interior::Symbol=:elastic, β_table::Real=0.0, guard::Bool=true,
                         quality_floor::Real=0.1, guard_rounds::Int=8, edges::Symbol=:matched,
                         curve_floor::Real=0.1, stick::Union{Nothing,StickState}=nothing)
     interior in (:poisson, :elastic) ||
         throw(ArgumentError("interior must be :poisson or :elastic, got $interior"))
     isempty(nodes) && throw(ArgumentError("no candidate nodes"))
-    cap > 0 || throw(ArgumentError("cap must be positive, got $cap"))
     partial_patch >= 0 || throw(ArgumentError("partial_patch must not be negative, got $partial_patch"))
     edges in (:matched, :straight, :curved) ||
         throw(ArgumentError("edges must be :matched, :straight or :curved, got $edges"))
@@ -612,8 +591,8 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
     probe_world = contact ? _probe_in_world(probe) : nothing
     crossings, crossing_normals = zero_crossings(field.phi, field.grid)
     n̂ = _boundary_normals(mesh, X, nodes[matched])
-    v_matched, u_obs = _corridor_visibility(x, n̂, crossings, crossing_normals, field.grid.delta, cap,
-                                            partial_patch, cosd(gate.max_angle_deg))
+    v_matched, u_obs = _corridor_visibility(x, n̂, crossings, crossing_normals, field.grid.delta, match.reach,
+                                            partial_patch, cosd(match.max_angle_deg))
     seen = v_matched .== 1                                   # the cameras' matches
     if !isnothing(stick)
         # the sticking rule: after the cameras, before the probe; the pose counts with contact on or off
@@ -651,7 +630,7 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
     if edges == :curved
         Y = X + u
         mids = [a for a in nodes if haskey(chords, a)]
-        (; Δ, curved) = _surface_curving(gate, mesh, Y, mids, chords, crossings, crossing_normals,
+        (; Δ, curved) = _surface_curving(gate, match, mesh, Y, mids, chords, crossings, crossing_normals,
                                          field.grid.delta, probe_world)
         # a mid-node with no match keeps its offset from its chord, as a corner with no match keeps its place
         # (owner, 2026-12-03: on the chord it stepped up to 0.46 mm with no press)

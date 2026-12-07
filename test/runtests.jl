@@ -19,6 +19,7 @@ using Aqua
     include("fit_model_3d_test.jl")
     include("volume_correspondences_test.jl")
     include("node_normals_test.jl")
+    include("node_surface_matching_test.jl")
     include("volume_fill_test.jl")
     include("write_scene_test.jl")
 end

@@ -16,7 +16,8 @@ function sphere_samples(centre, r; n=2000)
 end
 
 @testset "volume fill" begin
-    gate = GatedClosestPointCost(; patch=5.0, max_angle_deg=5.0)
+    gate = GatedClosestPointCost(; patch=5.0, max_angle_deg=5.0)          # the probe's patch test
+    match = NormalSearchCost(; reach=10.0, max_angle_deg=5.0)             # the search along the normal
     λ, μ = lame_parameters(1.0, 0.3)
     cylinder() = meshgrid_cylinder(25.0, 40.0; element_shape=:Hex, basis_order=2, ne=3)
     side_of(X) = findall(hypot.(X[1, :], X[2, :]) .> 25.0 - 1e-6)
@@ -31,7 +32,8 @@ end
     function visibility(mesh, nodes, field; probe=nothing, cap=10.0, partial_patch=10.0)
         X = mesh.NodeList
         n̂ = smearFEM._boundary_normals(mesh, X, nodes)
-        return smearFEM._visibility(gate, X[:, nodes], n̂, field, probe, cap, partial_patch)
+        return smearFEM._visibility(gate, NormalSearchCost(; reach=cap, max_angle_deg=5.0), X[:, nodes], n̂,
+                                    field, probe, partial_patch)
     end
     radial_move(X, nodes, u) =
         vec(sum(u[1:2, :] .* (X[1:2, nodes] ./ hypot.(X[1, nodes], X[2, nodes])'); dims=1))
@@ -265,9 +267,9 @@ end
                 mdl = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ)
                 nodes = free_of(mdl.mesh.NodeList)
                 V0 = volume(mdl.mesh)
-                r = volume_update!(mdl, f; gate, nodes, interior, guard=false)
+                r = volume_update!(mdl, f; gate, match, nodes, interior, guard=false)
                 again = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ)
-                t = @elapsed volume_update!(again, f; gate, nodes, interior, guard=false)
+                t = @elapsed volume_update!(again, f; gate, match, nodes, interior, guard=false)
                 results[interior] = (; r..., q=min_quality(mdl.mesh), dV=volume(mdl.mesh) / V0 - 1, t)
                 @test mdl.mesh.NodeList ≈ cylinder().NodeList + r.u
             end
@@ -285,8 +287,8 @@ end
             f = field_closed(; hidden=(x, y, z) -> hypot(x, y) < 12.0)
             local_probe = sphere_samples([0.0, 0.0, 0.0], 15.0)
             run(probe; contact=true) = (mdl = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ);
-                                        volume_update!(mdl, f; gate, nodes=free_of(mdl.mesh.NodeList), probe,
-                                                       contact, guard=false))
+                                        volume_update!(mdl, f; gate, match, nodes=free_of(mdl.mesh.NodeList),
+                                                       probe, contact, guard=false))
             none = run(nothing)
             untracked = run((; local_probe..., pose=fill(NaN, 4, 4)))
             @test untracked.u == none.u && untracked.v == none.v
@@ -303,19 +305,21 @@ end
         @testset "candidate nodes and arguments" begin
             mdl = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ)
             f = field_r(25.5)
-            @test_throws ArgumentError volume_update!(mdl, f; gate, guard=false)   # no IEN_free on this mesh
+            # no IEN_free on this mesh
+            @test_throws ArgumentError volume_update!(mdl, f; gate, match, guard=false)
             nodes = free_of(mdl.mesh.NodeList)
             model() = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ)
-            a = volume_update!(model(), f; gate, nodes, guard=false)
-            b = volume_update!(model(), f; gate, nodes=vcat(nodes, nodes[1:5]), guard=false)
+            a = volume_update!(model(), f; gate, match, nodes, guard=false)
+            b = volume_update!(model(), f; gate, match, nodes=vcat(nodes, nodes[1:5]), guard=false)
             @test a.u == b.u && a.nodes == b.nodes
             # the interior is the quasi-elastic solve by default (owner: Poisson later)
-            @test a.u == volume_update!(model(), f; gate, nodes, interior=:elastic, guard=false).u
-            @test a.u != volume_update!(model(), f; gate, nodes, interior=:poisson, guard=false).u
-            @test_throws ArgumentError volume_update!(mdl, f; gate, nodes, interior=:other, guard=false)
-            @test_throws ArgumentError volume_update!(mdl, f; gate, nodes=Int[], guard=false)
-            @test_throws ArgumentError volume_update!(mdl, f; gate, nodes, cap=0.0, guard=false)
-            @test_throws ArgumentError volume_update!(mdl, f; gate, nodes, partial_patch=-1.0,
+            @test a.u == volume_update!(model(), f; gate, match, nodes, interior=:elastic, guard=false).u
+            @test a.u != volume_update!(model(), f; gate, match, nodes, interior=:poisson, guard=false).u
+            @test_throws ArgumentError volume_update!(mdl, f; gate, match, nodes, interior=:other,
+                                                       guard=false)
+            @test_throws ArgumentError volume_update!(mdl, f; gate, match, nodes=Int[], guard=false)
+            @test_throws ArgumentError NormalSearchCost(; reach=0.0, max_angle_deg=5.0)     # was cap=0.0
+            @test_throws ArgumentError volume_update!(mdl, f; gate, match, nodes, partial_patch=-1.0,
                                                        guard=false)
         end
 
@@ -324,7 +328,7 @@ end
                                 (32.0, 32.0, 46.0), 1.0)
             mesh = mesh_from_field(closed.phi, closed.grid; table_z=0.0, elem_size=6.0)
             mdl = LinearElasticity(mesh=mesh, λ=λ, μ=μ)
-            r = volume_update!(mdl, field_r(26.0); gate)
+            r = volume_update!(mdl, field_r(26.0); gate, match)
             @test sort(r.nodes) == sort(unique(vec(mesh.IEN_free)))
             @test min_quality(mdl.mesh) > 0
             X0 = mesh.initial_state
@@ -473,7 +477,7 @@ end
         @testset "a field the guard never needs: guard=true gives guard=false's result" begin
             out = test_field((x, y, z) -> max(hypot(x, y) - 26.0, z - 41.0), (-33.0, -33.0, -3.0),
                              (33.0, 33.0, 47.0), 0.5)
-            fill_with(guard) = volume_update!(model(), out; gate, guard)
+            fill_with(guard) = volume_update!(model(), out; gate, match, guard)
             a, b = fill_with(true), fill_with(false)
             @test isempty(a.guard.acted) && a.guard.rounds == 0 && isnothing(b.guard)
             @test a.u == b.u && a.v == b.v && count(==(1.0), a.v) > length(a.v) / 2
@@ -491,12 +495,12 @@ end
 
         @testset "the guard's arguments" begin
             hex = LinearElasticity(mesh=cylinder(), λ=λ, μ=μ)
-            on_hex() = volume_update!(hex, field_r(25.5); gate, nodes=side_of(hex.mesh.NodeList))
+            on_hex() = volume_update!(hex, field_r(25.5); gate, match, nodes=side_of(hex.mesh.NodeList))
             @test_throws ArgumentError on_hex()
             @test_throws r"Tet2" on_hex()
-            @test_throws ArgumentError volume_update!(model(), field_r(25.5); gate, quality_floor=1.0)
-            @test_throws ArgumentError volume_update!(model(), field_r(25.5); gate, quality_floor=-0.1)
-            @test_throws ArgumentError volume_update!(model(), field_r(25.5); gate, guard_rounds=-1)
+            @test_throws ArgumentError volume_update!(model(), field_r(25.5); gate, match, quality_floor=1.0)
+            @test_throws ArgumentError volume_update!(model(), field_r(25.5); gate, match, quality_floor=-0.1)
+            @test_throws ArgumentError volume_update!(model(), field_r(25.5); gate, match, guard_rounds=-1)
         end
 
         @testset "_element_quality!: both checks in one pass, as mesh_quality" begin
@@ -576,8 +580,9 @@ end
                                                    15.0 - norm([x, y, z] - [0.0, 0.0, 50.0])),
                                   (-32.0, -32.0, -3.0), (32.0, 32.0, 46.0), 0.5)
                 wide = GatedClosestPointCost(; patch=5.0, max_angle_deg=30.0)
-                a = volume_update!(model(), dent; gate=wide, edges=:straight)
-                b = volume_update!(model(), dent; gate=wide)
+                wide_match = NormalSearchCost(; reach=10.0, max_angle_deg=30.0)
+                a = volume_update!(model(), dent; gate=wide, match=wide_match, edges=:straight)
+                b = volume_update!(model(), dent; gate=wide, match=wide_match)
                 @test smearFEM._surface_edges(IEN, nodes) == surface_edges
                 @test off_chord(X + a.u) < 1e-12
                 @test off_chord(X + a.u, all_edges) < 1e-12    # the inside edges too
@@ -631,9 +636,9 @@ end
 
             @testset "a candidate mid-node without both corners: ArgumentError" begin
                 some = setdiff(nodes, top_corners[1:1])
-                @test_throws ArgumentError volume_update!(model(), field_r(25.5); gate, nodes=some,
+                @test_throws ArgumentError volume_update!(model(), field_r(25.5); gate, match, nodes=some,
                                                           edges=:straight)
-                @test size(volume_update!(model(), field_r(25.5); gate, nodes=some).u) == size(X)
+                @test size(volume_update!(model(), field_r(25.5); gate, match, nodes=some).u) == size(X)
             end
         end
 
@@ -646,6 +651,7 @@ end
                                                15.0 - norm([x, y, z] - [0.0, 0.0, 50.0])),
                               (-32.0, -32.0, -3.0), (32.0, 32.0, 46.0), 0.5)
             wide = GatedClosestPointCost(; patch=5.0, max_angle_deg=30.0)
+            wide_match = NormalSearchCost(; reach=10.0, max_angle_deg=30.0)
             # an element's smallest Bézier coefficient of det J at Y over its det J at Ys (all edges straight)
             straight_det(Ys, e) = o * smearFEM._jacobian_det_norm(Ys, IEN, e, Gs[1])[1]
             ratio(Y, Ys, e) = minimum(o .* smearFEM._det_bezier(Y[:, IEN[:, e]])) / straight_det(Ys, e)
@@ -685,7 +691,7 @@ end
             @testset "curved onto the observed surface, no step the frame after" begin
                 f = field_closed()                          # the cylinder the mesh was made from, Δ 0.5
                 mdl = model()
-                r1 = volume_update!(mdl, f; gate, edges=:curved)
+                r1 = volume_update!(mdl, f; gate, match, edges=:curved)
                 Y1 = mdl.mesh.NodeList
                 to_surface(a) = abs(max(hypot(Y1[1, a], Y1[2, a]) - 25.0, Y1[3, a] - 40.0))
                 seen = [a for (k, a) in enumerate(r1.nodes) if a in surface_mids && r1.v[k] == 1]
@@ -694,7 +700,7 @@ end
                 # they were curved: the chords cut the side by up to ~0.3 mm
                 @test maximum(norm(r1.curve.offsets[:, a]) for a in seen) > 0.1
                 @test isempty(r1.curve.acted)
-                r2 = volume_update!(mdl, f; gate, edges=:curved)
+                r2 = volume_update!(mdl, f; gate, match, edges=:curved)
                 @test maximum(norm, eachcol(r2.u)) < 0.05
             end
 
@@ -712,7 +718,7 @@ end
                 end
                 offset(Y, m) = Y[:, m] - (Y[:, edge_of[m][1]] + Y[:, edge_of[m][2]]) / 2
                 hidden = field_closed(; hidden=(x, y, z) -> y > 10.0)
-                r = volume_update!(model(Y0), hidden; gate, edges=:curved)
+                r = volume_update!(model(Y0), hidden; gate, match, edges=:curved)
                 k = Dict(a => i for (i, a) in enumerate(r.nodes))
                 unmatched = [m for m in surface_mids if isnan(r.v[k[m]])]
                 # far on the hidden side: their corners unmatched too (v = 0), so nothing there may move
@@ -724,8 +730,8 @@ end
             end
 
             @testset "the limiter on a crease: every element above the floor" begin
-                s = volume_update!(model(), dent; gate=wide, edges=:straight)
-                c = volume_update!(model(), dent; gate=wide, edges=:curved)
+                s = volume_update!(model(), dent; gate=wide, match=wide_match, edges=:straight)
+                c = volume_update!(model(), dent; gate=wide, match=wide_match, edges=:curved)
                 Ys = X + s.u
                 @test all(e -> straight_det(Ys, e) > 0, axes(IEN, 2))
                 # full curving takes elements at the dent's rim below the floor ...
@@ -780,8 +786,8 @@ end
             end
 
             @testset "step 2 moves no corner; the inside mid-nodes follow the curving" begin
-                s = volume_update!(model(), dent; gate=wide, edges=:straight)
-                c = volume_update!(model(), dent; gate=wide, edges=:curved)
+                s = volume_update!(model(), dent; gate=wide, match=wide_match, edges=:straight)
+                c = volume_update!(model(), dent; gate=wide, match=wide_match, edges=:curved)
                 @test c.u[:, corners] == s.u[:, corners] && c.guard == s.guard
                 @test maximum(abs.(c.u - s.u)) > 0.01         # the mid-nodes curved
                 inside_mids = setdiff(unique(vec(IEN[5:10, :])), nodes)
@@ -793,7 +799,7 @@ end
                 f = field_closed(; hidden=(x, y, z) -> hypot(x, y) < 12.0)
                 pose = [1.0 0 0 0; 0 1 0 0; 0 0 1 52; 0 0 0 1]
                 probe = (; sphere_samples([0.0, 0.0, 0.0], 15.0)..., pose)
-                press(edges) = volume_update!(model(), f; gate, probe, contact=true, edges)
+                press(edges) = volume_update!(model(), f; gate, match, probe, contact=true, edges)
                 s, c = press(:straight), press(:curved)
                 world = smearFEM._probe_in_world(probe)
                 in_probe(u) = smearFEM._inside_probe(world, X[:, surface_mids] + u[:, surface_mids]).inside
@@ -804,7 +810,7 @@ end
 
             @testset "the arguments" begin
                 f = field_r(25.5)
-                run(; kwargs...) = volume_update!(model(), f; gate, kwargs...)
+                run(; kwargs...) = volume_update!(model(), f; gate, match, kwargs...)
                 @test_throws ArgumentError("edges must be :matched, :straight or :curved, got other") run(
                     edges=:other)
                 for floor in (0.0, 1.0)
@@ -815,14 +821,14 @@ end
 
             @testset "the default :matched is today's fill" begin
                 n̂ = smearFEM._boundary_normals(mesh0, X, nodes)
-                v, u_obs = smearFEM._visibility(wide, X[:, nodes], n̂, dent, nothing, 10.0, 10.0)
+                v, u_obs = smearFEM._visibility(wide, wide_match, X[:, nodes], n̂, dent, nothing, 10.0)
                 u_surface, v = smearFEM._fill(smearFEM._surface_neighbours(mesh0, nodes), v, u_obs, X[:, nodes],
                                               nothing)
                 today = smearFEM._guarded_interior(X, IEN, nodes, u_surface, solver(), Gq; quality_floor=0.1,
                                                    rounds=8)
-                r = volume_update!(model(), dent; gate=wide)
+                r = volume_update!(model(), dent; gate=wide, match=wide_match)
                 @test r.u == today.u && r.v == v && r.guard == today.guard && isnothing(r.curve)
-                @test volume_update!(model(), dent; gate=wide, edges=:matched).u == r.u
+                @test volume_update!(model(), dent; gate=wide, match=wide_match, edges=:matched).u == r.u
             end
         end
     end
@@ -838,7 +844,7 @@ end
         nodes = free_of(X0)
         k = findfirst(i -> norm(X0[:, i] - [0.0, 0.0, 40.0]) < 1e-9, axes(X0, 2))      # the top centre
         step!(mdl, z, contact; field=hidden_top, stick=nothing) =
-            volume_update!(mdl, field; gate, nodes, probe=at(z), contact, guard=false, stick)
+            volume_update!(mdl, field; gate, match, nodes, probe=at(z), contact, guard=false, stick)
         # 3 mm in, then out in three steps; contact while the sphere (bottom at z - 15) is in the top
         path = [(52.0, true), (53.0, true), (54.0, true), (55.5, false)]
         function press(; stick=StickState(), fields=fill(hidden_top, length(path)), heights=first.(path))
@@ -943,7 +949,7 @@ end
             mdl = LinearElasticity(mesh=deepcopy(mesh0), λ=λ, μ=μ)
             ever = falses(mesh0.nNodes)
             for (z, contact) in [path; (70.0, false)]
-                volume_update!(mdl, hidden; gate, probe=at(z), contact, edges=:straight, stick=s)
+                volume_update!(mdl, hidden; gate, match, probe=at(z), contact, edges=:straight, stick=s)
                 isempty(s.held) || (ever .|= s.held)
             end
             Y, corners = mdl.mesh.NodeList, unique(vec(mesh0.IEN[1:4, :]))

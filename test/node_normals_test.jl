@@ -81,7 +81,8 @@ worst_angle(n̂, truth) = maximum(angle_deg(n̂[:, k], truth[:, k]) for k in axe
         mesh.NodeList = perturbed(mesh.NodeList, boundary_nodes(mesh.NodeList), 0.05)
         X = mesh.NodeList
         free = findall(on_top(X) .| on_side(X))
-        r = volume_update!(LinearElasticity(mesh=mesh, λ=λ, μ=μ), own; gate, nodes=free)
+        match = NormalSearchCost(; reach=10.0, max_angle_deg=5.0)
+        r = volume_update!(LinearElasticity(mesh=mesh, λ=λ, μ=μ), own; gate, match, nodes=free)
         moved = maximum(norm.(eachcol(r.u[:, free])))
         @info "fill on its own surface: largest move $(round(moved, digits=3)) mm"
         @test moved < Δ
