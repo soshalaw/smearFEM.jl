@@ -2699,3 +2699,33 @@ i7-11800H (8 cores / 16 threads, 24 MB cache).
 - **Read:** the change is geometrically the intended graph and the measured surface and quality do not degrade;
   the two `:matched` nodes are in the occluded (made-up) top-rim region, so the difference is a fill branch, not a
   measured error. Watch it in the robustness gate. Committed 2026-12-07 (owner D0; volume_fill + node_normals tests 301/301).
+
+## 2026-12-07 — The estimation cost uses the fill's node-to-surface matching (Claude Code)
+
+- **Owner:** "the node to surface matching approach should be the one used for the cost function as well."
+  Plan approved 11:02 with D0 (commit the free-face graph first: 6a90d60), D1 new cost type, D2 the fill takes the same
+  object, D3 reach 10 mm / 5° [not decided]. Plan page https://claude.ai/artifact/HuSiaj7us18LY58Fq9Sm9P.
+- **Built (5162e43, not pushed/merged):** `_match_along_normal(x, n̂, points, normals; reach, width, min_cos,
+  partial_patch=0)` -> `(; matched, v)` in `src/optimization/node_surface_matching.jl` (the old body of
+  `_corridor_visibility`, unchanged; `_IN_BETWEEN` moved there). `_corridor_visibility` is a wrapper adding u_obs.
+  `NormalSearchCost(; reach, max_angle_deg, width=nothing)` (cost_functions.jl, exported): pairs = matched nodes,
+  residual/Jacobian = the gated cost's (shared `_plane_residuals`). Width: a field frame's voxel size
+  (`_observed_frame` keeps `width=grid.delta`), else `cost.width`, else ArgumentError. Sim normals normalised in
+  the cost. `volume_update!(...; gate, match::NormalSearchCost)`: `cap` removed (reach > 0 checked by the type),
+  the camera search reads `match.reach`/`match.max_angle_deg`, the corridor width is always `field.grid.delta`;
+  `gate` only for the probe's patch test. `_visibility(gate, match, x, n̂, field, probe, partial_patch)`,
+  `_visibility_at(..., reach, partial_patch)`, `_surface_curving(gate, match, ...)`. render_fill.jl `MATCH` const.
+- **T1:** fill results bit-identical: 18 cases (angle/reach 5°/10, 30°/10, 30°/4 × edges × contact on/off) on the
+  8 mm observed Tet10 cylinder with the dent field, old tree (git archive 6a90d60) vs new, max |Δu| = 0.
+- **Tests:** node_surface_matching_test.jl (new, in runtests); cost_functions_test.jl "NormalSearchCost"
+  (cylinder residuals within 0.01 mm of δ, Jacobian rows, FD gradient on the sphere, the rim case: the patch's
+  nearest crossing is the top face, the normal search pairs the side); fit_model_3d_test.jl T5.
+  `Pkg.test()` 98 609 pass, 9 fail: Aqua stale deps + the 4 known gated fit_model_3d assertions + the same 4 with
+  NormalSearchCost. T5 fails as the gated cost does: η 84.3/82.5, β 6329/6244 (gated 87.7/85.5, 6596/6046;
+  truth 100/100); kept pairs 2139 vs 2135 of 2448 (occluded 1403 vs 1399). So the pairing is not what breaks
+  these fits; cause not traced.
+- **Gotcha:** a nested @testset that assigns a name the enclosing testset uses (`obs`, `sim` in
+  cost_functions_test.jl) overwrites it for later testsets (the outlier testset broke); use distinct names.
+- **Open, for the owner:** R4 from the plan review (pre-existing): `_fit_model_GN` keeps the first iteration's
+  frame count; a trial step that loses every pair of a frame -> BoundsError, a frame that gains pairs is
+  under-normalised. docs/volume_fill.tex still says "the estimation cost is unchanged" (Remarks): out of date.
