@@ -2,7 +2,7 @@
 # v from the search along the node normal and, in contact, the probe; diffusion of the displacement, probe
 # push-out, interior solve.
 
-using smearFEM, LinearAlgebra, Random, Test
+using smearFEM, LinearAlgebra, Random, Statistics, Test
 include("field_helpers.jl")
 
 # n points spread evenly over a sphere (Fibonacci lattice) and their outward normals
@@ -181,7 +181,7 @@ end
         function fill(mesh, nodes, field; probe=nothing)
             X = mesh.NodeList
             v, u_obs = visibility(mesh, nodes, field; probe)
-            nbrs = smearFEM._surface_neighbours(mesh.IEN, nodes)
+            nbrs = smearFEM._surface_neighbours(mesh, nodes)
             u, v = smearFEM._fill(nbrs, v, u_obs, X[:, nodes], probe)
             return u, v, nbrs
         end
@@ -206,7 +206,7 @@ end
                                (35.0, 35.0, 47.0), 0.5)
             v0, _ = visibility(mesh, top, plane)
             @test all(v0 .== 0.5)
-            u, v = @test_logs (:warn, r"held") smearFEM._fill(smearFEM._surface_neighbours(mesh.IEN, top), v0,
+            u, v = @test_logs (:warn, r"held") smearFEM._fill(smearFEM._surface_neighbours(mesh, top), v0,
                                                               zeros(3, length(top)), X[:, top], nothing)
             @test all(iszero, u) && all(v .== 0)
         end
@@ -225,7 +225,7 @@ end
             @test v[k] == 1 && abs(norm(x_new[:, k] - centre) - 15.0) < 0.05
             # the push-out on its own: step 1 without the probe leaves nodes inside, the rounds move them out
             v1, u_obs1 = visibility(mesh, nodes, f)
-            nbrs = smearFEM._surface_neighbours(mesh.IEN, nodes)
+            nbrs = smearFEM._surface_neighbours(mesh, nodes)
             @test any(smearFEM._inside_probe(probe, X[:, nodes]).inside .& (v1 .< 1))
             u2, _ = smearFEM._fill(nbrs, v1, u_obs1, X[:, nodes], probe)
             @test !any(smearFEM._inside_probe(probe, X[:, nodes] + u2).inside)
@@ -332,6 +332,68 @@ end
             # marching cubes puts the nodes up to ~0.3 mm off r 25
             @test !isempty(side) && maximum(abs.(radial_move(X0, side, r.u[:, side]) .- 1.0)) < 0.4
         end
+    end
+
+    @testset "surface neighbours follow the free faces (Tet10)" begin
+        closed = test_field((x, y, z) -> max(hypot(x, y) - 25.0, z - 40.0),
+                            (-32.0, -32.0, -3.0), (32.0, 32.0, 46.0), 1.0)
+        mesh = mesh_from_field(closed.phi, closed.grid; table_z=0.0, elem_size=6.0)
+        X = mesh.NodeList
+        nodes = unique(vec(mesh.IEN_free))
+        n = length(nodes)
+        idx = zeros(Int, maximum(mesh.IEN))
+        idx[nodes] = eachindex(nodes)
+
+        # the neighbours are the candidates sharing a free face
+        expected = [Set{Int}() for _ in nodes]
+        for f in axes(mesh.IEN_free, 2)
+            ks = [idx[a] for a in view(mesh.IEN_free, :, f) if idx[a] > 0]
+            for k in ks, l in ks
+                k == l || push!(expected[k], l)
+            end
+        end
+        nbrs = smearFEM._surface_neighbours(mesh, nodes)
+        @test nbrs == [sort!(collect(s)) for s in expected]
+        # a candidate on no free face (an interior node) keeps the volume-element graph
+        inner = setdiff(1:mesh.nNodes, unique(vec(mesh.IEN_free)))
+        if !isempty(inner)
+            both = vcat(nodes, inner[1])
+            @test smearFEM._surface_neighbours(mesh, both)[end] ==
+                  smearFEM._element_neighbours(mesh.IEN, both)[end]
+        end
+
+        # the volume-element graph links across the rim; the face graph does not
+        elem = smearFEM._element_neighbours(mesh.IEN, nodes)
+        @test any(!(l in nbrs[k]) for k in eachindex(nodes) for l in elem[k])
+
+        # a flat top away from the rim: the two graphs give the same fill
+        A = [0.05 -0.02 0.01; 0.0 0.03 -0.04; 0.02 0.0 0.06]
+        U = A * X
+        r = hypot.(X[1, nodes], X[2, nodes])
+        zmax = maximum(X[3, nodes])
+        top = findall(>=(zmax - 1e-6), X[3, nodes])
+        hole = top[r[top] .< 10.0]
+        v = ones(n)
+        v[hole] .= 0.5
+        u_elem = smearFEM._diffuse(elem, v, U[:, nodes])[1]
+        u_face = smearFEM._diffuse(nbrs, v, U[:, nodes])[1]
+        @test u_face[:, hole] ≈ u_elem[:, hole]
+        @test maximum(norm.(eachcol(u_face[:, hole] - U[:, nodes[hole]]))) < 0.06
+
+        # the top at +1 mm, the side at 0: the rim must not smear the step
+        free = findall((X[3, nodes] .> zmax - 8.0) .& (r .> 20.0))
+        v = ones(n)
+        v[free] .= 0.5
+        u_fixed = zeros(3, n)
+        u_fixed[3, (X[3, nodes] .> zmax - 1e-6) .& (r .<= 20.0)] .= 1.0
+        e = smearFEM._diffuse(elem, v, u_fixed)[1]
+        f = smearFEM._diffuse(nbrs, v, u_fixed)[1]
+        ft = free[X[3, nodes[free]] .> zmax - 1e-6]
+        fs = free[X[3, nodes[free]] .<= zmax - 1e-6]
+        @test mean(f[3, ft]) > mean(e[3, ft]) + 0.02
+        @test mean(f[3, fs]) < mean(e[3, fs]) - 0.05
+        @test mean(f[3, ft]) > mean(f[3, fs])
+        @test maximum(abs, f[3, free]) <= 1.0
     end
 
     @testset "the guard (Tet10)" begin
@@ -754,7 +816,7 @@ end
             @testset "the default :matched is today's fill" begin
                 n̂ = smearFEM._boundary_normals(mesh0, X, nodes)
                 v, u_obs = smearFEM._visibility(wide, X[:, nodes], n̂, dent, nothing, 10.0, 10.0)
-                u_surface, v = smearFEM._fill(smearFEM._surface_neighbours(IEN, nodes), v, u_obs, X[:, nodes],
+                u_surface, v = smearFEM._fill(smearFEM._surface_neighbours(mesh0, nodes), v, u_obs, X[:, nodes],
                                               nothing)
                 today = smearFEM._guarded_interior(X, IEN, nodes, u_surface, solver(), Gq; quality_floor=0.1,
                                                    rounds=8)

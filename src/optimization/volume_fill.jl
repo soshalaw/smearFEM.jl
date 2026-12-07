@@ -108,12 +108,56 @@ function _probe_matches!(v::Vector{Float64}, u_obs::Matrix{Float64}, cost::Gated
 end
 
 """
-    _surface_neighbours(IEN, nodes) -> Vector{Vector{Int}}
+    _surface_neighbours(mesh, nodes) -> Vector{Vector{Int}}
 
-For each candidate node, the other candidates it shares a volume element with (indices into `nodes`). Works
-on any mesh; on a body one element thick it would also link opposite faces.
+For each candidate node, the other candidates it shares a free-surface face with (indices into `nodes`):
+the surface graph, so the fill cannot cross a rim through the interior of a volume element. A mesh without
+free-surface faces (the structured test meshes) falls back to the volume-element graph
+([`_element_neighbours`](@ref)). The free-face graph keeps the face's diagonals (a corner with the
+mid-node of the opposite edge): the mean over a whole face is a local surface average; the diagonals keep
+it symmetric, where the bare edge graph gives a mid-node only its two edge ends. A candidate on no
+free face (an interior node a caller adds) keeps the volume-element graph.
 """
-function _surface_neighbours(IEN::AbstractMatrix{Int}, nodes::AbstractVector{Int})
+function _surface_neighbours(mesh::AbstractMeshgrid, nodes::AbstractVector{Int})
+    faces = hasproperty(mesh, :IEN_free) ? mesh.IEN_free : nothing
+    if isnothing(faces) || isempty(faces) || !all(a -> 1 <= a <= mesh.nNodes, faces)
+        return _element_neighbours(mesh.IEN, nodes)
+    end
+    nbrs, on_face = _face_neighbours(faces, nodes)
+    if !all(on_face)
+        # a caller's node that is on no free face keeps the volume-element graph
+        elem = _element_neighbours(mesh.IEN, nodes)
+        for k in eachindex(nodes)
+            on_face[k] || (nbrs[k] = elem[k])
+        end
+    end
+    return nbrs
+end
+
+# Candidates sharing a free face, as a clique per face; `on_face` says which candidates are on one.
+function _face_neighbours(faces::AbstractMatrix{Int}, nodes::AbstractVector{Int})
+    local_index = zeros(Int, max(maximum(faces), isempty(nodes) ? 0 : maximum(nodes)))
+    local_index[nodes] = eachindex(nodes)
+    nbrs = [Set{Int}() for _ in nodes]
+    on_face = falses(length(nodes))
+    for f in axes(faces, 2)
+        ks = [local_index[a] for a in view(faces, :, f) if local_index[a] > 0]
+        foreach(k -> on_face[k] = true, ks)
+        for k in ks, l in ks
+            k != l && push!(nbrs[k], l)
+        end
+    end
+    return [sort!(collect(s)) for s in nbrs], on_face
+end
+
+"""
+    _element_neighbours(IEN, nodes) -> Vector{Vector{Int}}
+
+The volume-element graph: for each candidate, the other candidates of the same element (indices into
+`nodes`). On a body one element thick it also links opposite faces; `_surface_neighbours` uses it only
+for meshes without free-surface faces.
+"""
+function _element_neighbours(IEN::AbstractMatrix{Int}, nodes::AbstractVector{Int})
     local_index = zeros(Int, maximum(IEN))
     local_index[nodes] = eachindex(nodes)
     nbrs = [Set{Int}() for _ in nodes]
@@ -580,7 +624,7 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
         u_obs[:, sticking.k[applied]] = sticking.u[:, applied]
     end
     v_matched, u_obs = _probe_matches!(v_matched, u_obs, gate, x, n̂, probe_world)
-    u_matched, v_matched = _fill(_surface_neighbours(mesh.IEN, nodes[matched]), v_matched, u_obs, x,
+    u_matched, v_matched = _fill(_surface_neighbours(mesh, nodes[matched]), v_matched, u_obs, x,
                                  probe_world)
     u_surface, v = zeros(3, length(nodes)), fill(NaN, length(nodes))
     u_surface[:, matched], v[matched] = u_matched, v_matched

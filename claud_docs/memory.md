@@ -2670,3 +2670,32 @@ i7-11800H (8 cores / 16 threads, 24 MB cache).
   call; residual 0.1; assembly 1.8; volume 1.5; quality 1.8). Cause: memory. Element matrices 13.2 + K 11.0 + Pardiso
   factor 20.4 MB > 24 MB cache; alternating assembly and solve reproduces the loop (assembly 2.0 → 3.6, solve pair
   4.7 → 8.1 ms). Not the cause: Julia threads 8 vs 16, MKL spin (`KMP_BLOCKTIME=0`): 17.0–17.3 ms either way.
+
+## 2026-12-04 (late) — The fill's neighbours follow the free surface, not the volume elements (Claude Code)
+
+- **Owner:** "Define neighbours by surface faces ... do that." `_surface_neighbours(mesh, nodes)` (volume_fill.jl) is
+  now the free-face clique (`IEN_free`): candidates sharing a free face are neighbours, so the fill cannot cross a
+  rim through a volume element's interior. The face diagonals are kept on purpose (the mean over a face is a local
+  surface average; the bare edge graph gives a mid-node only its two edge ends). Fallback: `_element_neighbours`
+  (the old volume graph) for meshes without free faces (the structured test meshes) and for a caller's node on no
+  free face. One production caller (volume_update! l.583), four test call sites.
+- **Why:** the element clique linked top and side faces of one rim element: on the run mesh 278 of 6 377 links
+  crossed a rim (58% of links were not FE edges, mostly within-face diagonals). A graph-edge-only variant was
+  measured and rejected: a mid-node then has only its two edge ends, so the affine error on a flat top hole
+  doubled (0.023 vs 0.011 mm median on an analytic 5 mm Tet10 mesh).
+- **Tests (in `volume_fill_test.jl`):** the neighbour list equals an independently built face clique; a node on no
+  free face keeps the element graph; a flat top hole gives the same fill with both graphs (they differ only at the
+  rim); the cross-rim transport test (top +1 mm, side 0) keeps the step at the rim (top-ring mean 0.772 vs 0.733
+  with the element graph, side ring 0.374 vs 0.480). volume_fill_test 295/295. `Pkg.test()` 98 580 passed, the 5
+  known failures (Aqua stale deps, 4 fit_model 3D).
+- **A/B** (old tree from `git archive HEAD` vs the change; same recon, mesh, `--stick`, `--no-conform`, all three
+  edge modes): the old tree reproduces the 2026-12-04 `stick_plain_20261204` run_A.csv exactly (except `ms`), so the
+  comparison is valid. `matched`: the median node moves 0.0014 mm, p95 0.023 mm; two nodes differ by > 0.5 mm at
+  the end (surface mid-node 1469 at 1.37 mm, interior mid-nodes 3210/3294 at 0.65/0.35 mm) at the occluded top rim.
+  The measured surface is unchanged (median/p95 distance to the crossings within ~0.005 mm), no folds, final min
+  mean ratio 0.2651 -> 0.2678. `straight`/`curved`: max 0.13 mm, p95 0.007 mm. Timing old/new: matched
+  62.3/62.9 ms, straight 51.3/51.2, curved 79.7/78.6 (interleaved, same machine). Guard and curving columns
+  identical.
+- **Read:** the change is geometrically the intended graph and the measured surface and quality do not degrade;
+  the two `:matched` nodes are in the occluded (made-up) top-rim region, so the difference is a fill branch, not a
+  measured error. Watch it in the robustness gate. Committed 2026-12-07 (owner D0; volume_fill + node_normals tests 301/301).

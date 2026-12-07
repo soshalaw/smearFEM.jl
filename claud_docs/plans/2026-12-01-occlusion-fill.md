@@ -84,7 +84,7 @@
 **Files:** Modify `src/optimization/volume_fill.jl`; test `test/volume_fill_test.jl`.
 
 **Interfaces:**
-- Produces: `_surface_neighbours(IEN, nodes) -> Vector{Vector{Int}}`: per candidate, the other candidates sharing a volume element (local indices). Shape-general; a body one element thick would link opposite faces (noted, not handled).
+- Produces: `_surface_neighbours(mesh, nodes) -> Vector{Vector{Int}}`: per candidate, the other candidates sharing a free-surface face (local indices), the surface graph, so the fill does not cross a rim through a volume element's interior. Fallback `_element_neighbours(IEN, nodes)` (the old volume-element graph) for meshes without free faces and for a caller's node on no free face. A body one element thick no longer links opposite free faces.
 - Produces: `_diffuse(nbrs, v, u_fixed) -> (u::Matrix{Float64}, v)`: v = 1 and v = 0 rows fixed (u_fixed, 0), each v = 0.5 node the mean of its neighbours (one sparse system, 3 right-hand sides). Connected in-between groups touching no fixed node are set to v = 0, u = 0, with `@warn` naming their size.
 - Produces: `_inside_probe(probe_world, pts) -> (inside::BitVector, push::Matrix{Float64})`: inside by the closest probe sample's plane, `push` the displacement onto that plane.
 
