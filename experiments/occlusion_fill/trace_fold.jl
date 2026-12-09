@@ -63,10 +63,45 @@ function culprits(t, probe_centre)
              to_probe=norm(t.X_after[:, a] - probe_centre),
              revert_fixes=worst_ratio(Y, IEN, e, Gs, o) > 0)
         end
-        push!(out, (; element=e, before=worst_ratio(t.X_before, IEN, e, Gs, o),
+        at_points = map(G -> (d_f = smearFEM._jacobian_det_norm(t.X_after, IEN, e, G);
+                              o * sign(d_f[1]) * 3 * abs(d_f[1])^(2 / 3) / d_f[2]), Gs)
+        push!(out, (; element=e, at_points, before=worst_ratio(t.X_before, IEN, e, Gs, o),
                     after=worst_ratio(t.X_after, IEN, e, Gs, o), nodes=per_node))
     end
     return out
+end
+
+# The six nodes of a Tri6 face in barycentric (λ1, λ2, λ3): corners, then the mid-nodes of edges 12, 23, 31
+const _TRI6_POINTS = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (0.5, 0.5, 0.0), (0.0, 0.5, 0.5),
+                      (0.5, 0.0, 0.5))
+
+# The Tri6 face's shape-function derivatives (6 × 2, with respect to λ2 and λ3) at barycentric point `l`.
+function _tri6_gradients(l)
+    l1, l2, l3 = l
+    d1, d2, d3 = [-1.0, -1.0], [1.0, 0.0], [0.0, 1.0]
+    comb(a, da, b, db) = 4 .* (a .* db .+ b .* da)
+    rows = [(4l1 - 1) .* d1, (4l2 - 1) .* d2, (4l3 - 1) .* d3, comb(l2, d2, l1, d1), comb(l3, d3, l2, d2),
+            comb(l1, d1, l3, d3)]
+    return reduce(hcat, rows)'
+end
+
+# The unnormalised surface normals of a Tri6 face at its six nodes, `P` the face's nodes (3 × 6).
+function face_normals(P)
+    return reduce(hcat, [cross(P * _tri6_gradients(l)[:, 1], P * _tri6_gradients(l)[:, 2]) for l in _TRI6_POINTS])
+end
+
+"""
+    surface_flips(t) -> Vector{NamedTuple}
+
+Every boundary face of the mesh with the smallest cosine between its normals before and after the raw step `t`,
+taken at its six nodes (a negative cosine: the surface folded over there), and the face's element.
+"""
+function surface_flips(t)
+    map(smearFEM._boundary_faces(t.mesh)) do f
+        before, after = face_normals(t.X_before[:, f.nodes]), face_normals(t.X_after[:, f.nodes])
+        cosines = [dot(before[:, k], after[:, k]) / (norm(before[:, k]) * norm(after[:, k])) for k in 1:6]
+        (; element=f.element, nodes=f.nodes, min_cos=minimum(cosines))
+    end
 end
 
 function trace_main(args)
@@ -83,8 +118,19 @@ function trace_main(args)
     centre = t.step.probe_pose[1:3, 4]
     @info "step $N: sphere centre $(round.(centre, digits=2)), r $(round(r, digits=2)) mm, " *
           "contact $(t.step.contact), top of the dough z = $(round(maximum(t.X_before[3, :]), digits=2))"
+    faces = surface_flips(t)
+    flipped = filter(f -> f.min_cos < 0, faces)
+    @info "surface faces: $(length(faces)), normals flipped (cos < 0 at a node): $(length(flipped)), " *
+          "turned more than 45° (cos < 0.7): $(count(f -> f.min_cos < 0.7, faces)), " *
+          "smallest cosine $(round(minimum(f.min_cos for f in faces), digits=3))"
     for c in culprits(t, centre)
-        println("element $(c.element): worst ratio $(round(c.before, digits=3)) -> $(round(c.after, digits=3))")
+        for f in filter(f -> f.element == c.element, faces)
+            println("  surface face of element $(c.element), nodes $(f.nodes[1:3]): smallest normal cosine " *
+                    "before/after $(round(f.min_cos, digits=3))")
+        end
+        println("element $(c.element): worst ratio $(round(c.before, digits=3)) -> $(round(c.after, digits=3)), " *
+                "negative at sample points $(findall(<=(0), c.at_points)) of 14 (1-4 corners, 5-10 mid-edges, " *
+                "11-14 quadrature)")
         for n in c.nodes
             println("    node $(n.node) $(n.role) $(n.where_): moved $(round(n.move, digits=3)) mm, " *
                     "$(round(n.to_probe, digits=2)) mm from the centre" * (n.revert_fixes ? "  <- revert fixes it" : ""))
