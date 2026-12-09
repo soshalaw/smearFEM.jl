@@ -16,6 +16,7 @@
 # contact.
 ENV["GKSwstype"] = get(ENV, "GKSwstype", "100")   # GR without a display
 using smearFEM, CSV, DataFrames, HDF5, LinearAlgebra, NearestNeighbors, Plots, Statistics
+include("field_series.jl")   # write_field_series: φ_s beside the mesh series
 
 const SECTION_FRAMES = (3, 12, 19, 40, 54, 108)
 const GATE = GatedClosestPointCost(; patch=5.0, max_angle_deg=5.0)   # the probe's patch test, owner's start
@@ -226,7 +227,8 @@ end
     write_series(dir, scene, steps, IEN)
 
 A run's ParaView series in `dir/vtkFiles/`: `fill.pvd` (the mesh per step, `scene` from `run_fill`) and
-`crossings.pvd` (the same steps' zero crossings and normals). Open them with `fill_view.py`.
+`crossings.pvd` (the same steps' zero crossings and normals). Open them with `fill_view.py`; `main` adds
+`phi.pvd` (`write_field_series`).
 """
 function write_series(dir, scene, steps, IEN)
     ne = size(IEN, 2)
@@ -415,6 +417,7 @@ function main(args)
         CSV.write(joinpath(out_dir, "run_$name.csv"), res.rows)
         CSV.write(joinpath(out_dir, "folds_$name.csv"), res.folds)
         write_series(joinpath(out_dir, "series_$name"), res.scene, recon.steps, mesh.IEN)
+        write_field_series(joinpath(out_dir, "series_$name"), recon; steps=length(res.scene))
         flag = use_contact ? "contact from perception" : "contact forced off"
         for (n, snap) in sort(collect(res.snapshots); by=first)
             plot_section(snap, mesh, probe_samples, x_c; slab=0.5 * recon.grid.delta,

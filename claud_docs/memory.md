@@ -2729,3 +2729,48 @@ i7-11800H (8 cores / 16 threads, 24 MB cache).
 - **Open, for the owner:** R4 from the plan review (pre-existing): `_fit_model_GN` keeps the first iteration's
   frame count; a trial step that loses every pair of a frame -> BoundsError, a frame that gains pairs is
   under-normalised. docs/volume_fill.tex still says "the estimation cost is unchanged" (Remarks): out of date.
+
+## 2026-12-07 (evening) — Fusion in the fill view (Claude Code)
+
+- **Owner:** "for tomorrow's meeting I need the fusion results added to the visualization: the fused surface and the
+  level sets in xy, xz profiles." Plan page https://claude.ai/artifact/PgQLEPgYeHzHDqQJuTgFKs; "ssd is mounted"
+  taken as the go. Not committed.
+- `experiments/occlusion_fill/field_series.jl`: `write_field_series(dir, recon; steps)` writes φ_s + count per step as
+  `vtkFiles/phi_<i>.vti` + `phi.pvd` (mm, `_grid_centres`, time = n as fill.pvd); script form adds it to an old run
+  (15 s for two series). render_fill.jl includes it and calls it after `write_series`.
+- `fill_view.py`: `--fused` (φ_s = 0 contour, 35 % opaque, on the CAMERA's side of the cut: behind it the mesh hides
+  it), `--profile xy|xz --at V --levels ...` (slice of φ_s, ±μ = 3.137 mm Cool to Warm, NaN grey; level lines, 0 thick
+  black; mesh outline orange; crossings within ±0.5 mm green; --sphere ring). Overlays are lifted 0.3 mm towards the
+  camera (coplanar with the slice they vanish). Gotchas: `ColorBy(d, None)` raises on slice outputs (use
+  `ColorArrayName = ["POINTS", ""]`); a sliced sphere keeps its normals, so lines need Ambient 1 / Diffuse 0;
+  **pvbatch takes a negative number on its command line (-35) as its own option: pass arguments via FILL_VIEW.**
+- Check: φ_s from the .vti sampled at the crossings: |φ| = 0.0000 (steps 0/10/54/106, ~11 k each); crossings shifted
+  0.5 mm in x: median 0.28-0.30 mm, so the check can fail and the field is in the right frame and units.
+- Owner, same evening: xz showed nothing; wanted yz and the same y/z scale across images. Added `--profile yz` (x = --at,
+  seen from +x, y right) and `--scale` (default 45 mm = half the image height); every profile is centred on the φ_s grid's
+  centre, so all profiles share mm per pixel and position. xz screenshots moved to ~/to_delete.
+- Output (SSD `stick_plain_20261204/report/fusion/`, `render_fusion.sh`): matched run A, steps 0, 10, 54, 106 × (3-D,
+  yz at x = 90 through the sphere centres, xy); sheet `fusion_views_matched_A.{png,pdf}`, copied to the 2026_12_08 meeting folder. phi.pvd in all six series.
+- Seen, not traced: φ_s = 0 has small closed loops on the side wall in the xy profiles (bumps off the mesh by ~1-2 mm),
+  a negative sheet at the top rim reaching beyond the wall in xz (the known SAM-fringe thin sheets?), and two vertical
+  dark bands in the 3-D fused surface at fixed y in every step.
+- Owner, later: sheet without the fused surface, 3-D column moved to the right (columns yz, xy, mesh cut); video with a
+  zero-level-set column. fill_view.py `--zero-only` (only φ_s = 0, mesh outline, sphere). SSD report scripts:
+  `level_frames.py` (pvpython; 3 panels per step, xy z = CUT_Z, xz y = 0, yz x = 90, 700×350 at --scale 35, all one
+  scale), `side_by_side.py` takes an optional 8th arg levels_dir (stacked third column). Video of curved/series_A in
+  `report/side_by_side_fusion/` (old side_by_side_clip kept); copied to the meeting folder as
+  fill_fusion_side_by_side.mp4. The report scripts need ParaView's Python (~/ParaView/bin/pvpython: h5py); system
+  python3 has no h5py.
+- Owner, 18:10: the sheet's mesh column must be the video's ParaView cut (clip_frames.py, curved run A); video with the
+  cut on the right. Sheet now curved run A: yz, xy profiles (render_fusion.sh EDGES=curved, no 3-D render any more) +
+  clip_frames' cut scaled by 0.764 to the profiles' mm per pixel; `fusion_views_curved_A.pdf` (the matched sheet moved to
+  ~/to_delete). Video column order: cameras | zero level sets | cut.
+- Owner: "make the scale text visible, this goes in a report pdf". Sheet now built by `report/fusion/make_sheet.py`
+  (column headers, short step labels, ONE colour bar per column drawn under the sheet with matplotlib coolwarm =
+  ParaView's Cool to Warm, text 72 px ≈ 8 pt at 16 cm). Panels rendered without bars/axes: fill_view.py `--no-bar`,
+  `--no-axes` (`--bar-font N` also exists: ParaView bar with custom ticks, rounded %.0f labels repeated otherwise);
+  clip_frames.py 7th arg bar_font (0 = no bar), its report cuts in `report/fusion/cuts_report/`.
+- Sheet cropped (owner: too much white): each column to the union of its panels' content, rows to one 72 mm window (yz/cut z -2..70, xy y ±36); text = sheet width / 58 (~8 pt at 16 cm). 3126 × 3502 px.
+- Owner: green crossings out of the report sheet, orange outline kept: fill_view.py --no-crossings (--no-outline exists, not used). Row 2's xy panel moved from z = 42 to 24.7 (owner): at 42 the plane cut the coarse mesh's chamfered top rim at a shallow angle (orange 1-3 mm inside φ_s = 0, zig-zag; inferred, not measured).
+- Report sheet: fill outline bright green (0, 0.85, 0), 5 px (fill_view.py --outline-colour/--outline-width; default stays orange 3 px for the video).
+- Sheet also written as two report figures (owner): fusion_views_curved_A_part1 (steps 0, 10) and _part2 (54, 106), each with headers and bars, same crops and text size as the whole; both in the meeting folder.
