@@ -82,7 +82,7 @@ Not brought back: replicate statistics (analysis/experiment_tree.jl, statistical
 2D and 3D (2026-11-12, b254f7c, bb960eb, 83e8b1b): frames are 2 × n contours, 3 × n points, or objects with `points`
 and `normals` (`(; points, normals)`, a `PerceptionStep`). `fit_model` takes the 3D path when the observations are
 3D: side-surface nodes (`mesh_u.side_nodes`) with outward normals from ∂V/∂x (`_side_normals`, volume elements
-only, any mesh type), no camera. Divisors unchanged, so a 2D contour at z = 0 costs the same in 3D. SignedDistanceCost
+only, any mesh type; on branch `occlusion-fill` since 3a8706a from the boundary faces instead), no camera. Divisors unchanged, so a 2D contour at z = 0 costs the same in 3D. SignedDistanceCost
 removed (owner: never used). **Paper-2 estimation cost = `GatedClosestPointCost(; patch, max_angle_deg)`** (handoff
 §2.6): closest observed point inside a CUBE patch (`patch`, edge) or a BALL (`radius`) centred on the node, exactly
 one (owner: try a 5×5×5 mm patch and a 5 mm radius; the handoff had radius L; radius added the same day), kept only if normals agree within max_angle_deg (owner's start: 5 mm, 5°; tune by trial and error,
@@ -161,6 +161,85 @@ index n (not the paper's within-window j; windows, fixed or sliding, are maps fr
   Socket testset Unix only. `test/perception_link_test.jl` is NOT in `runtests.jl` (never was, on any
   branch; reviewer, 2026-11-01): `Pkg.test()` does not run it, run it directly (50 checks).
 
+## Volume fill for occlusions (2026-12-01) — branch `occlusion-fill`, not merged
+
+The volume update in the owner's four steps (spec `claud_docs/specs/2026-12-01-occlusion-fill-design.md`, approved):
+`volume_update!(mdl, field; gate, nodes, probe, contact, cap=10.0, partial_patch=10.0, interior=:elastic)` in
+`src/optimization/volume_fill.jl`. Revised the same day after the owner's review of the illustration: each candidate
+free-surface node gets a visibility v from a search ALONG ITS NORMAL (`_corridor_visibility`: corridor x ± t n̂,
+|t| ≤ `cap`, one voxel wide; the nearest same-facing crossing decides: gate passes → 1, fails → 0.5; no crossing but
+surface in a 10 mm cube → 0.5; else 0). The probe is used ONLY while `contact` (step 1 and push-out): nodes inside
+it → v = 1 onto it, the rest the old patch test (owner: leave as is, see how it tests). Then the displacement is
+diffused into the in-between nodes, nodes pushed out of the probe (contact only), and the interior moved by the
+quasi-elastic solve (default since 950ed3d; owner: the Poisson math is not worked out, "a later step"; `:poisson`
+stays as an option, [not decided]). `_grow!` is gone.
+The old 4-argument `volume_update!` and the estimation cost are unchanged. Worktree `.worktrees/occlusion-fill`;
+details, numbers and gotchas: memory.md 2026-12-01. Contact flag from the overlap for the indentor render:
+smearPerception branch `indentor-gt` (dough − indentor is NOT a ground truth, owner; behaviour only).
+Node normals (3a8706a, owner's method): `src/optimization/node_normals.jl`, its own file as part of the node-to-surface
+matching; each node's normal is the sum of the unit corner cross products of the boundary faces around it (faces that
+only one element has; each oriented away from its element's centre; equal weights), replacing ∂V/∂x, which vanishes at
+P2 corner nodes on flat faces. On the indentor render (`experiments/occlusion_fill/render_fill.jl`) with SAM 3's masks,
+runs A and B go through all 121 steps on the 3322-node mesh. But another Gmsh mesh of the same field (scratch folder)
+folds a surface sliver at step 29 (nothing in the fill guards against it), and after each press A and B no longer agree
+(memory.md 2026-12-02 later). Cause of the folds (2026-12-02 evening): the fill matches P2 mid-nodes on their own and
+bends edges; every fold seen was an edge cap (4 corners, 2 faces on the surface) folded by a mid-node. Proposed, not
+built: corners only + mid-nodes at edge midpoints, a quality-floor guard, the thin-sheet filter, conform on by default,
+a Gmsh time limit (memory.md 2026-12-02 evening; plan page v7). All await the owner.
+**Guard built (2026-12-03, owner's go; branch `occlusion-fill`, not pushed or merged):** `volume_update!(mdl, field;
+guard=true, quality_floor=0.1, guard_rounds=8)` (Tet10 only; bad = inside out at the 14 points, or below the floor and
+worse than before; straighten mid-nodes, halve, undo; returns `guard` stats), render_fill.jl with conform at step 0,
+ParaView series (`fill_view.py`), `stl_fill.jl` (the owner's STL test). Mask erosion 0-2 px does not clear the thin
+sheets for conform: P3 (3x3x3 opening + give-back in `_close_field`) awaits the owner, runs A/B wait on it. Guard
+finding B (a straightened mid-node uses its corners' full moves) not fixed. memory.md 2026-12-03.
+`stl_fill.jl --press-frames=N --mesh=DIR --no-still` (f70397e): N frames in and N out (default 10); `--mesh` reads a
+conform mesh saved by an earlier run (`read_saved_mesh(dir, phi, grid; elem_size, conform=true)`, in render_fill.jl
+since 58f1e7f: DIR/observed.msh + `_conform_to_observations!` again, a copy of `mesh_from_field`'s tail: keep in
+step) so remade runs use the same mesh despite Gmsh's folder dependence. Owner's press in 4 frames (to present) and 1
+frame (worst case): SSD `stl_dough_24112026/press_4/`, `press_1/`. `render_fill.jl` takes `--mesh=DIR`,
+`--no-conform` (plain step-0 mesh, made or read) and `--edges=E` (58f1e7f); the render with each mode on the plain
+mesh: SSD `carreau5_rigid_top_py_my/edges_plain_20261203/`, no fold (memory.md 2026-12-03, before midnight).
+**`edges` (2026-12-03, owner's go; occlusion-fill cacc4f9, 4bf9e27, fdc45e6, 52a893d, not pushed, default `:matched`):**
+`volume_update!(...; edges=:matched | :straight | :curved, curve_floor=0.1)` replaces `straight_edges` (5d317d2,
+7781a49). `:straight`: surface corners matched, every mid-node on its chord (surface ones in steps 1-3 and the guard,
+inside ones after every solve); it moves the mesh's straight-sided copy. `:curved` (`src/optimization/curved_edges.jl`):
+`:straight`, then the surface mid-nodes onto the observed surface (mean corner normal, the gate, reach L/2); an
+unmatched one keeps its offset from the chord in the mesh as it came (owner's D1 b); the inside ones follow by
+back-substitution on step 1's factorization, every corner's offset then set back to 0 (owner's D2 b: leaving them
+straight lost up to 0.49 mm on the 15 mm press); then the exact Bézier check of det J limits the curving (floor 0.1
+[not decided]). STL runs (edges_20261203c): no fold, end fit 0.010 mm median, 111-126 ms a frame (`:straight` 74-81).
+The 0.27 mm left at frame 1 is inside mid-nodes bending once (the step-0 mesh's inside edges are straight): left as
+it is (owner's "approved both", 2026-12-03, read as option (a); memory.md 2026-12-03 night, last). D1(b) and D2(b) each
+have a test since 6838dbe; the D1 fixture is the only `:curved` test mesh with pre-curved mid-nodes (on the arc at
+their corners' mean radius: the rims are bevelled, so the true r 25 makes the limiter act). Every other fixture is
+straight-edged, where kept offset == chord. `stl_fill.jl --trajectory=CSV` (f3e1f7a) moves the sphere through smear-rendering's indentor_trajectory.csv (`make_indentor_run.py --dough <stl> --trajectory-only`); overlap from the field at the centre, else the nearest crossing (centres can be off the STL field's 5 mm margin). The 15 mm render path (SSD `trajectory_d15_20261203/`): :curved/:straight no fold, :matched folds from frame 17; with contact the dent stays after each retract (4.74 mm, :curved), v = 0.5 nodes do not move back (memory.md 2026-12-03, after 23:20). ParaView views of a run: `fill_view.py` under pvbatch; in Claude's sandbox
+run pvbatch unsandboxed with `--force-offscreen-rendering` (no X there).
+**Sticking rule (2026-12-04, owner's go; occlusion-fill 51af5b8, 52ff0ca, not pushed):** "the dough sticks to the
+sphere until it returns to the original state". `volume_update!(...; stick=StickState(; touch=0.25))`, one state per
+run (`src/optimization/sticking.jl`): x0 = every node at the first contact step; held = candidates inside the probe or
+within `touch` at the end of a contact step (corners only under :straight/:curved); a held node no camera matches and
+not inside the probe moves toward x0 along the segment as far as the probe allows (fixed, v = 1, in place of the probe
+match; camera > rule > probe); back at x0 it stays pinned until the contact is over (flag off and every held node home,
+1e-6 mm), then x0 is emptied. Drivers `--stick` (render_fill.jl, stl_fill.jl; columns held/released/stick_moved_max,
+point field `held`); fill_view.py `--range LO HI`, `--sphere X Y Z R`. Render (5 mm contacts): after each side contact
+0-4 nodes stay > 0.5 mm off (27-43 without), no fold. STL path at 15 mm: dent gone after every retract where the run
+gets there, but :straight folds at step 28 and :curved at 180 (owner's decision pending; :curved's touched mid-nodes
+keep up to 0.91 mm, decision pending too). memory.md 2026-12-04; page #stick.
+**The cost uses the fill's matching (2026-12-07, owner; occlusion-fill 5162e43, not pushed):** `NormalSearchCost(;
+reach, max_angle_deg, width)` pairs each node by `_match_along_normal` (node_surface_matching.jl), the fill's search
+along the node normal; residual/Jacobian as `GatedClosestPointCost`. `volume_update!` takes the same object (`match`,
+required; `cap` is gone); `gate` is now only the probe's patch test. Fill bit-identical (18-case A/B). On the 3D fit on
+φ_s fields it fails the same 4 checks as the gated cost (η ~83, β ~6300 vs 100/100; memory.md 2026-12-07 in the
+occlusion-fill worktree).
+**Series files are numbered from 1: step n is `fill_{n+1}.vtu`** (write_scene; `fill.pvd` maps them). Scripts that read
+the .vtu files directly must add 1; fill_view.py is safe (it picks steps by the series' time).
+**The volume update does not conserve volume (owner, 2026-12-03): the material is assumed compressible.** A volume
+change in the fill is no loss or cost in itself; judge the fill by its fit to the observed surface and by steps no
+press caused. `volume_pct` in the run tables is a shape check only.
+**The Stokes model needs P2/P1 elements, else unstable (owner, 2026-12-03):** every fill option must keep Tet10.
+`:straight` and `:curved` do (10 nodes; the velocity still quadratic); Gmsh's observed meshes are straight-edged
+Tet10 by default (`Mesh.SecondOrderLinear = 1`).
+
 ## Initial mesh from φ_s (2026-10-31) — `src/fem/meshes/mesh_observed.jl`
 
 Paper-2 FE mesh at t = 0 from perception's fused field (owner-approved spec:
@@ -237,7 +316,14 @@ bags put the specimen on the plate top (Carreau/5: 4.685 mm, perception's `table
   empty when off. 91–100 % of the interior tets come out identical on the camera-test shapes; the rest are at the
   lattice's border. General mesher only: the owner wants no shape-specific templates. The plate/indenter, and with it
   retiring observed_cylinder_tet.geo, is the next step. Details: memory.md 2026-11-20 (later).
-- **Gmsh's mesh can depend on the folder path** (2026-11-20). The conformed L-block's observed.msh differs between its
+- **Conform fails on fields with thin sheets** (2026-12-02): sheets 1–2 voxels thick (SAM 3's mask fringe) give the
+  sharp-edge patches handles and Gmsh's surface meshing is unstable (same input: 28 to 1.5 M invalid elements by folder
+  and environment; one run 323 s on the surfaces, then hung). A 3×3×3
+  opening with give-back removes them and nothing on clean shapes (proposed for `_close_field`, not built). The system
+  Gmsh 4.12.1 has no Netgen optimiser (`Mesh.OptimizeNetgen = 1` errors, no mesh).
+- **Gmsh's mesh can depend on the folder path** (2026-11-20; on the indentor render the thin sheets did it: without them
+  the same mesh came out in three folders, 2026-12-02; but the clean STL field's conform mesh has 4799 nodes in
+  stl_fill's three folders and 4649 in a temp folder, 2026-12-03, so not only the sheets). The conformed L-block's observed.msh differs between its
   data folder and any scratch folder (same .geo, same surface.msh bytes). Compare remade meshes with saved ones in the same
   folder, or compare against a run of the old template in the same folder.
 - Tests: `test/mesh_observed_test.jl` (43, incl. noisy fields; 104 on 2026-11-19 with sharp edges and conform; 121 on
@@ -503,7 +589,28 @@ scripts use `experiments/ParallelExecution.jl`'s memory-aware scheduler
 (`run_parallel_tasks(param_list, task; max_workers=-1, memory_per_task_mb=512.0)`) rather than
 plain `@threads`/`pmap`.
 
+## Review checks
+
+- Node normals on a P2 (Tet2) surface: check corner nodes on flat faces, not only mid-nodes; ∂V/∂x vanishes there.
+- Code (or a keyword option) that indexes element tables by `volume_element_shape` or Tet10 node position must
+  check `size(IEN, 1)` at the public entry: the structured generators build hexes when asked for `:Tet`, and
+  `straight_edges` once relied on the guard's check.
+- A result on one observed mesh is checked on a second Gmsh mesh of the same field (another folder): a surface sliver
+  in one and not the other decided whether the fill ran through.
+- A fold on a P2 mesh is traced to the node that moved (corner or mid-node) before it is called a sliver problem: the
+  folds blamed on slivers were mid-node moves, three of four on elements of quality 0.28–0.70.
+- A script that reads a run's series files by step checks its step-to-file map against a number the run recorded
+  (e.g. `inside_indentor` per step): the 3 Dec residue scripts read `fill_{n}.vtu` as step n (it is n - 1), which put
+  node positions one step behind the sphere and changed the touched/untouched split (2026-12-04).
+
 ## Known gotchas
+
+- **`mesh_quality` samples det J at the quadrature points only**, so on a curved P2 mesh it misses an element folded at
+  a corner (its docstring says so). The fill runs' "0 inverted" used it; with det J at the 10 nodes as well, today's
+  fill folds at a node in 6 of 8 render runs (2026-12-02, `memory.md`). Check fold claims with both.
+
+- **`mesh_from_field` deletes `observed.msh` in `out_dir` before meshing** (to make `_get_mesh_data` mesh again): never
+  pass a folder whose mesh a run depends on; read an existing mesh with `_get_mesh_data(path; ...)` instead (2026-12-02).
 
 - **Two mesh generators, chosen by the machine.** `_run_gmsh` (`src/io/gmsh_utils.jl`) uses the
   `gmsh` CLI when it is on PATH — the user's machine has `/usr/bin/gmsh` 4.12.1 — and otherwise

@@ -2774,3 +2774,912 @@ i7-11800H (8 cores / 16 threads, 24 MB cache).
 - Owner: green crossings out of the report sheet, orange outline kept: fill_view.py --no-crossings (--no-outline exists, not used). Row 2's xy panel moved from z = 42 to 24.7 (owner): at 42 the plane cut the coarse mesh's chamfered top rim at a shallow angle (orange 1-3 mm inside φ_s = 0, zig-zag; inferred, not measured).
 - Report sheet: fill outline bright green (0, 0.85, 0), 5 px (fill_view.py --outline-colour/--outline-width; default stays orange 3 px for the video).
 - Sheet also written as two report figures (owner): fusion_views_curved_A_part1 (steps 0, 10) and _part2 (54, 106), each with headers and bars, same crops and text size as the whole; both in the meeting folder.
+## 2026-12-01 — Volume fill for occlusions: the volume update in the owner's four steps (owner away during the build)
+
+Spec `claud_docs/specs/2026-12-01-occlusion-fill-design.md` (approved), plan `claud_docs/plans/2026-12-01-occlusion-fill.md`.
+Branch `occlusion-fill` (worktree `.worktrees/occlusion-fill`, off features/volume_update; not merged, not pushed).
+- **API:** `volume_update!(mdl, field; gate, nodes=<IEN_free nodes>, probe=nothing, contact=false, cap=10.0,
+  interior=:poisson, β_table=0.0) -> (; u, nodes, v)`, `src/optimization/volume_fill.jl`. The old
+  `volume_update!(mdl, nodes, normals, d)` is unchanged. `probe = (; points, normals, pose)` (probe frame, mm; pose
+  probe → world, NaN = untracked → probe ignored).
+- **Pieces:** `_patch_matches` (cost_functions.jl; `_gated_pairs` now its matched pairs, results identical: the four
+  fit_model φ_s failures give the same numbers before and after) → `_grow!` → `_visibility` (v 1 / 0.5 / 0, targets
+  onto the plane through the match); `_surface_neighbours` (candidates sharing a volume element) → `_diffuse` (one
+  sparse solve, 3 RHS; isolated in-between groups held + warning) → `_fill` (push-out ≤ 5 rounds, `_inside_probe` =
+  behind the closest sample's tangent plane); `_laplace_extend` (volume_update.jl, scalar P1/P2 Laplacian, Cholesky
+  per component pattern).
+- **Decisions in the build:** growth takes the Euclidean-nearest crossing and compares its L∞ (cube) / Euclidean
+  (ball) distance with the cap. The L∞-nearest crossing was tried in the plan and rejected: on a curved surface it
+  sits off to the side (~10° on the r 31 test cylinder) and fails the 5° gate. Inside test needs a 1e-9 mm
+  tolerance: a node pushed exactly onto the plane came back "inside" by round-off (push ~1e-15 mm) and used up all
+  5 rounds.
+- **Numbers:** r 25 → 31 Hex27 cylinder (27 elements): Poisson and elastic give the same surface, min mean ratio 0.575
+  vs 0.579, the same volume (+52 %: the boundary sets it). Observed Tet2 cylinder, 6.667 mm (2662 nodes, 1037
+  candidates), field 0.5 mm wider, top 1 mm lower, probe 2 mm in, contact on: 66 ms warm with Poisson, of it
+  zero_crossings of the 141×141×99 field 45 ms, diffusion + push-out 15, Laplace 18, normals 11 (the elastic
+  timing there included building its cached system on a fresh mesh, not comparable). First call ~9 s (compile).
+  Speed-up left open: a `PerceptionStep` already carries the crossings (`points`, `normals`); using them would save
+  the 45 ms.
+- **Tests:** `test/volume_fill_test.jl` (47, in runtests.jl); `Pkg.test()` 98 294 pass + the 5 known failures (before the
+  review fixes, which added 3 fill checks). Level-1 review (Claude agent; opencode had no model): PASS, 3 minor, all fixed.
+- **Worktree setup:** copy the main checkout's `Manifest.toml` into a new worktree (untracked), or precompile fails
+  ("Package Parameters is required but does not seem to be installed").
+
+## 2026-12-01 (later) — Volume fill revised after the owner's review of the illustration
+
+The owner reviewed the step-by-step illustration (artifact "Occlusion fill", claude.ai) and changed step 1 and the
+indentor; spec amended (status note at its top, §2, §3, parameters, risks). Built on `occlusion-fill`.
+- **Camera matching along the normal** (`_corridor_visibility`): the owner's objection to the closest gated point
+  in a patch: on a vertical wall a nearby parallel surface off to the side can be closest and agree in normal
+  without being the match. Search x ± t n̂, |t| ≤ `cap` (10 mm), lateral ≤ the voxel size; the nearest same-facing
+  crossing (n̂·n_c > 0, NaN skipped) decides: gate → v = 1 onto its plane, gate fails → 0.5. The owner rejected a
+  band-width parameter L. One `inrange` ball (radius max(hypot(cap, Δ), √3·partial/2)) serves the corridor and the
+  partial patch.
+- **Partial patch** (owner's idea): no corridor crossing but any crossing (any normal) in a 10 mm cube → 0.5, so a
+  hidden region's rim steps measured → in between → prediction. Replaces `_grow!` (removed) and the dropped idea
+  "v = 0 next to v = 1 → in between". `_patch_matches` lost its `nearest` output (only `_grow!` used it).
+- **Indentor only in contact**, push-out included (owner: with the flag off the FE mesh decides; the spec's "push-out,
+  always" is reversed). In contact: unmatched nodes inside the probe → v = 1 onto it (owner: "nodes inside the
+  indentor still considered as seen"); the rest the old 5 mm patch test against the probe. **Open:** how the probe's
+  contact surface is decided (options: corridor to the probe with reach 2.5 or 10 mm, measured contact line, overlap
+  only); owner: "Let's leave as is and see how things test out".
+- `volume_update!`: new keyword `partial_patch=10.0` (0 = off); `cap` is now the reach along the normal and must be
+  > 0 (0 used to switch growth off).
+- **Tests:** `test/volume_fill_test.jl` 72 (corridor unit tests on synthetic points: off-line ledge, width, both
+  directions, reach, far side, NaN normal, gate fail, cube corner; on the mesh: same v = 1 set as
+  `volume_correspondences` with u within 0.02 mm (neighbouring crossing), hidden band, hand band 1 → 0.5 → 0, reach,
+  probe inside rule, cameras lead inside the probe, contact off leaves the prediction inside the probe).
+- **Numbers** (same observed Tet2 case as the first build: 2662 nodes, 1037 candidates, field 0.5 mm wider, top 1 mm
+  lower, probe 2 mm in, contact on; quiet machine): 781 v = 1, 256 in between, 0 v = 0; min mean ratio 0.377.
+  Poisson 120 ms warm (was 66 ms): visibility 80 ms, of it zero_crossings 29, so the corridor search ~51 ms
+  (~1200–1900 crossings per node in the 10 mm ball at Δ 0.5); diffusion + push-out 12, Laplace 16, normals 11.
+  Cheaper search if needed (not built): query a small ball first (a corridor crossing with |t| ≤ r_small found
+  there is the nearest), the big ball only for nodes without one.
+- **Tests after the review:** 73 fill checks; `Pkg.test()` 98 323 pass + the 5 known failures. Level-1 review (Claude
+  agent; opencode could not reach its models from the sandbox): PASS, 3 minor (untested √3 term of the search
+  radius → test added; test lines > 110 → wrapped; keep `test/cylinder/` mesh cache out of commits). Code commit
+  6f5b526 on `occlusion-fill`, not pushed.
+- **Interior: quasi-elastic by default** (owner, same day: "we did not work out the math of it. This is a later step
+  now test with elastic"). `interior=:elastic` is the default (950ed3d); `:poisson` (`_laplace_extend`) stays as an
+  option, `[not decided]`; the Poisson-against-elastic comparison is out of the first experiment. Both give the same
+  surface (every candidate is prescribed); they differ only inside. Fill tests 75 (2 pin the default).
+
+## 2026-12-02 — The fill on the indentor render stops at step 3: P2 corner-node normals are arbitrary on flat faces
+
+- **Driver:** `experiments/occlusion_fill/render_fill.jl` (29e810c on `occlusion-fill`, not pushed). Reads a
+  reconstruction h5 from smearPerception, builds the step-0 mesh (`mesh_from_field`, 3330 nodes, Tet2, 12 s), then
+  `volume_update!` at every step on the carried mesh. No prediction (owner: "Prediction is done later"). Run A uses
+  perception's contact flag, run B forces it off. Per step and per v group (1 / 0.5 / 0): node count, how far they
+  moved, distance of seen nodes to their crossing, nodes inside the indentor, worst element, time; CSV, plots and
+  cross-sections at frames 3, 12, 19, 40, 54, 108. Stops at the first inverted element.
+- **Both runs stop at step 3**, 2 mm before contact, so the flag plays no part. Node 621, a corner node on the top,
+  jumps 8.5 mm outward and down and inverts 4 elements. It had not moved at steps 1 and 2; its normal turned from up
+  to 109° off after step 1 moved its neighbours by at most 0.8 mm. With the wrong normal the corridor search passed
+  over the top (its crossings face up, 115° off) and took a wall crossing 8.5 mm away whose normal agreed.
+- **Cause:** `_boundary_normals` (`smearOptimize.jl:37`, shared with the estimation cost) takes a node's normal
+  from ∂V/∂x. For a P2 surface that derivative vanishes at corner nodes on a flat face: the corner's quadratic shape
+  function integrates to zero over a flat triangle; only the mid-nodes carry it. Measured on the top: 5·10⁻⁸ at the
+  38 corners against 10 at mid-nodes right after meshing (the direction still comes out up by chance); after step 1
+  under 0.01, and 37 of 38 corner normals are > 25° off vertical. Mid-node normals stay right. The estimation cost
+  has the same weak corners (unused there at present).
+- **Proposed fix, awaits the owner:** normals from the boundary faces (area-weighted face normals) in the shared
+  function. Tests proposed: (1) flat-topped P2 mesh with mid-nodes moved 0.05 mm, every top normal within 5° of up
+  (fails today, 37 of 38 corners); (2) cylinder, corner and mid-node normals vs the analytic outward normal on side
+  and top; (3) the fill on a field equal to the mesh's own surface, after such a perturbation, moves no node more
+  than one voxel. Then runs A and B again.
+- **For later:** with the 5° gate, 45–58 % of the surface nodes come out in between (v = 0.5) in steps 1–3 though the
+  cameras see this rigid dough almost everywhere (none unseen). Gate tuning (owner: by trial and error), after the
+  normals are fixed.
+- **Masks:** the box-prompt reconstruction (smearPerception `sam-box`) loses cameras over the whole bag; SAM 3's text
+  prompt fixes it there (smearPerception memory.md 2026-12-02). `recon_first5_box.h5` steps 0–4 are bit-identical to
+  `recon_box.h5`, so A and B were not rerun on it. Depth correction off (a render).
+- **Correction:** dough minus indentor is NOT a ground truth for indentor runs (owner). The `indentor-gt` branch and
+  the 2026-12-01 entries call it one; read "the overlap's contact flag and dough − indentor surface" as a reference
+  for behaviour only.
+
+## 2026-12-02 (later) — Normals from the boundary faces; runs A and B on SAM 3's masks go through; two findings
+
+- **Normals (owner's method, approved; 3a8706a on `occlusion-fill`, not pushed):** `src/optimization/node_normals.jl`,
+  its own file as part of the node-to-surface matching (owner: "getting normals should be its own function";
+  "this is a part of the node to surface matching step"). `_element_faces(shape, order)` (Tet: corners + P2 edge
+  nodes in `_basis_tet`'s order; Hex: nodes on the face's plane via `_HEX_LOCAL_NODES`); `_boundary_faces(mesh)`
+  (faces only one element has, keyed by sorted corners; ArgumentError when `size(IEN, 1)` does not fit the label:
+  the structured generators label hexes `:Tet`); `_node_normals(X, IEN, faces, nodes)` (each face's corner cross
+  product, triangle (c2−c1)×(c3−c1), quad the diagonals; unit; oriented away from its element's centre; summed per
+  node and normalised; ArgumentError for a node on no face); `_boundary_normals(mesh, X, nodes)` composes them.
+  `_side_normals` (Stokes 3D cost) builds the faces once per `_simulate_contours`. The ∂V/∂x version is gone.
+- **Equal weights, not area:** area weighting gave 5.15° on the coarse 12-element structured cylinder (unequal 36.8° /
+  26.6° spans; failed 4 old tests at the 5° gate); equal or angle weighting 2.58°.
+- **Tests** `test/node_normals_test.jl` (in runtests.jl before volume_fill_test.jl): four cylinders r 25 h 40 (Gmsh Tet
+  P1/P2 elem_size 10, structured Hex P1/P2 ne = 8; ne = 4 left only 2 nodes off the rims), boundary moved ≤ 0.05 mm,
+  nodes more than one element from a rim within 5° (worst Tet P1 0.95°, Tet P2 2.36°, Hex P1 0.71°, Hex P2 0.97°;
+  old code: Tet P2 179.6°); mirrored Tet P2 (old: 80.7°); the fill on its own surface moves < Δ (0.051 mm). Test 3
+  also passes on the old code (no jump at 0.05–0.8 mm in one synthetic step): a guard only. Pkg.test 98 331 pass +
+  the 5 known failures. Level 1: opencode exit 3 (Spike 401), code-task-reviewer: node-count check, message, line
+  wraps. Four more tests proposed (face counts of one Tet10/Hex27; two glued tets; the two errors; mirrored Hex P2).
+- **render_fill.jl crash after run A:** `sort(collect(dict))` on `Int => NamedTuple` pairs: Base's `isless(::Pair,
+  ::Pair)` uses `ifelse`, so it compares the values too, and matrices have no `isless`. b944865: `by=first`.
+- **Runs A and B on `recon_text.h5`** (smearPerception SAM 3 text prompt "orange play dough", depth correction off: a
+  render). Output `SMEAR-DataFiles/output/occlusion_fill/carreau5_rigid_top_py_my/fill_text2/` (`fill_text/` = the
+  crashed first try). Step-0 mesh 3322 nodes, 1905 Tet2, 9.5 s. Both 121 of 121 steps, 0 inverted; worst mean ratio
+  0.273 → 0.250 (A, step 116) / 0.263 (B, step 90); contact 42 steps (6–19, 48–61, 102–115); A 1–49 nodes on the
+  indentor, nodes inside it only at step 101 (3; force ~0, below 0.1 N); B up to 54 inside at 44 steps (18 of the 54
+  unseen at step 12); seen nodes p95 0.015–0.030 mm off the measured surface (by construction); 52 / 49 ms per step
+  median (~6 s a run + ~6 s compile); in between ~45 % (39–50 %).
+- **Finding: after a press A and B no longer agree** (steps without contact; the dough is rigid, both see the same):
+  surface nodes > 0.5 mm apart 34–40 after press 1, 67–76 after press 2, 111 at the end (49 > 1 mm; max 1.57 → 1.13,
+  3.11 → 2.11, 2.67 mm). After press 1 a pure slide along the surface (median 0.78, max 1.13 mm; normal part 0.00).
+  After press 3 half keep ≥ 0.3 mm along the normal; median offset from the measured surface 0.29 (A) vs 0.04 mm (B),
+  but p95 1.92 vs 3.05 mm: B leaves far nodes among them too, so the gap is not A's alone. Mechanism: a seen node is
+  moved onto its match's plane, which corrects only the normal part (measured); in-between nodes take their
+  neighbours' mean move, ~0 once those are back (inferred).
+- **Finding: the result depends on the mesh.** The same field meshed in a scratch folder (identical surface.msh and
+  .geo) gave 3415 nodes, 1940 Tet2, worst mean ratio 0.132 (vs 0.273; four-corner surface tets 38 vs 43). Both runs
+  then invert element 1766 at step 29 (no contact): a sliver with all four corners on the wall, worst at steps 27–29
+  (0.09, 0.074, −0.083), very likely the 0.132 one at step 0. The folding move: mid-node 1383, 0.17 mm inward along its
+  normal. Nothing in the fill guards against it.
+- In-between nodes sit p95 1.7–1.9 mm off the measured surface in both runs from step 1 (78 > 1 mm at step 1, 45 of
+  them within 3 mm of a rim, some in the top rim's bevel): the step-0 mesh and the 5° gate, not the fill over time.
+- Level 1 research check (research-fact-checker; opencode exit 3): 13 problems, all wording or selective figures, no
+  wrong number; fixed on the page. Its suggested check went into ~/.claude/review/research-checks.md.
+- Throwaway diagnostics in the session scratchpad `occlusion_fill/` (residual_offset.jl, step29.jl, slivers.jl,
+  dent_residue.jl, dent_split.jl); `fill_text2/residual_offset.csv` on the SSD.
+- **Awaiting the owner** (plan page https://claude.ai/artifact/J6s8dh5dk2LzM6gto3invm, v4): (1) slivers: halve and undo
+  inverting moves in the fill as `_conform_to_observations!` does (recommended), or a better step-0 mesh; (2) a normal
+  gate sweep 5/10/15/20° on A and B (recommended), or leave it; the four normals tests; the two sam-box tests; an
+  OPEN/CLOSE on SAM 3's mask; next: render the indentor run with the rig's ZED cameras.
+- **`conform=true` fails on this field (2026-12-02, owner asked whether the conforming mesher was used):** it was not
+  (render_fill.jl passes none of conform / feature_angle / uniform_size / lattice). Tried on `recon_text.h5` step 0
+  (elem 6.667, scratch folder): the free surface splits into 7 patches; Gmsh warns "Poor input mesh quality (min gamma
+  = 8.7e-06)" for the parametrization, surface 5 ends with 1 506 350 invalid elements (2D meshing 323 s), and the 3D
+  step started on 1 665 265 nodes with 11 of 15 GB in use: stopped by hand. Cause not looked into (inferred:
+  degenerate marching-cubes triangles in a sharp-edge patch; Carreau/5 meshed with conform at Δ 0.5). Conform moves
+  boundary nodes only, so it would not remove four-corner slivers anyway.
+
+## 2026-12-02 (evening) — research: conform by default, and the folding elements (owner asked for proposals)
+
+Owner: "I would like it to conform by default and the sliver problem solved. Do a research on this and make
+proposals." Scratch experiments only (session scratchpad `occlusion_fill/`: fold_kind, straight_edges, thin_sheet,
+mesh_exp, sliver_origin, brim_slice, stl_field.py); no project code changed. Plan page v7:
+https://claude.ai/artifact/J6s8dh5dk2LzM6gto3invm. Depth correction off (a render).
+- **Folds come from P2 mid-nodes moved on their own, not from slivers.** Four folds classified (brim cut by a crude
+  cylinder test cut at every step): every folding element had all 4 corners on the surface and 2 faces on it (an edge
+  cap); in each a mid-node made the largest move (0.16–2.06 mm); three of the four were not slivers at step 0 (0.28,
+  0.43, 0.70; one 0.057). `volume_update!` matches every free-surface node, mid-nodes included, so it bends edges the
+  mesher made straight (`Mesh.SecondOrderLinear = 1`).
+- **Straight edges stop them** (scratch copy of the fill: only corners matched and filled, surface mid-nodes at their
+  edge midpoints via `_TET_EDGES`, elastic solve as now): folds stopped on 4 of 5 meshes that fold today; the 3415-node
+  mesh (worst 0.132 at step 0) still folds in run A at step 50. A quality-floor guard (after the solve, an element
+  below 0.1 that the step made worse halves its surface corners' moves, up to 4×, then holds them) carries it through
+  (worst 0.095, 280 halved, 44 held). Fit cost of straight edges: free nodes to crossings median 0.44–0.45 → 0.46–0.48 mm,
+  p95 within 0.07 mm at frames 3–121. Slightly faster (fewer searches). Tet10 straight-edge validity = the corner Tet4's
+  (affine map; standard, checked numerically by the research agent, not proved here).
+- **Conform fails in Gmsh because of thin sheets in the field.** SAM 3's mask fringe leaves sheets 1–2 voxels thick at
+  z 41–43 mm out to the grid's x edges, and a one-voxel skin 1–2 mm off the wall (z 15–41). They give 6 of 7 sharp-edge
+  patches handles (χ −4…−8, 2–3 loops); Gmsh's surface meshing of those is unstable. They are also what made Gmsh's mesh
+  folder dependent: with them removed the same mesh came out in three folders (render 2809 conform / 3118 plain nodes,
+  STL 4667 / 5650), 0.4–1.4 s.
+- **Thin-sheet filter (shape-general):** opening of the closed field's inside mask with a 3×3×3 cube
+  (ImageMorphology `opening`, `strel_box`), then give back removed voxels that touch the kept body
+  (`mask .& dilate(opened, box)`), then the largest piece. Render step 0: 1718 voxels removed (1568 beyond r 27.5),
+  all patches discs. Removes 0 voxels from an axis box, a box turned 45°, a box tilted 20°, a cylinder, the dough STL.
+  Dropped: the 6-neighbour (diamond) opening bevels edges 1–2 mm; the opening without give-back cuts 0.62 mm off a
+  turned box's edges and 961 voxels off the dough's own surface.
+- **Netgen is not in the system Gmsh:** `/usr/bin/gmsh` 4.12.1 errors "Netgen optimizer is not compiled in this
+  version of Gmsh" and writes no mesh with `Mesh.OptimizeNetgen = 1` (the research agent's Netgen numbers came from
+  pip gmsh 4.15.1).
+- The 0.057 sliver (conform, brim-cut field, folder two) came from Gmsh itself (0.057 before and after the conform
+  step). A conform step with corners only + the floor gained nothing (step-0 worst 0.263 vs 0.321 today): it stays.
+- Conform helps the fill's fit: p95 1.32–1.55 mm vs 1.66–2.15 mm with one patch, same medians. On the filtered plain
+  mesh today's fill still folds at step 94 (A and B); straight edges carry it (worst 0.068), the guard at 0.10.
+- Dough STL (`smearPerception/tools/test_objects/stl/dough_24112026.stl`) as a field: open3d signed distance on a 1 mm
+  grid (`stl_field.py`, scratch); after remove_duplicated_vertices it is watertight; meshes in 1.3–1.4 s, worst 0.386–0.407.
+- **Footgun:** `mesh_from_field` deletes `observed.msh` in `out_dir` before meshing. Passing the run's data folder
+  rebuilt (overwrote) `fill_text2/mesh/`; restored byte-identical from the scratch backup, the overwritten files moved
+  to `~/to_delete/.../fill_text2/mesh_brimcut_rebuild/`. Never pass a folder whose mesh you need.
+- **Proposed, awaiting the owner:** P1 straight edges in the fill; P2 floor guard (`quality_floor = 0.1`, [not
+  decided]) + a warning when Gmsh hands over an element below it; P3 the thin-sheet filter in `_close_field` (width 3
+  voxels, [not decided]); P4 `conform = true` by default (with P3); P5 a Gmsh time limit (coreutils `timeout`, 120 s
+  [not decided]) next to the prlimit cap; six tests; then runs A/B into `fill_conform/` and the owner's STL test (field
+  held still 20 steps; a sphere pressed 5 mm into the top over 10 steps and out).
+- **Corrections after the Level 1 fact check (research-fact-checker; opencode exit 3, Spike 401; 14 wording points, every
+  table number matched its log; plan page v8):** invalid elements on the same surface.msh and settings were 28 / 142
+  (one folder, two environments), 13 238 (another folder), 1 506 350 (the hung run), not "2 to 1.5 M"; "11 of 15 GB" was
+  the machine, seen, not logged (the Gmsh prlimit cap inside an 8 GB systemd scope is 4 GiB); the hang is one folder's
+  outcome; "961 voxels" = 2530 removed by the plain opening minus 1569 beyond r 27.5 (thin_sheet logs); conform vs one
+  patch p95 over the same seven frames is 1.07–1.55 vs 1.66–2.15 mm; the Tet10 straight-edge property was checked
+  numerically by the research agent only. The filter was tested after `_close_field`, so P3 puts it at its end.
+- **Owner asked whether cause 2 can be filtered at the SAM mask instead (P3′ on the page, not tested):** against the
+  render's true masks (`sam3_text_sweep.csv`, 488 camera-steps) SAM 3 adds a median of 300–490 px outside the dough per
+  camera and misses 690–890 px of 75–87 k, so it is no wide band; the sheets plausibly come from the silhouette pixels'
+  depth (fusion takes every masked pixel's depth as surface, `view_distances`) along near-level rays from the low
+  cameras (inferred). Options: erode the mask 1–2 px, or a depth-edge (flying-pixel) filter in mm; proposed test: fuse
+  step 0 with each and count what the 3D filter still removes. OPEN/CLOSE cannot remove a thin edge band.
+
+- 2026-12-02 (night), owner chose P1 (straight surface edges in the fill) and a 1–2 px SAM mask erosion; build plan on
+  the plan page v9, awaiting go. Owner asked whether P1 loses the P2 advantage. Answer: the quadratic field inside
+  elements stays (shape functions unchanged; Stokes is Taylor–Hood, `models.jl`); the curved surface goes. Measured on
+  the conform step-0 meshes (`mesh_volume`, scratch `vol_chords.jl`): straight − curved = −1.03 % volume on the dough
+  STL (curved +0.20 %, straight −0.83 %, Gmsh plain −1.05 % against open3d's 166 779 mm³), −0.18 % on the render.
+  Gmsh's own Tet10 is straight (`SecondOrderLinear = 1`). Possible later step P1b [not decided]: after the fill, seen
+  surface mid-nodes to the observed surface with `_curve_boundary!`'s flip check (exists for step 0).
+
+- 2026-12-02 (night, later), owner chose S1 for the fill (after P1, a whole-surface fit with an identity map to the
+  volume mesh): seen surface nodes on springs (weight α·deg toward their crossing) instead of pins in `_diffuse`'s
+  Laplacian over nodes that share an element; the volume solve unchanged. Scratch experiment (`fill_variants.jl`,
+  `s1_fill.jl`, `s1_trace.jl`; control α = ∞ reproduced today's mesh to 0.0 mm on every mesh and run). S1 keeps the
+  volume and fit (STL still 20 steps: −0.16 % / +0.03 % as today, P1 −1.02 / −0.99 %; render gap median ≤ 0.03 mm,
+  P1 0.06–0.12) but does NOT stop folds alone: 3118-node plain mesh folds at step 94 for α ≥ 1 (a seen mid-node's
+  crossing asks 1.07 mm while its corners move ≤ 0.16; α = 1 passes 0.58), α = 0.3 at 113 (A) / through (B) but −0.84 %
+  volume on the conform mesh in run A; the 3415-node mesh folds element 1766, a Gmsh sliver (quality 0.13 at step 0,
+  4 corners on the surface), at step 29–32 for every α. P1 passes 3118 A/B and 3415 B, folds 3415 A at 50. Conform
+  (2809) and run (3322) meshes pass every variant. Proposed (plan page v13): S1 α = 1 + a per-element guard (that
+  element's surface mid-nodes to midpoints, then halve its corners' moves) + P3/conform; awaiting the owner.
+
+- 2026-12-02 (night, latest), owner asked whether the 3118 fold comes from the matching step. Traced (scratch
+  `fold_explain.jl`, element 1541, run B, step 94): yes. Mid-node 1345's own corridor match: at steps 90–93 its
+  crossings sit ~1 mm out (14–16° off at 93, gate fails, in between); at 94 the voxels around them are NaN and the
+  crossings left at the rim pass the 5° gate (2–4°) for that one step → seen, 1.07 mm; in between again from 95. Its
+  edge (4.92 mm) then leaves corner 549 40.5° off the chord (atan 4δ/L) and the element inverts along edge 549–552,
+  where its two surface faces meet (det J at 549 −141). Not a slow decay (`hinge_trace.jl`): det J along that edge held
+  at ~63–64 to step 83; at step 84 two of its nodes (corner 552, mid 1195) were matched 0.91/0.74 mm inward in one
+  step, which already inverted it at the nodes (det J −46.2, missed by the quadrature check) and left the faces at
+  178–179° (det J 1.6–3.9) from 85. The step-94 offset alone also folds the step-0 element (det J −89), so either jump
+  folds it on its own. S1 α = 1 / 0.3 does not prevent the step-84 event (α = 1: −7.7 at 85, −1.0 at 86; 4.2 / 1.9 at
+  93): springs on each step's move have no memory and do not see orientation (a mirrored thin element keeps its edge
+  lengths); only a det J barrier or a guard does. Counterfactual: the same step with 1345 kept in between leaves it
+  valid (min det J at its nodes 2.0). Putting
+  only 1345 back on its chord after the fill is not enough (corner 552 stays −8.6: the diffusion carried part of the
+  jump to its neighbour 1195). The rendered wall is rigid; why the field there is 1 mm out and then NaN is not traced.
+- **The runs' fold check misses corner folds** (`mesh_quality` samples quadrature points; see Known gotchas). Re-check
+  with det J at the 10 nodes as well (scratch: `mesh_quality` with Tet10 gradients at the nodes, `NODE_G` in
+  `fill_variants.jl`; `s1_fill_nodes.log`; quadrature results reproduce `s1_fill.log`): today's fill folds at a node in
+  6 of 8 render runs, 4 from step 1 (3118: element 900 inside out at a corner from step 1 to 93, quadrature quality
+  0.126); the run's own 3322 mesh in run A at step 51 for one step (elements 718, 1882 at corner 587, valid at 52), so
+  the earlier "runs A/B through 121 steps, 0 inverted" holds only at the quadrature points. STL still field: none.
+  S1 delays node folds (3415: step 1/3/7/15–16 for α 10/3/1/0.3) and removes the conform mesh's at α ≤ 3, not the
+  3322 mesh's; P1 removes all but 3415 A (50) and 3118 A (1541 at 106, its interior mid-node). No variant passes every
+  run; on the conform mesh S1 α ≤ 3 and P1 have none. Any guard must check det J at the nodes (or the exact Bézier
+  bound, Johnen et al. 2013). Plan page v18, sections "how a fold happens" and "why springs do not stop it"; fact-checked
+  (research-fact-checker; opencode 401), fixes applied.
+
+## 2026-12-02 (night) — The per-element guard tested in scratch; a viewer for the FE mesh (ParaView found)
+
+Owner: "I think guard makes sense." Tested in scratch only (session scratch `occlusion_fill/`: `fill_variants.jl`
+`guarded_interior!`, `s1_fill.jl` with `FILL_VARIANTS` and `GUARD_FLOOR`; log `guard_fill.log`). Nothing built.
+- **The guard:** after the fill and the interior solve, an element is bad when it is inside out at any of the 14
+  points of `_tet2_jacobian_gradients()` (corners, edge midpoints, quadrature points) or when its quadrature quality
+  (mean ratio) is below the floor 0.1 [not decided] and below its value before the step. Bad elements first get
+  their surface mid-nodes onto the midpoint of their edge's corners (proposed positions); still bad: the proposed
+  moves of their surface nodes are halved (s/2 down to 1/16, then 0 = undone), the interior solved again each round,
+  at most 8 rounds. Reuses the sample points and the halve-then-undo rule of `_conform_to_observations!`.
+- **Gotcha found:** in the first version an undo put the corners back but left straightened mid-nodes straight.
+  Element 1541 (3118, run A, today's fill, step 114) stayed inside out at corner 552 with all its surface nodes
+  undone (det J −8.32; `guard_quick.log`, `guard_watch.log`): it needs its curved edges. Now s scales each node's
+  whole proposed move, straightening included, so an undone element's surface nodes are exactly back (its interior
+  mid-node is re-solved); the same run then has no node fold, nothing left bad (`guard_quick2.log`, `guard_fill.log`).
+- **Results** (first fold step, quadrature / 10-node check, both at every step; runs A and B, 121 steps; STL still,
+  20): with the guard (today's fill, S1 α = 1 and 3 alike) no fold of either kind on the 3118, 2809 (conform) and
+  3322 meshes in both runs and on the STL; without it 3118 folds 94 / 1, 2809 A ✓ / 59, 3322 A ✓ / 51. The guard
+  acted in 2–17 steps there (straightening only except 3118 A: up to 5 rounds, 9–36 moves undone), never on the STL,
+  2809 B, 3322 B. **3415 (Gmsh sliver mesh), run A: not resolved** — 64–108 steps, all 8 rounds used in some steps,
+  205–477 moves undone, first inside out at a node at step 53–54 (elements 1515; 685, 1254), 19 / 26 / 136
+  element-steps still bad by the guard's test (α 3 / ∞ / 1). A node is undone after 5 rounds, so the round cap may
+  not be the cause. Run B on 3415: clean, straightening in 98–109 steps, worst held at the floor.
+- **Cost:** where both ran 121 steps (2809 A, 3322 A) gap p95 (0.685 / 1.61 / 1.574 mm) and volume (within
+  0.03 %) match at step 121, node positions don't (single coordinates up to 0.6–1.1 mm apart). 3415 has no unguarded
+  run past step 29; with the guard run A ends at gap p95 1.68 / 2.26 / 2.10 mm (today / α 1 / α 3) against run B
+  1.77–1.78, cause (undone moves or contact) not separated. Time: +20 to +55 % per step in all 12 pairs with the same
+  run without the guard, also where it never acted (the check costs, inferred); single runs, a repeat of 3118 A with
+  the guard took 257 against 82 ms/step (3×).
+- **Next, proposed (plan page v20, "#guard"):** trace 1515 on 3415 A (why the rounds don't fix it), then a build plan
+  S1 + guard (α, floor [not decided]) + conform at step 0, replacing P1. Awaiting the owner.
+- **Viewer:** owner asked to see the FE mesh deform through the update, from any angle and cut in half (suggested
+  Open3D), then: "paraview is installed in the laptop". Two installs: `/opt/ParaView` 5.13.2 (bin: paraview,
+  pvbatch, pvpython) and `~/ParaView` 6.2.0, neither on PATH; the GUI has `--script`; inside Claude's sandbox the GUI
+  cannot start (no display), pvbatch works. Crinkle clip keeps every cell with at least one node on the kept side, not
+  by its centre (5.13.2, one P2 tet, scratch `crinkle_test.py`; the fact-checker found it on a linear tet). `write_scene` (io.jl) writes curved P2 cells (VTK Lagrange tet, same node order)
+  as a PVD series but only one point field `p` and fixed file names (`timestep_i`, `displacement.pvd`). Proposed
+  (v20): extend `write_scene` with per-step point/cell fields and a series name, `write_point_series` for the
+  crossings, a series per run from `render_fill.jl` (v, moves, quality at quadrature points and nodes, guard action,
+  `folds_<run>.csv`), a pvpython setup script (`fill_view.py`: Crinkle clip, colour, Nonlinear Subdivision ≥ 2);
+  5 tests (ReadVTK.jl as a test-only dependency). Size estimate ~54 MB per run before compression (float64, 3118
+  nodes, 1766 elements, 121 steps). Open3D (`view_fe_mesh.py` + HDF5, ~13 MB) kept as option A. Awaiting the go.
+- **Level 1 fact check** (research-fact-checker; opencode exit 3, Spike 401): 12 findings, all verified and fixed on
+  page v21 (Crinkle rule, the second install, the 3415 A-vs-B comparison is not a guard cost, the fix's log predated
+  the code, time repeats 3× not 2×, "conform needed it least" unsupported, rounds/halving [not decided], first-fold
+  wording, α list, the mock's step, size bases).
+- **Owner, 2026-12-02 (late): S1 removed.** "if the springs does not help the elements not invert I suggest removing
+  it. But keep the surface mesh as is. It's just a connectivity matrix for the surface." The fill stays today's: a seen
+  node is prescribed onto its crossing, an in-between node takes the mean of its surface neighbours
+  (`_surface_neighbours`: surface nodes sharing an element, unchanged); no spring weight α, no separate surface mesh.
+  The guard runs after the interior solve. Basis: without the guard S1 folds at the same quadrature step as today for
+  α ≥ 1; with it, today's fill and S1 (α 1, 3) are equally fold-free on 3118/2809/3322 (3415 A: 26 vs 136 / 19
+  element-steps left bad). S1 existed only in scratch (`update_s1!`), so nothing on a branch changes. Proposed build
+  plan now: today's fill + guard + conform at step 0, replacing P1 (after tracing element 1515 on 3415 A). Plan page
+  v22, restructured on the owner's request ("update the artifacts ... it is a mess now"): status and decisions on top,
+  older sections as a closed record.
+
+## 2026-12-02 (night, later) — Owner's decisions on the guard build; element 1515 traced; fill + guard timing
+
+- **Owner:** "1. Paraview is good enough. 2. Replace 01 [read as: replace P1], 3. Sounds good. Keep in mind things
+  should be faster than realtime." So: ParaView viewer (option B); the build replaces P1 with the guard; guard settings
+  as tested (floor 0.1, ≤ 8 rounds, halve 4× then undo). Real time taken as the reconstruction's step, dt = 0.1 s
+  (`recon_text.h5` attribute `dt_ns`, 10 Hz) [not decided; asked on plan page v23].
+- **Trace of 1515** (3415-node Gmsh mesh `residual/mesh`, run A, today's fill + guard; scratch `guard_watch.jl`,
+  `trace_1515.log`, `sliver_check.jl`): 1515 is not a sliver (q0 0.80). Its neighbour 1766 is the mesh's only sliver
+  (q0 0.132, next worst 0.352), all four corners and 9 of 10 nodes on the surface; they share node 594. 1766 is bad at
+  43 of steps 1–48 (not 30, 31, 40–42): straightening alone fixes it there; from step 49 (second press, contact 48–61) the
+  guard undoes all 9 of its surface nodes every step. 594 lags the dent; 1515 starts each step flatter (q 0.80 → 0.50
+  before steps 49–53; det J at corner 551 after the guard 219, 152, 89, 9.1); step 53 halving 594 inverts it at 551
+  (−10.1), undoing all six of its surface nodes leaves −7.6 (its interior nodes are solved from the moves around it);
+  step 54 −19.6. Cause [inferred from s and det J; the log has no positions]: a low-quality element lying in the surface that cannot
+  follow the surface's moves; holding it pins the surface. Elements with four corners on the free surface are common
+  (38–136 per mesh on all four meshes, `sliver_check.log`); 1766's quality sets it apart (0.132 vs worst 0.25–0.32 on
+  the others). Run A's other unresolved steps (26 element-steps at 23 steps, 53–121) are not traced. Floor 0 or
+  0.05 instead of 0.1 is not better on 3415 A (first node fold 54 vs 53, worst 0.035 vs 0.099; unresolved counts not
+  comparable since "bad" changes with the floor); 3118, 2809, 3322
+  unchanged (`guard_floor0.0.log`, `guard_floor0.05.log`). Fix ideas for later (not in the build): step-0 quality check
+  with a threshold above the floor (1766 is above 0.1; e.g. 0.2 [not decided]); or undone nodes follow their
+  element's mean move.
+- **Timing, fill + guard as tested** (scratch `guard_timing.jl`, `guard_speed.jl`; quiet laptop, -O3, 1 Julia thread,
+  BLAS 8; 121 steps after a warm-up on a copy): median 73/71 (3322 A/B), 61/58 (2809), 69/66 (3118), 130/125 ms
+  (3415); steps > 100 ms 8/2, 5/1, 18/6, 108/109 of 121. Median step 3322 B: interior 37 (assembly ~7, Pardiso
+  factorization ~17, one refined solve ~5.5; `interior_bench*.log`), check 12 (three `mesh_quality` passes; it
+  allocates), corridor 12, normals 3, crossings 3, fill 1. A guard round = another full interior solve + check (~50
+  ms). First step 183–283 ms (first factorization of the run's mesh); other ~200 ms spikes [inferred GC].
+- **Prototypes, same final mesh to ≤ 2.8e-14 mm:** fused allocation-free check (hand 3×3 det) 1.5–2.3 ms instead of
+  10–13; the step's factorization reused for the guard's rounds: guard work 10–11 instead of ~50 ms (3415). My first
+  solve was slower (42–54 ms) from a type instability (a function barrier fixes it; parts add up to ~31 ms). Keeping
+  the factorization across steps (refinement against an old factor, as `simulate`) was slower (41–62 ms): dropped.
+  Estimate after the build ~50–58 ms median on these meshes (not measured end to end: the ~31 ms interior is a sum of
+  parts timed alone, the type-instability cause untested, the prototype carried q_prev and neighbours across steps
+  while the build keeps no state, ~1.5 ms more); steps over 100 ms remain (prototype 2–6 a run, 9/42 on 3415 B/A).
+  Level 1 fact check (research-fact-checker; opencode exit 3): 13 findings, verified and fixed on page v23 (the
+  "every step" claim vs steps the log does not print, the trace generalised past step 54, 1515 has three surface
+  corners, inferred mechanism unlabelled, floor comparison not like for like, the estimate's "only first and pauses",
+  parts presented as the whole interior, spikes not in the solve phase, status line without the sliver mesh).
+- **Build plan proposed (plan page v23 "#build", awaiting the go):** (1) guard in `volume_update!(mdl, field; guard=true,
+  quality_floor=0.1, guard_rounds=8)` returning `guard` stats, Tet10 only (ArgumentError otherwise; Hex2 tests pass
+  guard=false), both interiors; (2) `_element_quality!` + factorize once per step (`_prescribed_system`,
+  `_solve_prescribed`; the estimation's `volume_update!(mdl, nodes, normals, d)` untouched; no state between steps);
+  (3) render_fill: conform=true at step 0 (P4 default stays open), step-0 sub-floor elements logged, guard stats, both
+  fold checks, timing summary, setup before the loop; (4) ParaView writer as the v20 viewer plan; (5) smearPerception
+  mask erosion unchanged from the v9 plan. 17 tests. After: built guard reproduces scratch meshes to 1e-9 mm; erosion
+  k check; runs A/B into `fill_guard/`; STL test; ParaView screenshots. Out: sliver fix, P3–P5, step-0-geometry
+  interior (~20 ms/step less, different result), corridor speed, GC, SAM 3 (0.3 s/image).
+- **Owner's go, 2026-12-02 (night): "Yes for both. For 2, let's leave this as proposed now and visit back later; note
+  this as a todo."** Build plan v23 approved (5 tasks, 17 tests). **TODO (owner): revisit what "faster than real time"
+  means** — for now one perception step, 0.1 s: fill median < 60 ms, p95 < 100 ms, first step and pauses reported.
+
+## 2026-12-03 — Guard build done (branch occlusion-fill, not pushed); erosion fails for conform; the STL test
+
+- **Built on the owner's go of 2026-12-02 (plan page v23, 5 tasks), each task Level-1 reviewed (opencode exit 3/401,
+  then code-task-reviewer) and fixed.** Worktree `.worktrees/occlusion-fill`, branch `occlusion-fill`, NOT pushed or
+  merged (Level 2 before any merge): 9bbf4f8 + 60860bf guard in `volume_update!(mdl, field; guard=true,
+  quality_floor=0.1, guard_rounds=8)` (`_guarded_interior`, `_element_quality!`, `_orientation` in
+  src/optimization/volume_fill.jl; factorize once per step in src/solver/volume_update.jl; Tet10 only, else
+  ArgumentError "pass guard=false"; returns `guard = (; acted, straightened, rounds, undone, unresolved)`);
+  3ca2faa + cb88b1b render_fill.jl (conform at step 0, guard stats, folds at the quadrature AND the 14 points, time
+  against 100 ms; warm-up on a copy); 063ffa8 + 5da51bc ParaView output (`write_scene` point/cell fields,
+  `write_point_series`, `series_<A|B>/`, `folds_<A|B>.csv`, `experiments/occlusion_fill/fill_view.py`: Crinkle clip,
+  `--field v|move_since_0|mean_ratio_14`, `--origin/--normal`; test/write_scene_test.jl); b493268 + 72cb172
+  `experiments/occlusion_fill/stl_fill.jl` (`ELEM_SIZE = 6.667` now one constant in render_fill.jl). smearPerception
+  sam-box: 253cb75 + 9d79918 `--mask-erode PX`, f12d4cb + 8fd1de5 `tools/test_objects/stl_field.py` (mm, not the SI
+  `--save-field` record).
+- **Reproduction:** the built guard gives the scratch version's nodes to <= 2.8e-14 mm on the four render meshes, runs
+  A and B, acting on the same elements.
+- **Erosion (task 5) does NOT clear the thin sheets:** steps 0-4 with k = 0, 1, 2 px (`SMEAR-DataFiles/output/
+  occlusion_fill/carreau5_rigid_top_py_my/erode_check/`); conform meshing of step 0 fails at every k in both folders
+  (k0 overlapping facets; k1 a discrete curve with wrong topology; k2 segment-facet intersection; "No elements in
+  volume 1"). Sharp-edge patches 7 / 5 / 2, highest genus 4 / 6 / 19. Erosion improves the crossings (step 0 median
+  0.012 -> 0.003 mm, beyond mu 3.137 mm 337 -> 262, max 9.0 -> 6.2 mm) at -13 % crossings at k = 2; p95 stays ~2 mm.
+  As the approved plan said: back to the owner with P3 (3x3x3 opening + give-back of removed voxels touching the
+  opened body, then the largest piece; removed voxels outside) as the fallback. Recommended to the owner: P3 as a
+  `_close_field`/`mesh_from_field` option (e.g. `sheet_filter`, off by default, [not decided]); alternatives (b) runs
+  A/B now on the plain mesh, (c) k = 3, 4. Runs A/B into `fill_guard/` and the whole-bag erosion run wait on it.
+- **STL test** (`stl_fill.jl`, owner's spec; `SMEAR-DataFiles/output/occlusion_fill/stl_dough_24112026/`): the 24 Nov
+  dough STL as a signed distance field (1 mm), conform mesh 4799 nodes, identical in three folders. Held still 20
+  steps: no fold, guard never acts, nodes move 0.09 mm at step 1 and creep to 0.14 mm by step 8, then stay; volume
+  -0.17 % from step 1. Sphere (r 15) pressed 5 mm into the top and out: run A (contact) follows it in, lags on the way
+  out (1.21 mm off at step 17, 0.50 mm at step 20 with nodes 1.34 mm from step 0; NOT traced; inferred: the dent's
+  tilted crossings fail the 5 deg gate once nodes leave the sphere); run B (no contact) never follows the dent (4.89 mm
+  off at full depth, 44 nodes inside the sphere, all v = 0.5: the dent's crossings fail the 5 deg gate against the
+  undeformed node normals, checked with a scratch script). No folds in any run, worst mean ratio 0.28-0.34. Time on
+  4799 nodes: median 91-100 ms, p95 111-156 ms, 5-10 of 20 steps over 100 ms: over the 60 ms target (todo).
+- **ParaView screenshots** (owner's list, on page v25): 1541 (3118 mesh, run B, step 94: no fold with the guard, run B
+  fold-free over 121 steps on that mesh); 1515 and 1766 (3415 mesh, run A, step 53: 1515 inside out at the 14 points
+  steps 53-59; other folds 1254/1930/1932 at 56, 1429 at 60 and 70). Their reruns overlapped another job: timings not used.
+- **Two guard findings, not fixed (owner to judge):** A (limit) a sliver's undone nodes pin the surface and a neighbour
+  folds (1766 -> 1515); B (slip, in the built and the tested guard) `moves()` puts a straightened mid-node at the
+  midpoint of its corners' FULL proposed moves times its own share `s[m]`, so when a corner is halved more often than
+  the mid-node the edge is not straight; fix would use the corners' scaled moves. Effect on runs not measured.
+- **Tests proposed, not written (await approval):** P3's four (+ optional conform of a sheet field), an stl_field.py ->
+  `read_stl_field` contract test (STL review point 1), render_fill -> `write_series` wiring (task-4 review finding 1).
+- Pre-existing bug seen: `scripts/reconstruct_bag.py --help` raises TypeError on smearPerception's main checkout.
+- Plan page v25: https://claude.ai/artifact/J6s8dh5dk2LzM6gto3invm (build results, decision 1 = the sheets).
+
+## 2026-12-03 (later) — Owner: node motion restricted to a small neighbourhood along the normal (plan, not built)
+
+- **Owner, 2026-12-03:** asked how nodes match if the search runs along the node normal (answer: the corridor along
+  n̂ picks the crossing, but the node then moves along the CROSSING's normal onto its plane, `_onto_plane`; in-between
+  nodes get the neighbours' mean 3D move; probe nodes go along the nearest sample's normal), then: **"The motion of
+  the node should be restricted to a small neighborhood along the normal."**
+- **Measured today's motion** (scratch `normal_motion.jl`/`.csv`; STL still/press A/B on a remade mesh, render 3118
+  A/B, 3415 A): tangential share of the motion: seen 4-5 % (the 5 deg gate), in between 21-45 %, probe 18-25 %;
+  largest move along the normal in one step: seen up to 5.49 mm, in between 4.58, probe 2.91 (10 mm reach). Node-steps
+  over 1 mm: seen 3-23 per run, in between 0-53, probe 4-10. At 0.5 mm the probe nodes would be cut in ~half their
+  steps (338 of 644 on 3118 A).
+- **Plan on page v26 (decision 1), awaiting the go:** every free-surface move x + t·n̂ (n̂ at the step's start),
+  |t| <= r: seen = line-plane intersection t = n_c·(c − x)/(n_c·n̂), search reach r, beyond r no match; in between =
+  diffuse the scalar t (max principle keeps |t| <= r); probe push along n̂ clipped to r (a node may stay inside a step);
+  guard straightening only along the mid-node normal from the corners' halved moves (fixes finding B); `cap` becomes r,
+  default 1.0 mm [not decided]. Choices for the owner: r (1 mm rec.), beyond r (no match rec. vs clip), probe obeys r
+  (rec.). 7 tests proposed; 5 existing testsets change.
+- **Gotcha:** the STL field's conform mesh remade in a temp folder has 4649 nodes, not the 4799 of stl_fill's three
+  folders: Gmsh's folder dependence is not only the thin sheets'.
+- **Owner correction, same day: "I need the update in 2 steps, 5 mm per step."** Read as: one fill step = two passes;
+  each pass moves a free-surface node only along its normal at that pass's start, |t| <= 5 mm; normals recomputed
+  between the passes; up to 10 mm a step in all (today's reach). The r = 1 mm plan (v26) is superseded; page v27,
+  decision 1, asks the owner to confirm the reading. Recommended: search reach 10 mm per pass (move cut at 5 mm), the
+  interior + guard once after both passes; crossings once per step. The 5 mm cut would have acted on 1 node-step in
+  the measured runs (3415 A, seen, 5.51 mm 3D), none over 10 mm: the change is the direction plus the second match.
+  Cost [estimate]: +~16 ms a step (normals 3 + corridor 12 + fill 1). Nothing implemented.
+- **Correction: the two-pass reading above was wrong.** Owner: "I mean the indentation in two steps. Consider two
+  frames during the indentation I see that you do the complete indentation in one step." Checked: no run pressed in
+  one frame (STL test 0.5 mm/frame, 5 mm over 10; render 1 mm/frame, presses at frames 6-19, 48-61, 102-115, force =
+  overlap at 1 N/mm). The 5.5 mm one-frame moves were 3415 A frames 70-73 (sliver folds), not an indentation.
+  Proposed (page v28, decision 1): the STL test pressed in 2 frames of 5 mm (10 mm deep; alt. 2 x 2.5 mm), out in 2,
+  runs A/B, today's fill; stl_fill.jl press depth/frames/section frames become arguments (defaults = today); output
+  stl_dough_24112026/press_2x5/; no new test. The motion-along-normal direction stays open (r follows this run).
+- **Owner's answer:** keep 5 mm deep; press it in 4 frames (1.25 mm/frame) "for presenting purposes" (better
+  visualization) and in 1 frame for testing ("worst case scenario"). Page v29 decision 1: both, runs A/B each,
+  today's fill; stl_fill.jl gets an optional press-frame count (sections at half/full/1.5x, defaults = today's 10 ->
+  5/10/15) and can skip the held-still run; outputs stl_dough_24112026/press_4/, press_1/. Awaiting the go.
+- **Owner's go (2026-12-03): the 5 mm STL press in 4 frames and in 1 frame; "keep as is for now" for the
+  node-motion-along-the-normal direction (parked; its plans v26/v27 in the page record).** Built: stl_fill.jl
+  `--press-frames=N` (section frames half/full/1.5x), `--mesh=DIR` (read the saved conform mesh: a new out_dir would
+  remesh in a new folder, and Gmsh can give another mesh there, 4649 vs 4799 nodes seen), `--no-still`. Check: the
+  defaults with `--mesh=stl_dough_24112026/mesh_a` reproduced every non-timing value of the earlier summary/still/
+  press tables exactly (scratch stl_check_default). Level 1: opencode 401 -> code-task-reviewer PASS, 3 minor notes
+  (2 taken: docstring for odd N, pointer comment; elem_size with --mesh only labels the mesh). Commit f70397e on
+  occlusion-fill, not pushed. Depth correction off (STL field).
+- **Results** (SSD stl_dough_24112026/press_4, press_1; page v30): with contact the mesh follows 5 mm in ONE frame
+  (0.50 mm max off at full depth, probe nodes moved 4.95 mm, no fold, guard never acted); worst mean ratio falls with
+  the step: 0.284 (10 frames), 0.179 (4), 0.109 (1, just above the 0.1 floor). Release lags: 4 frames 0.89 mm max on
+  the way out, 0.57 at the end, top 1.20 mm from start; 1 frame: the whole dent stays (4.91 mm off, moved 4.95,
+  volume -0.68 % vs -0.17 held still). Inferred cause (counts only, not traced): at the release between 78 -> 140,
+  camera-matched nodes move <= 0.07 mm, so the dent's nodes find no crossing within the 5 deg gate (normals tilted vs
+  the flat top) -> the gate sweep. Without contact never follows (4.91 mm, 44 nodes in the sphere). 114-133 ms median.
+  ParaView cut views: `fill_view.py <series> --field move_since_0 --origin 0.04 -0.09 61.73 --normal 1 0 0`.
+- **Fact check of the press results (research-fact-checker; opencode 401):** no wrong number in ~120. Four wording
+  fixes on page v31: B moved 0.10-0.14 mm (the held-still settling, not "never moved"); 60 ms is the PROPOSED target
+  (scripts' BUDGET_MS is 100); timing spread ~20 ms between runs (the 10-frame setup: 117-123 ms median in the
+  2026-12-03 check run vs 98-100 earlier), so the rows' time differences are noise; moved_since_0_max is any node,
+  not "the top". Runs used the working tree that became f70397e (only a docstring and a comment changed after).
+  New research check (timings need a repeat's spread) added to ~/.claude/review/research-checks.md.
+- **Owner: "can we make the indentation a bit bigger? what is the trajectory of z now?"** Now: straight down along z
+  at the dough's highest point (0.04, -0.09, 61.73) mm, lowest point 61.73 - d, centre 76.73 - d (r 15). Dough ~65 mm
+  wide, 61.7 mm high, domed. Dent width in the x = 0.04 section: 20 mm at 5 mm deep, 26 at 10, 29 at 15 (= r; deeper
+  would overhang). Proposed on page v32 (decision 1): `--press-depth=D` (default 5), 10 mm in 4 frames and in 1 frame,
+  runs A/B, outputs press_4_d10/, press_1_d10/; check = press_1 rerun at 5 mm. Awaiting the go.
+  **Gotcha:** h5py reads stl_field.py's field.h5 as (z, y, x) (Julia reads (x, y, z)); transpose before slicing.
+- **Owner's go: "go for 15mm that would be in 12 steps"** (1.25 mm/frame, frames 0-24). Built `--press-depth=D`
+  (dd6be48 on occlusion-fill, not pushed; check: 1-frame at 5 mm reproduced press_1 exactly; Level 1 PASS, one
+  cosmetic note taken). Run A/B into SSD stl_dough_24112026/press_12_d15/ (page v33). Results: frames 0-4 identical
+  to press_4 (same rate). A: guard acts from frame 5 (6.25 mm) to 19; nodes left inside the sphere (1 at 5-6, 29 at 7,
+  74 at full depth); the deepest node stops at 9.68 mm (frames 8-17); from frame 8 (10 mm) elements inside out at the
+  14 points (never at quadrature points): 11 elements, 34 element-frames, frames 8-18, guard unresolved, worst ratio
+  -0.151; full depth 5.91 mm off (dent ~6 mm short); end 1.87 mm off, moved 3.87, volume -0.40 %; 188 ms median,
+  guard-round frames 204-299 ms. B: 13.57 mm off at full depth, 88 nodes inside. Inferred (not traced): total depth,
+  not step size (same rate fine to 5 mm); ~6.7 mm elements crushed; guard undo pins probe nodes inside (finding A).
+  Ideas only: finer top elements, remesh on quality drop, undone nodes follow neighbours.
+
+- 2026-12-03 (later), 15 mm folds TRACED (owner: "remeshing when element quality drops; quasi-elastic, right?" and
+  "this is basically a displacement controlled problem, same as displacement-controlled Stokes/elastic squeeze flow,
+  what goes wrong here?"). Interior is `:elastic` (E 1, ν 0.3 from render_fill.jl, one solve per frame on the current
+  shape, every free-surface node prescribed, table u_z = 0). Corrects the earlier "crushed" inference: in all 34
+  element-frames inside out at the 14 points, the corner tet is at 0.44-1.53 of its frame-0 volume (median 0.85),
+  never negative, so every fold is a BENT EDGE, not a crushed element (scratch pvbatch on series_press_A: det J at
+  the 14 points, corner-tet volumes). Element 2181 (first fold, frame 8, one face on the top): top-edge mid-node 0.93
+  mm off its chord by frame 7; inside out only at that edge's corner c0 (det J -0.015 x frame 0), corners at 86 %
+  volume; mean ratio 14 pts 0.772 / 0.110 / -0.035 at frames 0 / 7 / 8. Frame 7 -> 8 its six face nodes moved 0 (the
+  guard undid the frame's move, restoring the bent edge by design) and the solve moved its 4 interior nodes 0.03-0.11
+  mm, which tipped it. 9 of 11 folded elements have 3 corners + 3 mid-nodes on the free surface. Difference with the
+  squeeze: there only the plates are prescribed (rigid) and every other node, mid-nodes included, comes from one
+  solve; here all 1510 free-surface nodes (frame 8: 55 sphere, 1357 camera, 98 between) are placed on their own.
+  Remesh trigger, if ever: the 14-point ratio (0.344 -> 0.179 at frame 4, 0.095 at 7), never the quadrature ratio
+  (min 0.250 in this run). Proposed (page v34, decision 1, awaits owner): `straight_edges` option = corners filled,
+  surface mid-nodes at their corners' midpoint (scratch `update_p1!` of 2026-12-02), runs press_12_d15_straight/
+  and press_4_straight/, one test; remeshing (Gmsh from the current boundary, ~1-2 s each) only if corner tets
+  degrade. Fact check of the 15 mm section: element size is 8.49 mm mean edge (p5-p95 5.64-11.52) not the 6.667
+  target; repeats differ by up to 45 ms (press_1 A 132.7 vs 177.3); both fixed on the page.
+- 2026-12-03 (later still), element 2181 frame by frame (owner asked for an illustration; page v35). det J at c0 =
+  t01 . (t02 x t03), t0i = chord + 4 * (mid-node offset): c1's height above the plane of c0's other two edges stays
+  3.4-3.9 mm; the bend's tilt (4 x the offset across that plane) grows 0 -> 1.9 mm by frame 6 while c0, the mid-node
+  and c1 sit on the sphere (within 0.02 mm from frame 2; the edge follows the sphere's curve, offset 0.48-0.56 mm),
+  jumps to 3.41 at frame 7 and passes the height at frame 8 (3.45 vs 3.42): edge leaves c0 at 53 / 17 / 1.7 / -0.3
+  deg at frames 0 / 6 / 7 / 8. CORRECTION to the entry above: at frame 7 c0 ends 0.65 mm inside the sphere while its
+  mid-node and c1 go fully onto it; the guard ran 3 halving rounds that frame (27 straightened, 29 nodes inside), and
+  `_guarded_interior` halves the shares of EVERY node of each bad element node by node (corners and mid-nodes), so a
+  held corner bends its other edges. Its `acted` record lists only the first round's bad elements (none of c0's 8),
+  so which element held c0 is not shown (inferred: the guard). Hence the proposed `straight_edges` must also keep
+  each surface mid-node at the mean of its corners' scaled moves inside the guard. Scratch: e2181_corner.py,
+  e2181_sphere.py, e2181_guard.py (pvbatch on series_press_A), page_v35_splice.py.
+- 2026-12-03, owner: "surface mesh or volume mesh?" Volume. Of the 34 folded element-frames, 32 have a face on the
+  free surface and none of those 6-node surface triangles folds (corner normals keep their side against the centre
+  normal; 2181's normal at c0 turns 34 deg by frame 7); 2 touch the surface by an edge only. What flips is the tet:
+  det J(c0) = t03 . (t01 x t02), and 2181's interior edge c0->c3 goes from 84.5 deg into the dough (frame 0) to 0.3
+  deg outside the surface's tangent plane at c0 (frame 8), the plane tilted by the bent surface edges. Scratch
+  e2181_face.py, fold_faces.py; page v37.
+- 2026-12-03, owner: "remeshing makes sense", then "what are the other viable options?" Options on page v38 (#edges):
+  A straight surface edges; B remesh the volume inside the current surface when the worst mean ratio at the 14
+  points < 0.2 [not decided]; C = A + B (was recommended); D the solve places the surface mid-nodes (untested);
+  E the guard halves whole edges; F finer top elements. Not viable: remeshing the surface too, stiffer small elements.
+  Remesh trial (scratch remesh_spike/, numpy check against the run's own measure: 0.179 on frame 4): the run's
+  frame-4 / frame-8 surfaces (463 corners, 922 corner triangles, one discrete surface, MSH 2.2) filled by the Gmsh
+  CLI (`Surface Loop(1)={1}; Volume(1)={1}`, CharacteristicLengthMax 6.667, Optimize 1) in 0.08 / 0.06 s wall,
+  2877 / 2859 tets; with the run's curved surface mid-nodes kept 2 / 3 tets are inside out at once, with the
+  surface mid-nodes straightened 0, worst mean ratio 0.401 / 0.415 (today's mesh 0.179 / -0.034). So a remesh must
+  straighten the surface. Not timed: writing the surface, reading back, rebuilding the model and factorization.
+  OWNER'S PICK (2026-12-03): "lets try straight surface edges first" (A). Plan on page v38 (#plan-a), awaits go:
+  `volume_update!(...; straight_edges=false)`; with true, `_surface_edges(IEN, nodes)` (candidate mid-node ->
+  corners, ArgumentError if a corner is not a candidate), fill on corners only, mid-nodes at their corners'
+  midpoint (v NaN), and in `_guarded_interior(...; edges)` a surface mid-node moves by the mean of its corners'
+  scaled moves plus its own share of the step onto its chord (undo exact; halving keeps the edge straight).
+  Runs press_12_d15_straight/, press_4_straight/, press_1_straight/ on the 4799-node mesh; flag-off check against
+  press_12_d15/; four tests to approve. B only if the corner tets degrade.
+
+## 2026-12-03 (evening) — Straight surface edges (option A) built and run; a fold on the release (owner decides)
+
+Owner's go ("go aheas") on the plan of page v38: built on branch `occlusion-fill` (worktree), 5d317d2 + review
+fixes 7781a49, NOT pushed or merged.
+- `volume_update!(...; straight_edges=false)`. With true: `_surface_edges(IEN, nodes)` (candidate mid-node ->
+  its edge's corners from `_TET_EDGES`; ArgumentError if a corner is not a candidate); visibility, matching,
+  diffusion and push-out on the candidate corners only; the table rule (u_z = 0) on the corners first, then
+  `_on_chords!` puts every candidate mid-node on its chord (v = NaN: placed, not matched). In
+  `_guarded_interior(...; edges)` a mid-node's share = mean of its corners' shares and its move = mean of their
+  scaled moves + share x ((X_a + X_b)/2 - X_m): halving keeps the edge straight, undoing both corners puts it
+  back exactly (also an edge curved before the step). Deviates in wording from the plan ("its own share").
+- Review (code-task-reviewer; opencode 401 / exit 3): fixes in 7781a49 = straight_edges refuses non-Tet10 meshes
+  at the entry (a P1 mesh with guard=false reached `_surface_edges`, which indexes by Tet10 node position), the
+  guard skips its second solve when nothing was straightened, docstring on how undone chord mid-nodes count.
+  Proposed test for the refusal (P1 mesh, guard off) awaits the owner; the check was tried once by hand.
+- Tests: volume_fill_test.jl testset "straight surface edges" (4 approved tests, 13 checks; 124 in the file), each
+  mutation-checked. Pkg.test() after the fixes: 98 409 pass + the 5 known failures (Aqua stale deps, fit_model_3d).
+- Scripts: render_fill.jl `run_fill(...; straight_edges)`, chord mid-nodes in no node group, new column
+  `inside_indentor_chords` (`inside_indentor` keeps its meaning); stl_fill.jl `--straight-edges`. Flag-off rerun of
+  the 15 mm press after the fixes = press_12_d15's tables exactly (34 columns but ms, same folds).
+- Runs (SSD stl_dough_24112026/press_12_d15_straight, press_4_straight, press_1_straight; saved 4799-node mesh;
+  STL field, depth correction off). Today vs straight, run A:
+  15 mm/12 frames: inside out at the 14 points 34 element-frames (11 elements, frames 8-18) vs 8 (element 1598
+  only, frames 17-24, none on the way in); nodes inside the sphere at frame 12: 74 (corners + mid-nodes) vs 67
+  (18 corners + 49 mid-nodes on chords; a chord between corners on the sphere lies inside it); largest distance to
+  the surface at full depth / end 5.91 / 1.87 vs 6.35 / 7.45 mm; worst 14-point mean ratio -0.151 vs -0.266;
+  volume at the end -0.40 vs -2.48 %. 5 mm/4: worst ratio 0.179 vs 0.344, no folds; distance 0.89 / 0.57 vs
+  1.19 / 0.64 mm. 5 mm/1: 0.109 vs 0.335, no folds; dent kept after the release 4.91 vs 4.62 mm.
+  Every straight run loses ~1.2 % volume at frame 1, with or without contact (today -0.17 to -0.20 %; the 1-frame
+  press with contact -0.68 vs -1.67 %, its press is frame 1): the conform mesh's surface mid-nodes sit on the curved
+  surface at frame 0 and frame 1 puts them on chords. Median ms per frame today 114-188, straight 77-139 (35-55 ms
+  less; repeats differ by ~20 ms). Runs B: no folds either way; at rest distance 0.29 vs 0.43 mm.
+- Element 1598 (15 mm straight, frames 14-24, scratch e1598_trace.py): face on the surface (c0, c1, c2) straight,
+  corner tet positive (0.53 of frame 0 at frame 14, 0.28 at frame 20), inside edges bent 0.74-1.45 mm off their
+  chords by the quasi-elastic solve; det J < 0 at c1 from frame 17. Inside out before the step from then on, so
+  the guard undoes its surface nodes every frame (moved 0.00) while the interior moves: the dent stays (c1 = node
+  446 ends 8.7 mm from its start, most of any node; neighbours 4.6-6.6 mm). corner_tets_all.py: no corner tet <= 0
+  in any frame of the straight run (smallest 0.158 of frame-0 volume), worst corner-tet mean ratio 0.183 (frame 9),
+  0.19 (frames 20-24). Inferred, not run: with straight inside edges too the element would be affine and right side
+  up; a run with them would take another path.
+- Decision 1 for the owner (page v39 #release-options): (a) every edge straight (inside mid-nodes onto chords after
+  the solve; recommended, then the three runs again), (b) remesh (B) when the corner tets fall below 0.2, (c) the
+  guard leaves alone an element already inside out before the step. Also: keep the 1.2 % volume step at frame 1, or
+  conform the first mesh with straight edges. Nothing of (a)/(b)/(c) built.
+- CORRECTIONS after the Level 1 fact-check (research-fact-checker; opencode 401) of the same day, each checked:
+  timing above ("35-55 ms less") compared afternoon straight runs with MORNING runs; today's 15 mm run repeated in
+  the afternoon on 5d317d2 (scratch stl_check_d15_off.before_fix, 14:16, same code as the straight runs) has
+  median 151 / 98 ms (A / B), after the fixes 155 / 89 ms, morning 188 / 118 ms: repeats differ by 20-37 ms;
+  straight is 12-15 ms faster at 15 mm in the same session, the 5 mm presses have no same-session repeat. Most
+  frames are over 100 ms either way (straight A 17 of 24). Today's 34 folded element-frames: 14 on the way in
+  (worst -0.126 at frame 12), 20 on the release. The straight run stays positive pressing in only just: worst
+  14-point mean ratio < 0.2 from frame 7, 0.002 at frame 10, while every corner tet is >= 0.175 of frame 0
+  with ratio >= 0.183 (rerun corner_tets_all.py: < 0.2 at frames 9-10 and 20-24) -> the near-zero quality also
+  comes from bent inside edges (an all-straight Tet10 has its corner tet's ratio at all 14 points). The straight
+  runs (14:17-14:19) ran on 5d317d2; the fixes (applied 14:21, committed 14:30) change no node position; the
+  flag-off rerun (14:23) and Pkg.test (14:28) ran on the fixed code. 1-frame press with contact: frame 1 is the
+  press (-1.67 vs -0.68 %), so "1.2 % at frame 1" holds for the other runs. 1598's inside nodes move only at
+  frames 17, 18, 20 after the fold (not "keeps moving"). Mutation checks of the 4 tests were done by hand while
+  writing them; no log kept. Page v40 corrected; it also explains the volume step (owner asked): keep it, or
+  conform frame 0 with straight edges (recommended; no step, same deficit; report volume against the observed
+  shape).
+- Owner, 2026-12-03, on the "1.2 % volume loss": "this is called volume update step the volume is not expected to be
+  conserved. The material is assumed to be compressible." So volume change in the fill is no cost; the frame-1 step
+  is restated as shape (page v41 #volume-step): straight edges move the surface mid-nodes up to 0.43 mm inward at
+  frame 1 with no press, median distance of a surface node to the observed surface 0.03 -> 0.09 mm (today's fill
+  0.01; run B, `surface_med`). Options unchanged: keep the curved frame 0 (best fit at frame 0, a step no press
+  caused) or conform frame 0 with straight edges (no step, the same gap from frame 0; recommended if straight
+  edges stay). Recorded in CLAUDE.md's fill section.
+- Why the straight runs drop at frame 1 (owner asked), measured (scratch chord_volume.py, pvbatch, exact P2 volume
+  by a 5x5x5 collapsed-cube Gauss rule; it reproduces the run tables' -1.188 / -0.167 %): on the frame-0 mesh
+  (2893 Tet10, 922 boundary faces) moving only the 1291 boundary mid-nodes onto their chords (median 0.108 mm,
+  max 0.452 mm), nothing else, gives -1.029 % (= the -1.03 % of 2026-12-02's vol_chords.log). The other ~0.16 %
+  is today's fill's own frame-1 change (-0.17 %, not traced). Stays flat after frame 1: every frame keeps the
+  mid-nodes on chords and the corners on the surface. Page v42.
+- Owner, 2026-12-03: "the stokes model requires P2/P1 elements if not it becomes unstable." Straight edges keep Tet10
+  (10 nodes, quadratic velocity, linear pressure); only the element's shape becomes straight-sided, as on Gmsh's
+  observed meshes (`Mesh.SecondOrderLinear = 1`, `curved_boundary=false` default), on which the observed Stokes
+  squeeze already ran. Inferred, not run: with prediction in the loop each Stokes window curves edges again and
+  each straight-edge update flattens them (a step per update, as large as the window bent them). Page v43.
+- Owner, 2026-12-03: "how can we preserve the curve edges and avoid the element folding". Proposed (page v44,
+  decision 1; nothing built): move straight, then curve. (1) today's fill and guard on the corners with every
+  edge straight (inside too); (2) surface mid-nodes onto the observed surface along the edge normal, inside
+  mid-nodes by one more back-substitution of the interior solve, corners held; (3) exact check per element: the
+  20 Bezier coefficients of the cubic det J, curving halved up to 8 times where below 0.1 of the straight det J
+  [floor not decided], else none. Evidence (scratch corner_tets_all.py, edge_curving.py, edge_sag.py): in all 12
+  run series no corner tet was ever <= 0 (smallest 0.158 of frame 0, worst corner-tet mean ratio 0.183, both the
+  15 mm straight run A). Surface sag the field asks of each edge (straight run frames): median 0.12 mm, at rest
+  max 0.468 mm (tilt <= 15 deg); edges asked > 30 deg at most 9 per frame (15 mm A), mostly on the dent's rim up
+  to frame 13; today's fill bent up to 31 per frame (frame 14). Alternatives on the page: inversion-proof inside
+  solve, mid-node optimisation (Gmsh HighOrderOptimize-like), straight edges. API proposed: edges = :matched |
+  :straight | :curved, new file src/optimization/curved_edges.jl; six tests await approval.
+
+## 2026-12-03 (night) — Curved edges ("move straight, then curve") built and run; two new owner decisions
+
+- Owner's go, "go ahead sounds good", on page v44's plan, its six tests and values (curve floor 0.1, reach L/2,
+  test-2 tolerance 0.05 mm). Branch occlusion-fill: cacc4f9 (`edges = :matched | :straight | :curved`,
+  `curve_floor=0.1`, new `src/optimization/curved_edges.jl`, replaces the unpushed `straight_edges`; run scripts
+  `--edges`, Bézier and mid-node columns), 4bf9e27 (Level 1 review fixes). Not pushed or merged.
+- As built: :straight/:curved move the mesh's straight-sided copy (`_straightened`) and add (X - X_mesh) back at the
+  end; surface corners matched; every mid-node on its chord (surface ones in steps 1-3 and in the guard,
+  `_on_chords!`; inside ones after every solve, `_straight_inside`). :curved step 2: `_surface_curving` searches
+  from the chord midpoint along the normalized mean of the corners' normals (`_visibility_at`, partial patch 0,
+  reach 0.5 L; mid-nodes whose corner normals cancel are not searched); inside mid-nodes by
+  `_interior_solver(mdl, all corners + surface mids)`. Step 3: `_limit_curving`, 20 Bézier coefficients of det J
+  (cubic lattice + inverse Bernstein matrix), halve <= 8 rounds, then zero; rechecks only elements touching the
+  changed mid-nodes; stops with `unresolved` when every mid-node of a bad element is at 0 already.
+- DEVIATION from the approved plan (found while writing these notes, reported on page v47 decision 2): the plan
+  said the inside mid-nodes follow "by one more back-substitution of the interior solve, corners held"; the build
+  assembles and factorizes a second system every frame (step 1's holds only the surface nodes, so a
+  back-substitution on it moves the inside corners too). The Level 1 review did not catch it: my brief paraphrased
+  the plan with the build's choice in it. Next time: quote the approved plan to the reviewer, not a paraphrase.
+- Gotchas: (1) step 1 treated the straightening of a curved start as a displacement and step 2 held the corners, so
+  the inside corners sank 0.09 mm a frame; the straight-sided copy fixed it. (2) The limiter's flatten loop never
+  ended when the offsets moved a corner (mutation M3, held = nodes) or with curve_floor = 1; now bounded, and
+  curve_floor must be in (0, 1). (3) Every `_interior_solver` call reassembles and refactorizes on the current
+  geometry (`_prescribed_system` -> `_refactor!`): nothing to reuse across frames.
+- Tests: test/volume_fill_test.jl 202/202 (new testsets "inside mid-nodes on their chords inside the guard" and
+  "curved edges: move straight, curve, limit"). Mutations, each caught: M1 limiter off, M2 Bernstein matrix =
+  identity, M3 step 2 moves corners (4 fails after the loop fix; it hung before), M4 no inside chords, M5 no
+  straight-sided copy, M6 :matched straightens inside. Pkg.test on cacc4f9 + loop fix and on 4bf9e27: 98 487 pass + the 5 known
+  failures (Aqua stale deps, 4 in fit_model_3d).
+- Level 1 review (opencode: Spike timed out, exit 3; code-task-reviewer): no correctness bug; fixed in 4bf9e27: the
+  limiter rechecks only changed elements (no measurable time change: it rarely loops), edge table built once,
+  NaN mean normals, run tables keep mid-nodes out of the groups under :straight/:curved (curved mid-nodes with
+  camera_v != 1 counted in the probe group, even in run B), a docstring line. Three tests proposed, await the
+  owner: the limiter directly (flatten path, unresolved stop, skipped element), argument checks (edges=:other,
+  curve_floor 0 and 1), :curved in contact. Code-checks line added: loops that repeat until a condition end on
+  every input.
+- Runs (SSD stl_dough_24112026/edges_20261203b, 4bf9e27, one session; edges_20261203 on cacc4f9 + loop fix is
+  identical except the time and the curved runs' group columns; scripts in the session scratchpad,
+  runs.sh / compare.py / diag.jl, throwaway). STL field, no cameras, so no depth correction. :matched reproduces
+  the morning press tables exactly (34 common columns, 6 runs). :curved: no fold (Bézier-certified every frame,
+  all 6 runs; :matched folds from frame 8 at 15 mm A, 11 frames); the limiter acted only on 15 mm A (10 frames,
+  worst ratio 0.10), never flattened, 0 unresolved; end fit median 0.011 mm (:straight 0.09, :matched 0.008);
+  frame-1 step in run B 0.455 mm (:straight 0.481, :matched 0.092), then no drift. Median ms A/B: 15 mm matched
+  183/96, straight 81/77, curved 174/164; 5 mm/4 95/87, 80/78, 171/162; 5 mm/1 96/87, 85/112, 163/159.
+  :straight changed with the build: inside mid-nodes on chords, so the 15 mm release no longer folds (was element
+  1598 from frame 17, 7.45 mm off); its 5 mm surface numbers are unchanged.
+- Frame 1 of the 4-frame press, run B (diag.jl): :curved 201 ms vs :straight 97: second factorization 57, its solve
+  11, surface search 17, limiter 2.5 (one full Bézier check 2.1), rest 16. 240 of 1124 surface mid-nodes find no
+  match at the 5 deg gate (none at a sharp rim: corner normals differ < 60 deg; |phi| median by group 0.03-0.21 mm)
+  and sit on their chord; all 91 nodes moved > 0.2 mm at frame 1 are such surface mid-nodes.
+- Variants at frame 1 (scratch only): inside mid-nodes straight: worst Bézier 0.874 (built 0.880), same fit;
+  back-substitution on step 1's system: inside corners would move <= 0.17 mm (dropped), inside mid-nodes <= 0.12 mm
+  from the built ones, worst 0.869, ~11 ms; curving gate 10/15/30 deg: 1023/1035/1113 of 1124 matched, mid-node fit
+  p95 0.069/0.066/0.035 mm (5 deg: 0.215), but in run B the mid-nodes then follow the dent their corners do not
+  (largest mid-node move 1.225 mm).
+- Owner decisions (page v47): D1 unmatched surface mid-nodes: chord (built) / keep last frame's offset from the chord
+  (recommended; not built or measured) / wider curving gate (needs the gate sweep). D2 inside mid-nodes: second
+  factorization (built) / back-substitution (the plan's wording) / straight (recommended: run 15 mm with both, pick
+  straight if it holds). Johnen, Remacle & Geuzaine: OpenAlex gives 2012, J. Comput. Phys. (print year not checked).
+
+## 2026-12-03 (late night) — Owner's D1/D2 built: unmatched mid-nodes keep their offset; inside by back-substitution
+
+- **Owner's go (2026-12-03): "Go ahead"** on D1 (b) keep last frame's offset from the chord, D2 (run the 15 mm press
+  with (b) back-substitution and (c) straight, take (c) if it holds) and the three review tests. occlusion-fill
+  fdc45e6 (not pushed). D1(b): `Δ[:, .!curved] = X_mesh[:, kept] - X[:, kept]` (X = straightened copy, so the offset
+  from the chord in the mesh as it came), z zeroed on the table. D2(b): `solve_interior(U)` on step 1's factorization
+  with surface corners 0 and surface mids Δ, then every corner's offset set back to 0. 52a893d: comment only.
+- D2 run (SSD edges_d2_20261203/press_12_d15_{a,b,c}, one session; a = 4bf9e27 + D1(b), b and c scratch copies).
+  Criteria for "(c) holds", fixed before the run in my notes only (not shown to the owner): no fold at 14 points,
+  Bézier-certified every frame, curve_unresolved 0, end fit median within 0.002 mm of (a), surface_max no more than
+  0.1 mm worse. (c) FAILED the last: run A surface_max 3.31 vs 2.95 mm (per frame up to +0.49 at frame 22; the
+  corners diverge too, since the next frame's stiffness is assembled on the curved mesh, inside mids included).
+  Why: with inside mids straight the surface elements lose Bézier ratio faster (frame 1 worst 0.705 vs 0.806/0.807),
+  the limiter takes back more (curve_acted max 40 vs 32 in a frame). (b) matched (a): same folds (none), all
+  certified, fit 0.0103/0.0099 mm, surface_max 2.947 both, per frame within 0.09 mm; median ms A/B: a 177/170,
+  b 125/128, c 127/110. So (b), the plan's original wording.
+- Tests (fdc45e6): "the limiter on its own: halves, flattens, stops, skips" (two hand-built Tet10 on one face, the
+  second inverted), "in contact: surface mid-nodes curved onto the probe, none inside it", "the arguments"; the
+  crease testset's ratio helpers hoisted to the curved testset (`straight_det(Ys, e)`, `ratio(Y, Ys, e)`).
+  Gotcha: a local function named like one in an enclosing testset (`inside`) becomes the same function: Julia
+  lowered the guard testset's `inside(a)` with my body and errored "surface_mids not defined"; renamed `in_probe`.
+  Fill tests 218/218; Pkg.test 98 503 + the 5 known failures. Mutations (scratch copy $TMPDIR/mut_d2,
+  mutate_d2.py): limiter skip off, flatten without its stop (hangs, killed at 600 s), halve -> 0, no probe in step 2,
+  no edges check, curve_floor low / high bound, corners not zeroed: all 8 caught.
+- Nine runs (SSD edges_20261203c, fdc45e6, one session): :matched = morning tables exactly (34 columns, 6 runs);
+  :matched and :straight = edges_20261203b exactly (time aside); :curved 15 mm = the D2 (b) run exactly. :curved:
+  no fold, worst Bézier 0.10/0.81 (15 mm), 0.63/0.81, 0.52/0.81; fit 0.010 mm; frame-1 step run B 0.27 mm (was
+  0.455); median ms A/B 15 mm 154/91 matched, 80/79 straight, 126/114 curved; 5 mm/4 93/88, 81/74, 122/118;
+  5 mm/1 102/86, 77/78, 118/111.
+- The remaining 0.27 mm frame-1 step (diag_step.jl, 4-frame press run B): all inside mid-nodes (686 move > 0.1 mm;
+  surface max 0.21, a matched mid at the table rim). The step-0 conform mesh has curved surface edges and straight
+  inside edges (all 2952 inside mids exactly on their chords); frame 1's back-substitution bends them, up to 0.31 mm
+  off their chords (median 0.09), once (largest move since 0: 0.267 at frame 1, 0.271 at the end). The 240
+  unmatched surface mids move <= 0.055 mm; surface mid p95 to the surface at frame 1 0.05 mm (was 0.22).
+  New owner decision (page v48): (a) leave (recommended for now) / (b) bend inside edges once at meshing.
+- Proposed tests (await the owner): no step where nothing is matched (D1); inside mid-nodes follow (D2, fails with (c)).
+- Level 1 review (opencode: Spike timed out, exit 3; code-task-reviewer): no bug. IMPORTANT finding: no test can fail
+  for D1(b) - every :curved test starts from Gmsh's straight mesh, where X_mesh - X = 0 at every mid-node, so kept
+  offset == chord (it reverted line 587 in a scratch copy: 218/218 still pass). My 8 mutations never reverted D1(b)
+  itself. Closed by proposed test 1 (awaits the owner; not written unasked). Minor: a comment's "~50 ms" vs the
+  report's "~68 ms" (different runs): number dropped (52a893d). Code-checks line merged: revert each behaviour change
+  in a scratch copy and run the tests; a change acting only on inputs no fixture makes passes everything.
+- Page v48 (version 1796325407-f547): status on top, decisions 1/2 resolved and the afternoon section closed as a
+  record, D2 table, nine-run table, the step-0 inside-edge decision with a figure, two proposed tests.
+
+## 2026-12-03 (night, last) — Owner's "approved both": the two curved-edge tests written; ParaView views
+
+- **Owner, 2026-12-03: "approved both once done get the paraview visulaization".** My reading, said to the owner and
+  on the page: the step-0 inside-edge decision -> (a) leave them straight (nothing built), and both proposed tests.
+  If the owner meant (b) (bend inside edges once at meshing), that is still open.
+- occlusion-fill 6838dbe (not pushed), test/volume_fill_test.jl only:
+  - "no step where nothing is matched: unmatched mid-nodes keep their offset": the first `:curved` fixture with
+    pre-curved mid-nodes. Each side mid-node (z < 40, both corners at radius > 20) goes on the arc at its two
+    corners' MEAN radius, not onto r 25 as the approved wording said: the mesh's rim corners are bevelled (radius
+    ~24.1, marching cubes), so r 25 gave offsets up to 4.86 mm, the limiter acted on 52 elements and some far
+    mid-nodes barely moved; on the arc offsets are <= ~0.45 mm and the limiter acts on none. Field: y > 10 hidden.
+    Checks: > 10 far mid-nodes (y > 20, both corners v = 0) came curved by > 0.1 mm (55 of 97), `curve.acted`
+    empty, every unmatched mid-node keeps its offset (to ~8e-15), far ones move < 1e-6 (0 measured).
+  - The dent testset renamed "step 2 moves no corner; the inside mid-nodes follow the curving": + some inside
+    mid-node's `curve.offsets` > 1e-3 mm.
+  - Mutations (scratch copy $TMPDIR/mut_d2, mutate_d2.py; log scratchpad mutate_new_tests.log): `no_kept_offset`
+    (line `Δ[:, .!curved] = ...` deleted) fails only test 1 (lines 660, 661); `inside_straight` ((c): offsets
+    zero, mids = Δ) fails only test 2 (line 726). Fill tests 223/223; Pkg.test 98 508 + the 5 known failures.
+  - Level 1 review (opencode: Spike timed out, exit 3; code-task-reviewer): PASS, nothing to fix. It re-ran
+    223/223 and the D1 revert (lines 660, 661 fail); fixture: 97 far mid-nodes, 55 > 0.1 mm, max 0.446; 314
+    unmatched; test 2's largest inside offset 0.66 mm over 867. Asked that the owner see the r 25 -> corner-radius
+    change (on page v52 and in the reply). Real rims (mid-nodes on r 25, corners inside) are covered by the
+    limiter's tests, not this one. `inside_mids` also holds table mid-nodes (harmless: 0 under (c)).
+- ParaView (pvbatch, /opt/ParaView 5.13.2). In Claude's sandbox pvbatch cannot reach X ("bad X server
+  connection"; `--mesa` too): run it unsandboxed with `--force-offscreen-rendering`, e.g.
+  `/opt/ParaView/bin/pvbatch --force-offscreen-rendering experiments/occlusion_fill/fill_view.py
+  $S/edges_20261203c/press_12_d15_curved/fill_mesh_a/series_press_A --step 12 --origin 0.04 -0.09 61.73
+  --normal 1 0 0 --size 2800 2000 --png out.png` (S = SSD stl_dough_24112026). Views on page v52: frame 12 of
+  the 15 mm press, run A, :matched beside :curved (mean ratio at 14 points; :matched 4 elements inside out
+  (680, 724, 1029, 2181), worst -0.126, worst surface node 5.91 mm; :curved none, worst 0.026, Bézier 0.104,
+  2.61 mm); and press_4 run B frame 1 :curved coloured by move_since_0 (max 0.267 mm, inside mid-nodes).
+  move_since_0 auto-ranges: compare two runs' images only with the same range. ImageMagick crops keep a page
+  offset: `mogrify +repage` before combining.
+
+## 2026-12-03 (night, after 23:20) — The sphere's whole path at 15 mm on the STL field (owner's go: "Render videos, 10 fps")
+
+- **Owner (2026-12-03, night): "First do the complete trajectory of the sphere. With the sphere indenting 15mm."
+  Then "Update the sphere as the frame rate of the video. Use the stl of the play dough."** Asked which video: the
+  render's videos, 10 fps (rig ZED 15 fps and live 30 Hz were the other choices). The answer started the planned build.
+- smear-rendering ce11e9d (indentor-render, not pushed): `make_indentor_run.py` reads STL doughs (Open3D
+  `remove_duplicated_vertices`, so the vertices are the OBJ's; NOT "closed", the plan page said so wrongly) and
+  `--trajectory-only` (`--dt`, default 0.1) writes only indentor_trajectory.csv via the shared `write_trajectory`.
+  The path: SSD `stl_dough_24112026/trajectory_d15_20261203/path/indentor_trajectory.csv`, 197 frames (press top
+  1-20, hold 21-25, retract 26-45, move 46-69, +y 70-114, move 115-151, -y 152-196), 106 in contact.
+- occlusion-fill f3e1f7a (not pushed): `stl_fill.jl --trajectory=CSV` (`read_trajectory`, `sphere_overlap`,
+  `trajectory_steps`, `trajectory_section_frames`). Overlap = r - (field's signed distance at the centre; off the
+  grid, the nearest unpressed crossing). The STL field is NOT truncated (max 33.6 mm) and its 5 mm margin puts
+  centres off the grid while touching. Check before the runs (`path/check_overlap.jl`, .log): max 0.030 mm from the
+  generator's mesh-based overlap (frame 168), contact flag equal on all 197 frames; 0.3 mm shifted controls fail.
+  Tables get `phase` (col 2); section cut x = the snapshot's sphere centre (same as top[1] for the straight press).
+  Memory: one phi per frame (197 x 1.7 MB), fine under the 8 GB cap.
+- field.h5 read in Python (h5py) is (z, y, x) = (73, 76, 79): transpose(2, 1, 0) before indexing with x0
+  (HDF5.jl in read_stl_field gives (x, y, z)).
+- Runs (one session, 22:08-22:15, saved 4799-node mesh_a, --no-still), per press in run A (contact), full depth =
+  first hold frame, residue = after the retract (|phi_unpressed| at the 1510 free nodes = surface_max there):
+  - :curved: no fold, Bezier >= 0.100 all frames, worst ratio_14 0.015; full depth worst node 2.02 / 6.97 / 4.74*
+    mm; after retract 4.74 / 4.74* / 7.03 mm, nodes > 1 mm 29 / 39 / 50; median 119-127 ms (B 114-116).
+    (* = node 448, the top dent, 4.737 mm since frame 42.)
+  - :straight: no fold, ratio_14 >= 0.070; after retract 4.80 / 4.80 / 7.79 mm; 79-126 ms (B ~78).
+  - :matched: inside out at 14 points from frame 17 (803 element-frames, 57 elements, 220 of them in the moves),
+    stops at frame 189 (quadrature); after the top retract 2.54 mm (9 nodes > 1 mm); 204-227 ms (B ~88).
+  - Run B every mode: never follows (13.5-14.0 mm off at full depth), back to 0.29 / 0.30 / 0.43 mm after.
+- **Finding: the dent stays after each retract with contact.** :curved after the top retract: 29 nodes > 1 mm off
+  (8 > 3 mm), worst node 448 at (-3.2, 1.8, 56.8), 4.74 mm under the top, for the rest of the path. Of the 29: 6
+  corners at v = 0.5 and 23 mid-nodes; after contact ends none moves > 0.0004 mm a frame (report/residue_v.py).
+  The earlier 12-frame straight press ended 1.80 mm. Inferred, not traced: a v = 0.5 node takes its move from
+  neighbours already on the surface. Proposed to the owner: a read-only trace at frame 45 first (page decision 1).
+- Reviews (Level 1; opencode: Spike timed out, exit 3; code-task-reviewer, resumed after a usage-limit stop): both
+  PASS. Generator minor: test 2 cannot catch an ignored `--dt` (default == fixture 0.1); proposed `--dt 0.25`, awaits
+  the owner. stl_fill minor (no change): a CSV starting in a hold would list frame 0, never snapshotted.
+- Report files: SSD `trajectory_d15_20261203/report/` (press_report.py/.txt, residue.py, residue_v.py, residue.log,
+  runs_traj.sh/.log, free_nodes.txt, the ParaView pairs). Page v57 (#path-results).
+
+## 2026-12-03 (before midnight) — The render with each edge mode; the owner's sticking rule planned
+
+- **Owner (2026-12-03, night): "Do render first. And one more thing when the sphere leaves the material after
+  indentation assume the material sticks to the indentor returning to the original state".** "Render" = hole-filling
+  option C (the cylinder render, plain mesh). The sticking rule is new behaviour: planned on the page, awaits approval.
+- occlusion-fill 58f1e7f (not pushed): render_fill.jl `--mesh=DIR` (read a saved step-0 mesh), `--no-conform`,
+  `--edges=E`; `read_conform_mesh` (stl_fill.jl) moved to render_fill.jl as `read_saved_mesh(dir, phi, grid;
+  elem_size, conform=true)`; stl_fill still conforms. Level 1 (opencode: no Spike model, exit 3; code-task-reviewer):
+  PASS, no findings.
+- Runs (23:46-23:50, SSD `carreau5_rigid_top_py_my/edges_plain_20261203/<mode>/`, plain mesh fill_text2/mesh, 3322
+  nodes / 1905 Tet10, contacts: top 6-19, +y 48-61, -y 102-115, 5 N = 5 mm at k 1 N/mm, depth correction off):
+  no fold in any mode/run (14 points, quadrature, Bezier). Median ms: matched 54.8 / 53.2 (A/B), straight 49.1 / 50.3,
+  curved 84.6 / 74.6 (A: 28 frames > 100 ms; its first frame 352 ms, A runs first). Candidates inside the sphere
+  (A): matched 3; straight 0 + 26 chord mid-nodes; curved 0 + 2. B (contact off): 54 / 14 / 14 inside. Camera fit
+  p95 <= 0.030 mm. Half-seen max 594 (matched, mid-nodes counted) / 170 (corners); unseen max 18.
+- Residue (report/residue_render.py, touched.py; |phi_step0| at the 1182 free nodes): before any contact 143-151
+  nodes are > 0.5 mm off (plain mesh, not conformed), so count against the frame before each contact. After the top
+  contact: 0 left in every mode. After +y / -y: 27-43 nodes > 0.5 mm (17-27 > 1 mm); 19-26 of them came within
+  0.25 mm of the sphere (touched, up to 2.71 mm off), 6-17 never did (moved by the diffusion, up to 1.95 mm). Run B
+  keeps its start count (matched) or +11 / +6 from frame 101 (straight / curved; not traced).
+- render_fill's `inside_indentor` column is a COUNT of candidate nodes, not a depth.
+- recon_text.h5 `probe_pose` is in metres (sphere centre = translation x 1e3); smearFEM's reader gives mm. Python
+  sampling of a PerceptionStep field: origin = grid.x0 - grid.offset * delta (export.jl writes phi.bin + grid.txt;
+  checked against `sample_field` to 2e-16).
+- Sticking rule plan (page #stick, v61): held = candidates inside or within `touch` 0.25 mm of the indentor at the
+  end of a contact step (corners under straight/curved); x0 = positions at contact onset; each step a held node no
+  camera matches and not inside the indentor moves toward x0 along the segment as far as the indentor allows
+  (0.25 mm samples + bisection, `_inside_probe`), fixed (v = 1) in the diffusion, replacing its probe match; let go at
+  x0; pose used with contact on or off; NaN pose = wait. `StickState(; touch)` kept by the caller,
+  `volume_update!(...; stick=nothing)`. Owner's choice asked: scope (1) touched only (recommended) or (2) every node
+  the contact moved; 9 tests proposed. The dent trace (page decision) would be dropped if the rule is approved.
+
+## 2026-12-04 (night, owner asleep) — The sticking rule built, tested, run; ParaView views for the 8 am meeting
+
+- **Owner (2026-12-04): "the dough sticks to the sphere until it returns to the original state", "complete this
+  without my input", "The plan is a go ... create the paraview visualization for the render. I need it for a meeting
+  today at 8 am".** Scope (1) (touched nodes), touch 0.25 mm, the nine tests: as planned.
+- occlusion-fill 51af5b8 (src/optimization/sticking.jl: `StickState`, `_stick_start!`, `_stick_moves`,
+  `_segment_reach`, `_stick_update!`; volume_fill.jl: `_visibility_at` = `_corridor_visibility` + `_probe_matches!`,
+  `_inside_probe` returns `distance`, `volume_update!(...; stick)` returns `stick = (; held, released, moved_max)`;
+  63 new tests) and 52ff0ca (render_fill/stl_fill `--stick`; fill_view `--range`, `--sphere`). Not pushed.
+- TDD change from the plan: a held node back at x0 stays pinned until the contact is over. Let go at once, the
+  diffusion lifted it 0.135 mm past x0 while a neighbour was still rising (test 2).
+- Checks: volume_fill_test 286/286; Pkg.test 98 571 + the 5 known failures. Mutations 5/5 caught (no moves, rule over
+  cameras, touch = inside only, let go at x0, x0 kept), clean copy passes. **Run mutations in a copy** (`git archive
+  HEAD | tar -x` + Manifest.toml): the first mutation run, in the worktree, was killed by its timeout and left
+  sticking.jl mutated while runs that load the worktree were about to start. Level 1 (opencode: Spike timed out,
+  exit 3; code-task-reviewer): PASS, 3 minor: the "inside the probe" filter in `_stick_moves` is reached by no test
+  (deleting it leaves the stick tests green); no `:curved` + stick test; KDTree of the probe built 3x per step.
+- **Gotcha: write_scene numbers series files from 1, step n is `fill_{n+1}.vtu`.** The 3 Dec SSD report scripts
+  (render residue_render.py/touched.py, STL residue.py/residue_v.py) read fill_{n} as step n. Checked with
+  check_mapping.py: nodes inside the sphere per step from the files vs run_A.csv `inside_indentor` (0): fixed reading
+  0-2 (plain-sphere test vs the run's sampled probe), old reading 11-33 while the sphere goes in. Effect: counts left
+  after each contact unchanged except -y matched 29 -> 28; touched split 19-26 -> 14-22 touched (untouched 7-22, worst
+  1.97 mm); STL retract-end numbers unchanged (static frames). fill_view.py was always right (picks by time).
+- Render runs (SSD `carreau5_rigid_top_py_my/stick_plain_20261204/<mode>/`, plain mesh, --no-conform, run A uses
+  contact; depth correction off): no fold in any mode. Held per contact 7-12 corners (straight/curved), 34-49 nodes
+  (matched); rule moves <= 1.0 mm/step (the sphere's speed); all let go at steps 20, 62, 116-117. Left > 0.5 mm after
+  +y / -y (vs the step before contact; touched in brackets): matched 29 (22) -> 1 (0), 28 (21) -> 1 (0); straight
+  27 (14) -> 2 (0), 43 (21) -> 0; curved 29 (15) -> 2 (1), 41 (21) -> 4 (4). Nodes > 0.5 mm from their place before
+  the contact (all 3322): +y 84-207 -> 2-8, worst 3.10-3.74 -> 0.97-1.11 mm; top 42-60 -> 0.
+- **:curved leaves touched mid-nodes up to 0.91 mm** (node 824 traced): matched on the sphere in contact (v = 1),
+  unmatched after, and under owner's D1 keeps its chord offset, which the sphere gave it: ends 0.47 mm from its place.
+  The rule holds corners only (as planned). Proposed: restore the offset at contact start (a) or hold mid-nodes (b).
+- STL path, 15 mm (SSD `trajectory_d15_20261203/stick_20261204/<mode>/`): where the run gets there, 0 nodes > 0.5 mm
+  after every retract (without: curved 43/70/92, straight 44/71/100, matched 20/47/stopped at 189). But **:straight
+  folds at step 28 (top retract, element 2673) and :curved at 180 (-y retract, 1255/1897/2203)**; runs stop. Without
+  the rule those steps were marginal (ratio_14 0.07 at 27; 0.017-0.043 at 177-181, 2 unresolved at 181). With it the
+  held corners move up to 0.9 / 1.6 mm a step (sphere 0.75). Cause inferred, not traced. :matched with the rule runs
+  all 196 (14-point folds from 17 as before; without it stopped at 189). Proposed: trace step 28 first, then likely
+  cap a held node's move per step at the sphere's move.
+- ParaView for the meeting (SSD `stick_plain_20261204/report/`): views.py (cut x = 90 through the sphere centre,
+  move_since_0 0-5 mm, rows without/with, -y seen from -x), anim.py (GIFs, 4 fps), compare_state.py ->
+  paraview/compare_stick.pvsm (two linked views, sphere as a .vtp time series sphere/sphere.pvd; open with
+  `/opt/ParaView/bin/paraview --state=...`; load_state_check.py renders a step from the saved state). ParaView
+  gotchas: `GetCell` on the fetched Tet10 grid segfaulted when the file did not exist (my fill_0 bug); a whole
+  sphere with opacity hides the cut (only the ring); screenshot fonts scale unless `FontScaling="Do not scale fonts"`.
+- Time per frame (:curved, run A, one run each, back to back, quiet machine): median 85.1 ms with the rule, 78.3
+  without; but run B (the rule never acts) 83.9 vs 74.5, and 3 Dec's run without it 84.6: the rule's cost is below
+  run-to-run spread. Measure it with repeats if it matters.
+- Page v64 (1796341959-505d): #stick results on top (views per edge mode, 2 GIFs, the state's screenshot), the plan in
+  a closed record; #render-edges table corrected; four new decisions on top (STL folds, :curved mid-nodes, the
+  review's two tests, KDTree once per step); the dent-trace decision dropped (the rule acts on those nodes).
