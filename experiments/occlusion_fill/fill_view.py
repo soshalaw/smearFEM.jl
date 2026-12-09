@@ -12,8 +12,8 @@ kept side is the one the normal points away from; the camera looks at the cut fa
 --element the default normal points from the element to the mesh centre, so the element's outer side is kept
 and seen from inside: a Crinkle clip keeps every element the plane crosses, so cutting the outer side off an
 element near the surface would remove nothing. Without --element it is x. --element E also draws that
-element on its own, outlined. Fields: mean_ratio_14 (default; at the guard's 14 points, <= 0 = inside out),
-mean_ratio (at the quadrature points), guard (0 untouched, 1 acted on, 2 unresolved), element; point data
+element on its own, outlined. Fields: mean_ratio_14 (default; at the monitor's 14 points, <= 0 = inside out),
+mean_ratio (at the quadrature points), guard (the monitor: 0 fine, 1 bad after the step, 2 unresolved after the remesh), element; point data
 v, move, move_since_0, held (1: held by the sticking rule, --stick). v is NaN (grey) at nodes that are not
 surface candidates, so the default cut through the mesh centre is grey: look at v with --element on the
 surface. Vector fields colour by their length. --range fixes the colour scale (to compare screenshots);

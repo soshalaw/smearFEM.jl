@@ -1,7 +1,7 @@
 # The volume update with hole filling (claud_docs/specs/2026-12-01-occlusion-fill-design.md), in the owner's
 # four steps: (1) a visibility v per free-surface node, from a search along its normal and, in contact, the
 # probe, (2) v = 1 nodes move onto their match and v = 0 nodes keep the prediction, (3) nodes in between are
-# filled by diffusing the displacement, (4) the interior follows; then the guard against inside-out elements.
+# filled by diffusing the displacement, (4) the interior follows; then the quality monitor and, when it trips, the interior remesh.
 
 # [mm] how far behind a probe sample's tangent plane a point must be to count as inside
 const _INSIDE_TOL = 1e-9
@@ -277,7 +277,7 @@ function _surface_edges(IEN::AbstractMatrix{Int}, nodes::AbstractVector{Int})
         a, m, b = IEN[ia, e], IEN[im, e], IEN[ib, e]
         candidate[m] || continue
         candidate[a] && candidate[b] ||
-            throw(ArgumentError("edges=:straight or :curved: candidate mid-node $m needs both corners of " *
+            throw(ArgumentError("edges=:curved: candidate mid-node $m needs both corners of " *
                                 "its edge ($a, $b) among the candidates"))
         edges[m] = (a, b)
     end
@@ -290,8 +290,7 @@ end
 Puts each mid-node of `edges` (mid-node => its corners) on its chord, from its corners' moves in `U`
 (columns indexed by `loc`, each move already at its share `s`): its share becomes the mean of its corners',
 and its move the mean of theirs plus that share of its own step onto the chord, (X_a + X_b)/2 − X_m, zero
-once the edge is straight. So the edge stays straight while the guard halves its corners, and goes back
-exactly to `X` when both are undone.
+once the edge is straight.
 """
 function _on_chords!(U::AbstractMatrix{Float64}, s::AbstractVector{Float64}, X::AbstractMatrix{Float64},
                      edges::Dict{Int,Tuple{Int,Int}}, loc::Dict{Int,Int})
@@ -379,8 +378,8 @@ end
 
 Each element's worst signed mean ratio 3 det(J)^(2/3) / ‖J‖²_F (Knupp 2001) times the mesh's orientation `o`
 (`_orientation`), at the sample points `Gq` into `q` and, unless `qs` is `nothing`, at `Gs` into `qs`: the
-same numbers as `mesh_quality(X, IEN, G).mean_ratio`, both in one pass and without allocating (the guard
-checks every element after each solve).
+same numbers as `mesh_quality(X, IEN, G).mean_ratio`, both in one pass and without allocating (the monitor
+checks every element after each step).
 """
 function _element_quality!(q::AbstractVector{Float64}, qs::Union{Nothing,AbstractVector{Float64}},
                            X::AbstractMatrix{Float64}, IEN::AbstractMatrix{Int}, Gq::Vector{Matrix{Float64}},
@@ -394,85 +393,10 @@ function _element_quality!(q::AbstractVector{Float64}, qs::Union{Nothing,Abstrac
 end
 
 """
-    _guarded_interior(X, IEN, nodes, u_surface, solve, Gq; quality_floor, rounds, edges) -> (; u, guard)
-
-The fill's guard (Tet10 meshes). `solve(U)` is `_interior_solver`'s: every node's displacement for the
-candidates' `U`. An element is bad when it is inside out at any of its 14 sample points (corners, mid-edges,
-quadrature points), or when its quality (mean ratio at the quadrature points `Gq`) is below `quality_floor`
-and below its value at `X`, before the step. When any is bad, the bad elements' candidate mid-nodes whose edge
-corners are candidates too go onto the midpoint of their corners' proposed positions. Then, while any element
-is bad, for at most `rounds` rounds, each candidate node of each bad element has its proposed move (the
-straightening included) halved, once per bad element it is in, down to 1/16, then undone: exactly where it was
-before the step. The interior is solved again after each change. The mid-nodes of `edges` (mid-node => its
-corners; `volume_update!`'s straight edges) are not moved on their own but follow their corners on the chord
-at every change (`_on_chords!`).
-
-Returns the displacement `u` and `guard = (; acted, straightened, rounds, undone, unresolved)`: the elements
-bad after the fill, the number of mid-nodes straightened, of halving rounds and of candidate nodes undone (a
-mid-node of `edges` counts when both its corners are: it is then back where it was too), and the elements
-still bad at the end (with a warning).
-"""
-function _guarded_interior(X::Matrix{Float64}, IEN::AbstractMatrix{Int}, nodes::AbstractVector{Int},
-                           u_surface::AbstractMatrix{Float64}, solve, Gq::Vector{Matrix{Float64}};
-                           quality_floor::Real, rounds::Int,
-                           edges::Dict{Int,Tuple{Int,Int}}=Dict{Int,Tuple{Int,Int}}())
-    Gs = _tet2_jacobian_gradients()
-    ne = size(IEN, 2)
-    o = _orientation(X, IEN, Gq)
-    q_before = _element_quality!(zeros(ne), nothing, X, IEN, Gq, Gs, o)
-    q, qs = zeros(ne), zeros(ne)
-    function bad_elements(u)
-        _element_quality!(q, qs, X + u, IEN, Gq, Gs, o)
-        return findall(e -> !(qs[e] > 0) || (q[e] < quality_floor && q[e] < q_before[e]), 1:ne)
-    end
-
-    loc = Dict(a => k for (k, a) in enumerate(nodes))
-    s = ones(length(nodes))                    # each candidate's share of its proposed move
-    straight = Dict{Int,Tuple{Int,Int}}()      # straightened mid-node => its edge's corners
-    function moves()
-        U = copy(u_surface)
-        for (m, (a, b)) in straight
-            U[:, loc[m]] = (X[:, a] + u_surface[:, loc[a]] + X[:, b] + u_surface[:, loc[b]]) / 2 - X[:, m]
-        end
-        U .*= s'
-        return _on_chords!(U, s, X, edges, loc)
-    end
-
-    u = solve(moves())
-    acted = bad_elements(u)
-    bad = acted
-    if !isempty(bad)
-        for e in bad, (ia, im, ib) in _TET_EDGES
-            a, m, b = IEN[ia, e], IEN[im, e], IEN[ib, e]
-            haskey(loc, m) && haskey(loc, a) && haskey(loc, b) && !haskey(edges, m) && (straight[m] = (a, b))
-        end
-        if !isempty(straight)           # else the same moves again: skip the solve
-            u = solve(moves())
-            bad = bad_elements(u)
-        end
-    end
-    r = 0
-    while !isempty(bad) && r < rounds
-        r += 1
-        for e in bad, a in view(IEN, :, e)
-            k = get(loc, a, 0)
-            k == 0 && continue
-            s[k] = s[k] > 1 / 16 ? s[k] / 2 : 0.0
-        end
-        u = solve(moves())
-        bad = bad_elements(u)
-    end
-    isempty(bad) || @warn "volume fill guard: $(length(bad)) elements still inside out or below the " *
-                          "quality floor after $r rounds (elements $(first(bad, 10)))"
-    guard = (; acted, straightened=length(straight), rounds=r, undone=count(iszero, s), unresolved=bad)
-    return (; u, guard)
-end
-
-"""
     volume_update!(mdl::LinearElasticity, field; gate, match, nodes, probe=nothing, contact=false,
-                   partial_patch=10.0, interior=:elastic, β_table=0.0, guard=true, quality_floor=0.1,
-                   guard_rounds=8, edges=:matched, curve_floor=0.1, stick=nothing)
-                   -> (; u, nodes, v, guard, curve, stick)
+                   partial_patch=10.0, interior=:elastic, β_table=0.0, quality_threshold=0.1,
+                   remesh_rounds=20, edges=:matched, curve_floor=0.1, stick=nothing)
+                   -> (; u, nodes, v, quality, remesh, curve, stick)
 
 Volume update of a window start with hole filling (owner's four steps, spec
 `claud_docs/specs/2026-12-01-occlusion-fill-design.md`): (1) each candidate node gets a visibility v from the
@@ -482,9 +406,9 @@ lies within the partial patch; 0: nothing measured); while `contact`, a node the
 matched to the probe (v = 1 when inside it, else the patch test of `gate`); (2) v = 1 nodes move onto the
 plane through their match, v = 0 nodes keep the FE prediction; (3) in-between nodes take the mean displacement
 of their neighbours (one sparse solve), and, while `contact`, nodes that end inside the probe are pushed onto
-it; (4) the interior follows. Table nodes (`IEN_bottom`) keep u_z = 0. With `guard`, moves that turn an
-element inside out or take it below the quality floor are straightened, halved or undone
-(`_guarded_interior`). The estimation cost ([`NormalSearchCost`](@ref)) pairs only the cameras' matches of
+it; (4) the interior follows. Table nodes (`IEN_bottom`) keep u_z = 0. A monitor then checks every element's
+Jacobian quality (`quality_threshold`); when the step turned one inside out or took it below the threshold,
+the interior nodes are rearranged, the surface left exactly where the fill put it (`_monitor_and_remesh`). The estimation cost ([`NormalSearchCost`](@ref)) pairs only the cameras' matches of
 step 1, never the filled nodes.
 
 # Arguments
@@ -506,24 +430,21 @@ step 1, never the filled nodes.
   every candidate fully prescribed) or `:poisson` (`[not decided]` a Laplace solve per component; its
   formulation is not worked out with the owner yet).
 - `β_table::Real`: Navier slip on the table for `:elastic`, in kPa/mm.
-- `guard::Bool`: Check every element after the interior solve, at its 10 nodes and 4 quadrature points
-  (`_guarded_interior`). Tet10 meshes only: any other element throws an `ArgumentError` (pass `false`).
-- `quality_floor::Real`: `[not decided]` The guard's floor on an element's mean ratio, in [0, 1): an element
-  the step takes below it, and below its value before the step, counts as bad.
-- `guard_rounds::Int`: `[not decided]` The guard's most halving rounds (≥ 0); 8 lets a node be halved four
-  times and then undone.
+- `quality_threshold`: `nothing` (monitor off) or the smallest mean ratio, in [0, 1), an element may have (3 det J^(2/3)
+  / ‖J‖²_F, Knupp 2001: 1 a regular tet, 0 flat, < 0 inside out) at its 14 sample points: an element the step
+  takes below it, and below its value before the step, or turns inside out, is bad, and the interior is
+  remeshed. Tet10 meshes only: any other element throws an `ArgumentError` (pass `nothing`). `[not decided]`
+- `remesh_rounds::Int`: Most smoothing rounds of the interior remesh (≥ 0).
 - `edges::Symbol`: `[not decided]` How the mid-nodes of a Tet10 mesh are placed. `:matched` (default): every
-  candidate is matched on its own. `:straight`: steps 1–3 run on the candidate corners only, each candidate
-  mid-node goes to the midpoint of its corners, in the guard too (`_on_chords!`), and after every interior
-  solve so does each inside mid-node (`_straight_inside`): every edge is straight, so an element is inside out
-  only if its corner tet is (independently placed mid-nodes bent edges until elements turned inside out at a
-  corner, owner's 15 mm press). It moves the mesh's straight-sided copy (`_straightened`): on a mesh with
-  curved edges the interior does not follow the mid-nodes' step onto their chords, a change of shape that no
-  press made. `:curved`: `:straight`, then the surface mid-nodes go onto the observed surface
-  (`_surface_curving`; unmatched ones keep their offset from the chord in the mesh as it came), the inside
-  mid-nodes follow by step 1's interior solve with every corner then put back, and the curving is limited so
-  that no element is inside out anywhere (`_limit_curving`): the corners are `:straight`'s exactly. Both need
-  every candidate mid-node's corners among the candidates, else an `ArgumentError`.
+  candidate is matched on its own. `:curved`: steps 1–3 run on the candidate corners only and every mid-node
+  goes to the midpoint of its corners, each inside mid-node too after every interior solve (`_straight_inside`):
+  every edge is straight, so an element is inside out only if its corner tet is. It moves the mesh's
+  straight-sided copy (`_straightened`): on a mesh with curved edges the interior does not follow the
+  mid-nodes' step onto their chords, a change of shape that no press made. Then the surface mid-nodes go onto
+  the observed surface (`_surface_curving`; unmatched ones keep their offset from the chord in the mesh as it
+  came), the inside mid-nodes follow by step 1's interior solve with every corner then put back, and the
+  curving is limited so that no element is inside out anywhere (`_limit_curving`). Needs every candidate
+  mid-node's corners among the candidates, else an `ArgumentError`.
 - `curve_floor::Real`: `[not decided]` `:curved`: the limiter's floor on an element's smallest Bézier
   coefficient of det J over its corner tet's det J, in (0, 1) (a straight element's is 1, up to rounding).
 - `stick`: `nothing` (default: no sticking) or a [`StickState`](@ref) kept by the caller from step to step:
@@ -536,14 +457,16 @@ step 1, never the filled nodes.
 - `u::Matrix{Float64}`: Nodal displacements (3 × nNodes).
 - `nodes::Vector{Int}`: The candidate nodes, unique.
 - `v::Vector{Float64}`: Visibility of each candidate after the push-out: 1, 0 or 0.5 (in between). A mid-node
-  under `:straight` or `:curved`: NaN, no match of its own (on its chord under `:straight`; under `:curved` it
-  keeps its offset from the chord), 1 when curved onto the observed surface (`:curved`, before the limiter).
-- `guard`: `nothing` without the guard, else `(; acted, straightened, rounds, undone, unresolved)`: the
-  elements bad after the fill, the number of mid-nodes straightened, of halving rounds and of candidate nodes
-  undone, and the elements still bad at the end (a warning names them).
+  under `:curved`: NaN, no match of its own (it keeps its offset from the chord), 1 when curved onto the
+  observed surface (before the limiter).
+- `quality`: `nothing` without `quality_threshold`, else `(; worst, bad, tripped)`: the smallest mean ratio and
+  the bad elements after the step, before any remesh.
+- `remesh`: `nothing` unless the monitor tripped, else `(; rounds, moved, unresolved, worst)`: the smoothing
+  rounds, the nodes the remesh moved (corners and mid-nodes, never a surface node), the elements still bad
+  afterwards (a warning names them) and the smallest mean ratio then.
 - `curve`: `nothing` unless `:curved`, else `(; offsets, scale, matched, acted, rounds, flattened, skipped,
   unresolved)`: the mid-nodes' asked moves from their chords (3 × nNodes, 0 at every corner) and the
-  limiter's scale of each (nNodes; `u` is `:straight`'s plus `offsets .* scale'`), the number of surface
+  limiter's scale of each (nNodes; `u` is the straight edges' plus `offsets .* scale'`), the number of surface
   mid-nodes curved onto a match (the others asked to keep their offset), the elements the limiter changed,
   its halving rounds, the mid-nodes it straightened in the end, the elements it left out because their corner
   tet is inside out, and the elements still below the floor at the end (none unless the offsets moved a
@@ -554,34 +477,35 @@ step 1, never the filled nodes.
 function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCost, match::NormalSearchCost,
                         nodes::AbstractVector{Int}=_free_surface_nodes(mdl.mesh), probe=nothing,
                         contact::Bool=false, partial_patch::Real=10.0,
-                        interior::Symbol=:elastic, β_table::Real=0.0, guard::Bool=true,
-                        quality_floor::Real=0.1, guard_rounds::Int=8, edges::Symbol=:matched,
+                        interior::Symbol=:elastic, β_table::Real=0.0,
+                        quality_threshold::Union{Nothing,Real}=0.1, remesh_rounds::Int=20,
+                        edges::Symbol=:matched,
                         curve_floor::Real=0.1, stick::Union{Nothing,StickState}=nothing)
     interior in (:poisson, :elastic) ||
         throw(ArgumentError("interior must be :poisson or :elastic, got $interior"))
     isempty(nodes) && throw(ArgumentError("no candidate nodes"))
     partial_patch >= 0 || throw(ArgumentError("partial_patch must not be negative, got $partial_patch"))
-    edges in (:matched, :straight, :curved) ||
-        throw(ArgumentError("edges must be :matched, :straight or :curved, got $edges"))
+    edges in (:matched, :curved) ||
+        throw(ArgumentError("edges must be :matched or :curved, got $edges"))
     mesh = mdl.mesh
     edges != :matched && size(mesh.IEN, 1) != 10 &&
         throw(ArgumentError("edges=:$edges needs a Tet2 (10-node) mesh, this one has " *
                             "$(size(mesh.IEN, 1))-node elements"))
     edges == :curved && !(0 < curve_floor < 1) &&
         throw(ArgumentError("curve_floor must be in (0, 1), got $curve_floor"))
-    if guard
+    if !isnothing(quality_threshold)
         size(mesh.IEN, 1) == 10 ||
-            throw(ArgumentError("the guard needs a Tet2 (10-node) mesh, this one has " *
-                                "$(size(mesh.IEN, 1))-node elements: pass guard=false"))
-        0 <= quality_floor < 1 ||
-            throw(ArgumentError("quality_floor must be in [0, 1), got $quality_floor"))
-        guard_rounds >= 0 || throw(ArgumentError("guard_rounds must not be negative, got $guard_rounds"))
+            throw(ArgumentError("the quality monitor needs a Tet2 (10-node) mesh, this one has " *
+                                "$(size(mesh.IEN, 1))-node elements: pass quality_threshold=nothing"))
+        0 <= quality_threshold < 1 ||
+            throw(ArgumentError("quality_threshold must be in [0, 1), got $quality_threshold"))
+        remesh_rounds >= 0 || throw(ArgumentError("remesh_rounds must not be negative, got $remesh_rounds"))
     end
     nN::Int = mesh.nNodes
     X_mesh::Matrix{Float64} = mesh.NodeList
     nodes = unique(nodes)
     chords = edges == :matched ? Dict{Int,Tuple{Int,Int}}() : _surface_edges(mesh.IEN, nodes)
-    # :straight and :curved move the mesh's straight-sided copy: putting a curved mid-node on its chord
+    # :curved moves the mesh's straight-sided copy: putting a curved mid-node on its chord
     # changes the element's shape, no press did it, so the interior must not follow it (under :curved it would
     # sink a little every frame, as step 2 holds the corners when it curves the edges again)
     all_edges = edges == :matched ? nothing : _tet_edges(mesh.IEN)
@@ -618,13 +542,8 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
     solve_interior = _interior_solver(mdl, nodes; interior, β_table)
     solve = edges == :matched ? solve_interior :
             _straight_inside(solve_interior, X, filter(p -> !haskey(chords, first(p)), all_edges))
-    Gq = guard || edges == :curved ? get_volume_basis_functions(mesh)[2] : nothing
-    if guard
-        u, report = _guarded_interior(X, mesh.IEN, nodes, u_surface, solve, Gq; quality_floor,
-                                      rounds=guard_rounds, edges=chords)
-    else
-        u, report = solve(u_surface), nothing
-    end
+    Gq = !isnothing(quality_threshold) || edges == :curved ? get_volume_basis_functions(mesh)[2] : nothing
+    u = solve(u_surface)
 
     curve = nothing
     if edges == :curved
@@ -653,6 +572,11 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
                  limit.skipped, limit.unresolved)
     end
     edges == :matched || (u = (X - X_mesh) + u)       # from the mesh as it came, 0 at every corner
+    quality = remesh = nothing
+    if !isnothing(quality_threshold)
+        (; u, quality, remesh) = _monitor_and_remesh(mesh, X_mesh, u, Gq; threshold=quality_threshold,
+                                                     rounds=remesh_rounds)
+    end
     mesh.NodeList = X_mesh + u      # a new array: callers may hold the old one
     stick_report = nothing
     if !isnothing(stick)
@@ -660,5 +584,5 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
         stick_report = (; _stick_update!(stick, nodes[matched], mesh.NodeList, seen, contact, probe_world)...,
                         moved_max=isempty(moves) ? 0.0 : maximum(norm, eachcol(moves)))
     end
-    return (; u, nodes, v, guard=report, curve, stick=stick_report)
+    return (; u, nodes, v, quality, remesh, curve, stick=stick_report)
 end

@@ -17,7 +17,7 @@ it at every step (`stick=state`).
 
 A contact starts at the first step with `contact`: every node's position as that step gets it is kept (`x0`).
 At the end of each step with contact (and a probe pose), the candidate nodes inside the probe or within
-`touch` of its surface are held (`held`; the corners only under `edges=:straight` and `:curved`). In every
+`touch` of its surface are held (`held`; the corners only under `edges=:curved`). In every
 step after, a held node that no camera matches and that is not inside the probe moves toward its `x0` along
 the straight segment, as far as the probe lets it, so it stays against the probe; the fill fixes it there
 with v = 1, in place of a probe match. Back at `x0`, it stays there: the dough is back as it was. The probe's

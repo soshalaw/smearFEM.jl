@@ -97,6 +97,7 @@ include("optimization/smearOptimize.jl")
 include("optimization/volume_correspondences.jl")
 include("optimization/sticking.jl")
 include("optimization/volume_fill.jl")
+include("optimization/interior_remesh.jl")
 include("optimization/curved_edges.jl")
 include("optimization/window_estimation.jl")
 

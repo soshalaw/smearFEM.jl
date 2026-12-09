@@ -35,7 +35,7 @@ const _CORNER_GRADIENTS = basis_function(0.25, 0.25, 0.25, 0.25, :Tet, 1)[2]
 The 20 Bézier (Bernstein) coefficients of det J over one Tet10 (`Xe`: its 10 nodes, 3 × 10, smearFEM's order).
 det J is a cubic in the barycentric coordinates, so its values on the degree-3 lattice fix them. Everywhere in
 the element det J lies between the smallest and the largest coefficient: all of the mesh's sign means no fold
-anywhere (the guard's 14 points are only samples). On a straight-sided element every coefficient is its det J.
+anywhere (the monitor's 14 points are only samples). On a straight-sided element every coefficient is its det J.
 """
 _det_bezier(Xe::AbstractMatrix{Float64}) = _TO_BERNSTEIN * [det(Xe * G) for G in _LATTICE_GRADIENTS]
 
@@ -97,7 +97,7 @@ end
     _straight_inside(solve, X, inner) -> U -> u
 
 The interior solve `solve` (`_interior_solver`'s) with every mid-node of `inner` (mid-node => its corners: the
-edges off the candidates) put on the chord of its corners' solved positions, so that the guard sees and checks
+edges off the candidates) put on the chord of its corners' solved positions, so that the monitor sees and checks
 the straight elements (on the table too: corners and mid-node all have z = 0 there).
 """
 function _straight_inside(solve, X::AbstractMatrix{Float64}, inner::Dict{Int,Tuple{Int,Int}})
@@ -155,7 +155,7 @@ floor, for at most `rounds` rounds, its mid-nodes' s is halved (once a round, ho
 the mid-node); then the mid-nodes of what is still below go to 0, until nothing is below or every mid-node of
 what is (`unresolved`) is at 0 already. With δ = 0 at the corners and `floor` < 1 nothing is left: an element
 whose mid-nodes are all at 0 is straight, its ratio 1. Elements whose corner tet is already inside out at `Y`
-(`skipped`; the guard reports them) cannot be made valid by any curving and are not checked. `acted`: the
+(`skipped`; the monitor reports them) cannot be made valid by any curving and are not checked. `acted`: the
 elements the limiter changed.
 """
 function _limit_curving(Y::AbstractMatrix{Float64}, δ::AbstractMatrix{Float64}, IEN::AbstractMatrix{Int},

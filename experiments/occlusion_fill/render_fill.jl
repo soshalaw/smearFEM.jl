@@ -1,7 +1,7 @@
 # The volume fill on the indentor render (owner's go, 2026-12-01): perception's reconstruction of
 # smear-rendering's indentor run feeds the FE side. Step 0's φ_s is meshed (Gmsh, `mesh_from_field`, nodes
 # conformed to the crossings unless --no-conform); no prediction: at every later step `volume_update!` (with
-# its guard) moves the mesh carried from the step before onto that step's observations. Run A takes
+# its quality monitor) moves the mesh carried from the step before onto that step's observations. Run A takes
 # perception's contact flag, run B forces it off. There is no ground truth (the rendered dough is rigid, the
 # sphere passes into it): the runs show the fill's behaviour against what the cameras measured.
 #
@@ -11,7 +11,7 @@
 # smearPerception `tools/analysis/indentor_gt.py` (the indentor's vertices and outward normals, its frame,
 # mm). --mesh: read the step-0 mesh a run made before in DIR instead of meshing again; --no-conform: leave
 # the step-0 mesh's boundary nodes where Gmsh put them (conform fails on fields with thin sheets);
-# --edges: `volume_update!`'s `edges`, matched (default), straight or curved; --stick: the owner's sticking
+# --edges: `volume_update!`'s `edges`, matched (default) or curved; --stick: the owner's sticking
 # rule (`StickState`): the dough the indentor touched follows it out until it is back where it was before
 # contact.
 ENV["GKSwstype"] = get(ENV, "GKSwstype", "100")   # GR without a display
@@ -23,7 +23,7 @@ const GATE = GatedClosestPointCost(; patch=5.0, max_angle_deg=5.0)   # the probe
 # the search along the node normal, the estimation cost's too (reach and angle [not decided])
 const MATCH = NormalSearchCost(; reach=10.0, max_angle_deg=5.0)
 const PARTIAL_PATCH = 10.0
-const QUALITY_FLOOR = 0.1    # the guard's floor, [not decided]
+const QUALITY_FLOOR = 0.1    # the monitor's threshold, [not decided]
 const BUDGET_MS = 100.0      # one perception step (10 Hz): the fill should take less [not decided]
 const ELEM_SIZE = 6.667      # mm, the step-0 mesh's default element size
 # Candidate nodes by how the fill placed them: v = 1 from a camera crossing, v = 1 from the indentor (contact
@@ -63,7 +63,7 @@ function _camera_visibility(mesh, nodes, field)
     return first(smearFEM._visibility(GATE, MATCH, X[:, nodes], n̂, field, nothing, PARTIAL_PATCH))
 end
 
-# Under `edges=:straight` or `:curved` the mid-nodes (`mid`) are in no group: they follow their corners
+# Under `edges=:curved` the mid-nodes (`mid`) are in no group: they follow their corners
 # (v NaN) or the curving's own search (v 1), not the fill's matching. `mid` is all false under `:matched`.
 _groups(v, camera_v, mid) = (; camera=(camera_v .== 1) .& .!mid, probe=(v .== 1) .& (camera_v .!= 1) .& .!mid,
                              between=(v .== 0.5) .& .!mid, unseen=(v .== 0) .& .!mid)
@@ -78,9 +78,9 @@ _p95(x) = isempty(x) ? NaN : quantile(x, 0.95)
 One row of a run's table: the step's force and flags; the candidate nodes per group (`GROUPS`: how many, how
 far they moved); how far the camera-matched nodes end from the measured surface (`to_surface`); how many
 candidates end inside the indentor (NaN without a pose; mid-nodes the fill put on their chords counted
-apart); the worst element and the elements inside out, at the quadrature points and at the guard's 14 points
+apart); the worst element and the elements inside out, at the quadrature points and at the monitor's 14 points
 (`quality`, from `element_checks`), and the elements the Bézier check of det J cannot certify (an upper bound
-on those inside out; the 14 points give a lower one); what the guard and, under `edges=:curved`, the curving's
+on those inside out; the 14 points give a lower one); what the monitor, the remesh and, under `edges=:curved`, the curving's
 limiter did; the time of `volume_update!`.
 """
 function step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, contact)
@@ -109,11 +109,11 @@ function step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, 
             inverted_14=count(m -> !(m > 0), quality.q14),
             worst_bezier=minimum(quality.bezier),
             bezier_not_certified=count(m -> !(m > 0), quality.bezier),
-            guard_acted=length(r.guard.acted),
-            guard_straightened=r.guard.straightened,
-            guard_rounds=r.guard.rounds,
-            guard_undone=r.guard.undone,
-            guard_unresolved=length(r.guard.unresolved),
+            monitor_worst=r.quality.worst,
+            monitor_bad=length(r.quality.bad),
+            remesh_rounds=isnothing(r.remesh) ? 0 : r.remesh.rounds,
+            remesh_moved=isnothing(r.remesh) ? 0 : length(r.remesh.moved),
+            remesh_unresolved=isnothing(r.remesh) ? 0 : length(r.remesh.unresolved),
             curve_matched=isnothing(r.curve) ? missing : r.curve.matched,
             curve_acted=isnothing(r.curve) ? missing : length(r.curve.acted),
             curve_rounds=isnothing(r.curve) ? missing : r.curve.rounds,
@@ -125,7 +125,7 @@ function step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, 
             ms=1e3 * seconds)
 end
 
-# Each element's mean ratio at the quadrature points (`q`, the check the runs had) and at the guard's 14
+# Each element's mean ratio at the quadrature points (`q`, the check the runs had) and at the monitor's 14
 # points (`q14`: corners, mid-edges, quadrature points), ≤ 0 = inside out; and its smallest Bézier coefficient
 # of det J over its corner tet's (`bezier`, the curving limiter's measure), ≤ 0 = not certified.
 element_checks(X, IEN, checks) = (; q=mesh_quality(X, IEN, checks.ΔN).mean_ratio,
@@ -133,18 +133,16 @@ element_checks(X, IEN, checks) = (; q=mesh_quality(X, IEN, checks.ΔN).mean_rati
                                   bezier=smearFEM._bezier_ratios(X, IEN, checks.o))
 
 # One step of the ParaView series (`write_series`): the positions; point data v (NaN off the candidates), this
-# step's move and the move since step 0; cell data the two checks and the guard's action (0 untouched, 1 acted
-# on, 2 still bad after its rounds).
-function _scene_step(X, X_before, X0, nodes, v, quality, guard, stick=nothing)
+# step's move and the move since step 0; cell data the two checks and the monitor's verdict (0 fine, 1 bad
+# after the step, 2 still bad after the remesh).
+function _scene_step(X, X_before, X0, nodes, v, quality, monitor, remesh, stick=nothing)
     v_all = fill(NaN, size(X, 2))
     v_all[nodes] = v
     held = zeros(size(X, 2))                    # 1: held by the sticking rule after this step
     isnothing(stick) || isempty(stick.held) || (held[stick.held] .= 1.0)
     action = zeros(Int, length(quality.q))
-    if !isnothing(guard)
-        action[guard.acted] .= 1
-        action[guard.unresolved] .= 2
-    end
+    action[monitor.bad] .= 1
+    isnothing(remesh) || (action[remesh.unresolved] .= 2)
     return (; X=copy(X), v=v_all, move=X - X_before, since_0=X - X0, held, quality..., guard=action)
 end
 
@@ -162,7 +160,7 @@ function _warm_up(mdl, recon, probe_samples, edges, stick::Bool)
     for (step, contact) in (stick ? calls : calls[1:2])
         volume_update!(deepcopy(mdl), (; phi=step.phi, recon.grid); gate=GATE,
                        probe=(; probe_samples..., pose=step.probe_pose), contact, match=MATCH,
-                       partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR, edges, stick=state)
+                       partial_patch=PARTIAL_PATCH, quality_threshold=QUALITY_FLOOR, edges, stick=state)
     end
 end
 
@@ -192,7 +190,7 @@ function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_
     snapshots = Dict{Int,NamedTuple}()
     X0 = copy(mdl.mesh.NodeList)
     quality = element_checks(X0, mdl.mesh.IEN, checks)
-    scene = [_scene_step(X0, X0, X0, nodes, fill(NaN, length(nodes)), quality, nothing)]
+    scene = [_scene_step(X0, X0, X0, nodes, fill(NaN, length(nodes)), quality, (; bad=Int[]), nothing)]
     folds = _folds(recon.steps[1].n, quality)
     for step in recon.steps[2:end]
         X_before = copy(mdl.mesh.NodeList)
@@ -201,14 +199,14 @@ function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_
         probe = (; probe_samples..., pose=step.probe_pose)
         contact = use_contact && step.contact == 1
         seconds = @elapsed r = volume_update!(mdl, field; gate=GATE, probe, contact, match=MATCH,
-                                              partial_patch=PARTIAL_PATCH, quality_floor=QUALITY_FLOOR, edges,
+                                              partial_patch=PARTIAL_PATCH, quality_threshold=QUALITY_FLOOR, edges,
                                               stick=state)
         r.nodes == nodes || error("volume_update! took other candidates than the free surface")
         groups = _groups(r.v, camera_v, mid)
         quality = element_checks(mdl.mesh.NodeList, mdl.mesh.IEN, checks)
         row = step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, contact)
         push!(rows, row)
-        push!(scene, _scene_step(mdl.mesh.NodeList, X_before, X0, nodes, r.v, quality, r.guard, state))
+        push!(scene, _scene_step(mdl.mesh.NodeList, X_before, X0, nodes, r.v, quality, r.quality, r.remesh, state))
         append!(folds, _folds(step.n, quality))
         step.n in frames && (snapshots[step.n] = (; X=copy(mdl.mesh.NodeList), r.nodes, groups,
                                                     points=copy(step.points), pose=copy(step.probe_pose)))
@@ -248,9 +246,9 @@ end
 """
     step0_report(mesh; floor=QUALITY_FLOOR) -> NamedTuple
 
-The step-0 mesh's elements below the guard's `floor` (mean ratio at the quadrature points) and its surface
+The step-0 mesh's elements below the monitor's `floor` (mean ratio at the quadrature points) and its surface
 slivers: elements with all four corners on the boundary, which cannot follow a move of the surface (element
-1766 of the 3415-node mesh, 0.13, made the guard hold its neighbour back until it folded).
+1766 of the 3415-node mesh, 0.13, made the old guard hold its neighbour back until it folded).
 """
 function step0_report(mesh; floor=QUALITY_FLOOR)
     q = mesh_quality(mesh.NodeList, mesh.IEN, BasisFunctionCache(mesh).ΔN).mean_ratio
@@ -388,8 +386,8 @@ function main(args)
                     isnothing(i) ? nothing : split(flags[i], '='; limit=2)[2])
     mesh_dir, conform = option("mesh"), !("--no-conform" in flags)
     edges = Symbol(something(option("edges"), "matched"))
-    edges in (:matched, :straight, :curved) ||
-        error("--edges must be matched, straight or curved, got $edges")
+    edges in (:matched, :curved) ||
+        error("--edges must be matched or curved, got $edges")
     recon_path, samples_path, out_dir = positional[1:3]
     elem_size = length(positional) == 4 ? parse(Float64, positional[4]) : ELEM_SIZE
     mkpath(out_dir)

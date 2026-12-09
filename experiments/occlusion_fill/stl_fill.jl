@@ -1,6 +1,6 @@
 # The fill on a field that is the whole truth (the owner's STL test): the signed distance field of an STL
 # (smearPerception `tools/test_objects/stl_field.py`) is meshed with conform in three folders, then
-# `volume_update!` with its guard runs on (i) the same field held still for 20 steps, where nothing should
+# `volume_update!` with its quality monitor runs on (i) the same field held still for 20 steps, where nothing should
 # move or wear, and (ii) a sphere (the render's indentor) pressed into the top (by default 5 mm over 10
 # steps) and back out, the field max(φ, r − |x − c|): run A with the indentor in contact while it overlaps
 # the dough by more than 0.1 mm, run B without. To render_fill.jl's table each step adds every free node's
@@ -16,7 +16,7 @@
 # `indentor_trajectory.csv` (smear-rendering `make_indentor_run.py --trajectory-only`, one frame per step)
 # instead of the straight press, the tables then carry the file's phase; --mesh: read the conform mesh a run
 # made before in DIR instead of meshing again; --no-still: leave out the held-still test; --edges:
-# `volume_update!`'s `edges`, matched (default), straight (every edge straight) or curved (straight, then the
+# `volume_update!`'s `edges`, matched (default) or curved (every edge straight, then the
 # mid-nodes onto the surface, limited so nothing folds); --stick: the owner's sticking rule (`StickState`),
 # which acts in run A only (it needs contact).
 include(joinpath(@__DIR__, "render_fill.jl"))
@@ -198,8 +198,8 @@ function _summary(mesh_name, run, table, folds, t)
             worst_bezier=minimum(fill_rows.worst_bezier),
             bezier_not_certified_steps=count(>(0), fill_rows.bezier_not_certified),
             bezier_not_certified_max=maximum(fill_rows.bezier_not_certified),
-            guard_acted_steps=count(>(0), fill_rows.guard_acted),
-            guard_unresolved=sum(fill_rows.guard_unresolved),
+            remesh_steps=count(>(0), fill_rows.remesh_rounds),
+            remesh_unresolved=sum(fill_rows.remesh_unresolved),
             curve_acted_steps=curved ? count(>(0), fill_rows.curve_acted) : missing,
             curve_flattened_max=curved ? maximum(fill_rows.curve_flattened) : missing,
             curve_unresolved=curved ? sum(fill_rows.curve_unresolved) : missing,
@@ -227,8 +227,8 @@ function stl_main(args)
     press_frames >= 1 || error("--press-frames must be at least 1, got $press_frames")
     mesh_dir = option("mesh")
     edges = Symbol(something(option("edges"), "matched"))
-    edges in (:matched, :straight, :curved) ||
-        error("--edges must be matched, straight or curved, got $edges")
+    edges in (:matched, :curved) ||
+        error("--edges must be matched or curved, got $edges")
     field_path, samples_path, out_dir = positional[1:3]
     elem_size = length(positional) == 4 ? parse(Float64, positional[4]) : ELEM_SIZE
     field = read_stl_field(field_path)
@@ -289,7 +289,7 @@ function stl_main(args)
                   "$(s.first_fold_quadrature) / $(s.first_fold_14), worst $(mm(s.worst_mean_ratio_14)); " *
                   "free nodes to the surface max $(mm(s.surface_max)) mm, last median " *
                   "$(mm(s.surface_med_last)) mm; last step moved max $(mm(s.moved_since_0_max_last)) mm, " *
-                  "volume $(mm(s.volume_pct_last)) %; guard acted in $(s.guard_acted_steps) steps; ms " *
+                  "volume $(mm(s.volume_pct_last)) %; remeshed in $(s.remesh_steps) steps; ms " *
                   "median $(round(s.median_ms, digits=1)), max $(round(s.max_ms, digits=1))"
         end
         plot_steps(press_runs, joinpath(dir, "press_steps"))
