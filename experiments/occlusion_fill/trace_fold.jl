@@ -4,7 +4,8 @@
 # whose revert makes the element valid at all 14 points are its culprits. One line per bad element.
 #
 # usage: julia -O3 --threads=auto --project=<repo> trace_fold.jl <field.h5> <indentor_samples.csv>
-#        <trajectory.csv> <mesh_dir> <N> [matched|curved]
+#        <trajectory.csv> <mesh_dir> <N|all> [matched|curved]
+# N = all: replays every step with the monitor on and prints one CSV row per step.
 include(joinpath(@__DIR__, "stl_fill.jl"))
 
 """
@@ -104,10 +105,55 @@ function surface_flips(t)
     end
 end
 
+"""
+    replay_all(mesh, grid, steps, probe_samples; edges=:matched) -> Vector{NamedTuple}
+
+Replays steps 2…end with the monitor and the interior remesh on and, per step, what the monitor and the remesh did
+and what is inside out afterwards: elements at the 14 points (`inverted_14`) and at the quadrature points
+(`inverted_q`), the surface faces whose normal turned past 90° (`faces_flipped`) or 45° (`faces_turned`) in the
+step, and the smallest cosine.
+"""
+function replay_all(mesh, grid, steps, probe_samples; edges::Symbol=:matched)
+    λ, μ = lame_parameters(1.0, 0.3)
+    mdl = LinearElasticity(; mesh=deepcopy(mesh), λ, μ)
+    IEN = mdl.mesh.IEN
+    Gq, Gs = get_volume_basis_functions(mdl.mesh)[2], smearFEM._tet2_jacobian_gradients()
+    o = smearFEM._orientation(mdl.mesh.NodeList, IEN, Gq)
+    q, qs = zeros(size(IEN, 2)), zeros(size(IEN, 2))
+    rows = NamedTuple[]
+    for n in 2:length(steps)
+        step = steps[n]
+        X_before = copy(mdl.mesh.NodeList)
+        r = volume_update!(mdl, (; phi=step.phi, grid); gate=GATE, probe=(; probe_samples..., pose=step.probe_pose),
+                           contact=step.contact == 1, match=MATCH, partial_patch=PARTIAL_PATCH,
+                           quality_threshold=QUALITY_FLOOR, edges)
+        smearFEM._element_quality!(q, qs, mdl.mesh.NodeList, IEN, Gq, Gs, o)
+        faces = surface_flips((; mesh=mdl.mesh, X_before, X_after=mdl.mesh.NodeList))
+        push!(rows, (; step=n, contact=step.contact, monitor_bad=length(r.quality.bad),
+                     tripped=r.quality.tripped, remesh_rounds=isnothing(r.remesh) ? 0 : r.remesh.rounds,
+                     unresolved=isnothing(r.remesh) ? 0 : length(r.remesh.unresolved),
+                     inverted_14=count(!(>(0)), qs), inverted_q=count(!(>(0)), q), worst_14=minimum(qs),
+                     faces_flipped=count(f -> f.min_cos < 0, faces), faces_turned=count(f -> f.min_cos < 0.7, faces),
+                     min_cos=minimum(f.min_cos for f in faces)))
+    end
+    return rows
+end
+
 function trace_main(args)
     length(args) in (5, 6) || error("usage: trace_fold.jl <field.h5> <indentor_samples.csv> <trajectory.csv> " *
                                     "<mesh_dir> <N> [matched|curved]")
     field_path, samples_path, trajectory_path, mesh_dir = args[1:4]
+    if args[5] == "all"
+        edges = Symbol(length(args) == 6 ? args[6] : "matched")
+        field, probe_samples = read_stl_field(field_path), read_probe_samples(samples_path)
+        r = median(norm.(eachcol(probe_samples.points)))
+        steps = trajectory_steps(field, read_trajectory(trajectory_path), r)
+        mesh = read_saved_mesh(mesh_dir, field.phi, field.grid; elem_size=ELEM_SIZE)
+        rows = replay_all(mesh, field.grid, steps, probe_samples; edges)
+        println(join(keys(rows[1]), ","))
+        foreach(row -> println(join(values(row), ",")), rows)
+        return
+    end
     N = parse(Int, args[5])
     edges = Symbol(length(args) == 6 ? args[6] : "matched")
     field, probe_samples = read_stl_field(field_path), read_probe_samples(samples_path)
