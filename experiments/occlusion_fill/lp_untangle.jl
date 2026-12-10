@@ -5,7 +5,7 @@
 #
 # usage (replays every step with the LP, CSV on stdout; JuMP and HiGHS live in lp_env, not in the package):
 #   JULIA_LOAD_PATH="@:<this dir>/lp_env:@stdlib" julia -O3 --threads=auto --project=<repo> lp_untangle.jl
-#       <field.h5> <indentor_samples.csv> <trajectory.csv> <mesh_dir> [matched|curved]
+#       <field.h5> <indentor_samples.csv> <trajectory.csv> <mesh_dir> <N|all> [matched|curved]
 using JuMP, HiGHS
 include(joinpath(@__DIR__, "trace_fold.jl"))
 
@@ -28,15 +28,14 @@ function affine_det(Y, a, e, IEN)
 end
 
 """
-    lp_move_node!(Y, a, elems, IEN, o; radius=LP_RADIUS) -> Bool
+    lp_best_point(Y, a, elems, IEN, o; radius=LP_RADIUS) -> (; dx, t)
 
-Moves corner `a` of `Y` to the point of the box (±`radius`) that maximises the smallest height, over its tets
-`elems`, above their opposite faces (height = o·det / |∇det|). Keeps the move only if the worst corner-tet
-mean ratio of `elems` rises, as `_smooth_node!` does. True if it moved.
+The shift `dx` of corner `a` (inside a box of ±`radius`) that maximises the smallest height `t`, over its tets
+`elems`, above their opposite faces (height = o·det / |∇det|); `t` > 0: a valid place for `a` exists with its
+neighbours held. `nothing` if the solver does not return an optimum.
 """
-function lp_move_node!(Y::Matrix{Float64}, a::Int, elems::Vector{Int}, IEN::AbstractMatrix{Int}, o::Float64;
+function lp_best_point(Y::Matrix{Float64}, a::Int, elems::Vector{Int}, IEN::AbstractMatrix{Int}, o::Float64;
                        radius::Real=LP_RADIUS)
-    x0 = Y[:, a]
     model = Model(HiGHS.Optimizer)
     set_silent(model)
     @variable(model, -radius <= dx[1:3] <= radius)
@@ -47,13 +46,59 @@ function lp_move_node!(Y::Matrix{Float64}, a::Int, elems::Vector{Int}, IEN::Abst
     end
     @objective(model, Max, t)
     optimize!(model)
-    termination_status(model) == OPTIMAL || return false
+    termination_status(model) == OPTIMAL || return nothing
+    return (; dx=value.(dx), t=value(t))
+end
+
+"""
+    lp_move_node!(Y, a, elems, IEN, o; radius=LP_RADIUS) -> Bool
+
+Moves corner `a` of `Y` to `lp_best_point`, only if the worst corner-tet mean ratio of `elems` rises, as
+`_smooth_node!` does. True if it moved.
+"""
+function lp_move_node!(Y::Matrix{Float64}, a::Int, elems::Vector{Int}, IEN::AbstractMatrix{Int}, o::Float64;
+                       radius::Real=LP_RADIUS)
+    best = lp_best_point(Y, a, elems, IEN, o; radius)
+    isnothing(best) && return false
+    x0 = Y[:, a]
     worst() = minimum(e -> smearFEM._corner_quality(Y, IEN, e, o), elems)
     before = worst()
-    Y[:, a] = x0 + value.(dx)
+    Y[:, a] = x0 + best.dx
     worst() > before && return true
     Y[:, a] = x0
     return false
+end
+
+"""
+    lp_report(t; radius=6.0)
+
+For each bad element after the raw step `t` (`trace_step`) and each of its interior corners: how many elements
+the corner has, its smallest height now, and the best the LP can reach with the neighbours held (t* <= 0: no valid
+place for that node alone).
+"""
+function lp_report(t; radius::Real=6.0)
+    IEN = t.mesh.IEN
+    Gq, Gs = get_volume_basis_functions(t.mesh)[2], smearFEM._tet2_jacobian_gradients()
+    o = smearFEM._orientation(t.X_before, IEN, Gq)
+    q_before = smearFEM._element_quality!(zeros(size(IEN, 2)), nothing, t.X_before, IEN, Gq, Gs, o)
+    bad = smearFEM._bad_elements(t.X_after, IEN, Gq, Gs, o, q_before, QUALITY_FLOOR).bad
+    boundary = falses(size(t.X_after, 2))
+    for f in smearFEM._boundary_faces(t.mesh)
+        boundary[f.nodes] .= true
+    end
+    for e in bad
+        interior = filter(a -> !boundary[a], IEN[1:4, e])
+        line = "element $e: $(4 - length(interior)) surface corners, ratio $(round(worst_ratio(t.X_after, IEN, e, Gs, o), digits=3))"
+        for a in interior
+            Y = copy(t.X_after)
+            els = [k for k in axes(IEN, 2) if a in view(IEN, 1:4, k)]
+            now = minimum(k -> o * corner_det(Y, IEN, k) / sqrt(sum(abs2, affine_det(Y, a, k, IEN)[2])), els)
+            best = lp_best_point(Y, a, els, IEN, o; radius)
+            line *= "; interior corner $a ($(length(els)) elements): height now $(round(now, digits=3)) mm, " *
+                    "LP best " * (isnothing(best) ? "none" : "$(round(best.t, digits=3)) mm after a $(round(norm(best.dx), digits=2)) mm move")
+        end
+        println(line)
+    end
 end
 
 # Replaces the Laplacian move; same signature as smearFEM._smooth_node! (the ring is not needed).
@@ -65,5 +110,18 @@ end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     use_lp_smoothing!()
-    Base.invokelatest(trace_main, [ARGS[1:4]..., "all", ARGS[5:end]...])   # new world age: sees the swapped method
+    # <N> traces step N (monitor off there) and reports what the LP can do for its bad elements; `all` replays
+    if ARGS[5] == "all"
+        Base.invokelatest(trace_main, ARGS)    # new world age: sees the swapped method
+    else
+        Base.invokelatest(trace_main, ARGS)
+        field, probe_samples = read_stl_field(ARGS[1]), read_probe_samples(ARGS[2])
+        r = median(norm.(eachcol(probe_samples.points)))
+        steps = trajectory_steps(field, read_trajectory(ARGS[3]), r)
+        mesh = read_saved_mesh(ARGS[4], field.phi, field.grid; elem_size=ELEM_SIZE)
+        edges = Symbol(length(ARGS) == 6 ? ARGS[6] : "matched")
+        println("--- LP report")
+        Base.invokelatest(lp_report, Base.invokelatest(trace_step, mesh, field.grid, steps, probe_samples,
+                                                       parse(Int, ARGS[5]); edges))
+    end
 end
