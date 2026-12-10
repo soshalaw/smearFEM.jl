@@ -124,7 +124,8 @@ lists them, step i at time i − 1.
 # Arguments:
 - `filepath::String`: The folder; the files go into its `vtkFiles/`.
 - `node_list_list`: Per step the node positions (ndim × nNodes).
-- `IEN`: Connectivity (nodes per element × nElem).
+- `IEN`: Connectivity (nodes per element × nElem), or one per step (a vector of them, each .vtu with its own
+  cells) when the elements change between steps, as after `improve_slivers!`.
 - `ndim::Integer`: Number of dimensions.
 - `fields`: Per step one value per node, written as point data "p"; `nothing` = none.
 - `point_fields`: Named per-step point data, e.g. `(; v, move)`: each a vector over the steps of a vector
@@ -138,6 +139,7 @@ function write_scene(filepath::String, node_list_list, IEN, ndim::Int64, fields;
                      name::Union{Nothing,String}=nothing)
 
     set_file(string(filepath,"/vtkFiles"))
+    reorder = identity
     if element_shape == :Tet
         if basis_order == 1
             if ndim == 1
@@ -172,16 +174,17 @@ function write_scene(filepath::String, node_list_list, IEN, ndim::Int64, fields;
         elseif ndim == 3
             cellType = VTKCellTypes.VTK_LAGRANGE_HEXAHEDRON
         end
-        IEN = rearrange(ndim, IEN)
+        reorder = IEN_i -> rearrange(ndim, IEN_i)
     end
 
     # Create a VTK collection
-    e_iter = 1:size(IEN, 2)
-    cells = [MeshCell(cellType,IEN[:,e]) for e in e_iter]
+    step_IEN(i) = IEN isa AbstractMatrix ? IEN : IEN[i]
+    make_cells(IEN_i) = [MeshCell(cellType, IEN_i[:, e]) for e in axes(IEN_i, 2)]
     fieldIter = 1:length(isnothing(fields) ? node_list_list : fields)
     series, step_file = isnothing(name) ? ("displacement", "timestep") : (name, name)
     paraview_collection(string(filepath,"/vtkFiles/", series)) do pvd # create a paraview collection
         @showprogress "Writing out to VTK..." for i in fieldIter
+            cells = make_cells(reorder(step_IEN(i)))
             vtk_grid(string(filepath,"/vtkFiles/$(step_file)_$i"), node_list_list[i], cells) do vtk
                 isnothing(fields) || (vtk["p"] = fields[i])
                 # Explicit data kinds: a field's length cannot tell nodes from elements when the counts agree.
