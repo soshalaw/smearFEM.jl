@@ -154,8 +154,17 @@ end
 # SqueezeSystem across `simulate` calls (a fit calls `simulate` on the same model many times).
 const _SQUEEZE_SYSTEMS = WeakKeyDict{Stokes,SqueezeSystem}()
 
-_cached_squeeze_system(mdl::Stokes, scene::SqueezeFlow) =
-    get!(() -> _squeeze_system(mdl, scene), _SQUEEZE_SYSTEMS, mdl)
+# Meshes whose elements and nodes `improve_slivers!` changed. A model's pressure mesh, element count and
+# cached system are not rebuilt then, so a Stokes model on such a mesh must not be solved (checked before the
+# cache is asked, so a system cached earlier cannot slip through).
+const _TOPOLOGY_CHANGED = WeakKeyDict{AbstractMeshgrid,Bool}()
+
+function _cached_squeeze_system(mdl::Stokes, scene::SqueezeFlow)
+    any(m -> haskey(_TOPOLOGY_CHANGED, m), (mdl.mesh_x, mdl.mesh_u, mdl.mesh_p)) &&
+        throw(ArgumentError("improve_slivers! changed this model's mesh: the Stokes model's pressure mesh and " *
+                            "operators were not rebuilt; make the model again from the mesh"))
+    return get!(() -> _squeeze_system(mdl, scene), _SQUEEZE_SYSTEMS, mdl)
+end
 
 # Velocity control: the plate velocity μ is given, so its row and column of K become the
 # identity and the column moves to the right-hand side, written to `rhs` for a unit plate
