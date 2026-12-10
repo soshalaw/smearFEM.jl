@@ -124,9 +124,9 @@ function replay_all(mesh, grid, steps, probe_samples; edges::Symbol=:matched)
     for n in 2:length(steps)
         step = steps[n]
         X_before = copy(mdl.mesh.NodeList)
-        r = volume_update!(mdl, (; phi=step.phi, grid); gate=GATE, probe=(; probe_samples..., pose=step.probe_pose),
-                           contact=step.contact == 1, match=MATCH, partial_patch=PARTIAL_PATCH,
-                           quality_threshold=QUALITY_FLOOR, edges)
+        seconds = @elapsed r = volume_update!(mdl, (; phi=step.phi, grid); gate=GATE,
+                           probe=(; probe_samples..., pose=step.probe_pose), contact=step.contact == 1,
+                           match=MATCH, partial_patch=PARTIAL_PATCH, quality_threshold=QUALITY_FLOOR, edges)
         smearFEM._element_quality!(q, qs, mdl.mesh.NodeList, IEN, Gq, Gs, o)
         faces = surface_flips((; mesh=mdl.mesh, X_before, X_after=mdl.mesh.NodeList))
         push!(rows, (; step=n, contact=step.contact, monitor_bad=length(r.quality.bad),
@@ -134,7 +134,7 @@ function replay_all(mesh, grid, steps, probe_samples; edges::Symbol=:matched)
                      unresolved=isnothing(r.remesh) ? 0 : length(r.remesh.unresolved),
                      inverted_14=count(!(>(0)), qs), inverted_q=count(!(>(0)), q), worst_14=minimum(qs),
                      faces_flipped=count(f -> f.min_cos < 0, faces), faces_turned=count(f -> f.min_cos < 0.7, faces),
-                     min_cos=minimum(f.min_cos for f in faces)))
+                     min_cos=minimum(f.min_cos for f in faces), ms=round(1000seconds, digits=1)))
     end
     return rows
 end
