@@ -1,10 +1,7 @@
-# Local flips for surface slivers (owner, 2026-12-10; plan claud_docs/plans/2026-12-10-sliver-flips.md): a
-# tet with a
-# face on the surface whose apex lies almost in that face flattens, then inverts, while a probe presses the
-# dough
-# (the interior remesh, which only moves nodes, cannot help). A flip of an interior face or edge gives the
-# surface
-# face a deeper apex. Every boundary node and face stays exactly as the fill left it; the mesh stays Tet10.
+# Local flips for slivers (owner, 2026-12-10; plan claud_docs/plans/2026-12-10-sliver-flips.md): a tet whose
+# corner mean ratio (Jacobian) is low flattens, then inverts, while a probe presses the dough (the interior
+# remesh, which only moves nodes, cannot help). A flip of an interior face or edge replaces it by tets of
+# better shape. Every boundary node and face stays exactly as the fill left it; the mesh stays Tet10.
 # The moves are the classical ones (2-3, 3-2, and edge removal by the best triangulation of the ring, Shewchuk
 # 2002, "Two discrete optimization algorithms for the topological improvement of tetrahedral meshes").
 
@@ -57,25 +54,19 @@ function _tet_quality(X::AbstractMatrix{Float64}, t::NTuple{4,Int}, o::Float64)
 end
 
 """
-    _surface_slivers(X, IEN, face_corners, face_elements, threshold) -> Vector{Pair{Int,Float64}}
+    _slivers(X, IEN, o, threshold) -> Vector{Pair{Int,Float64}}
 
-The elements that have a boundary face whose apex height (the distance of the element's fourth corner from the
-face's plane) over the face's mean edge is below `threshold`, each with its smallest such ratio, the thinnest
-first. `face_corners[i]` is a boundary face's corners and `face_elements[i]` the element it belongs to. The
-height is unsigned, so it means the same on either mesh orientation.
+Every element whose corner tet's signed mean ratio (`_corner_quality`, the value a move is accepted on) is
+below `threshold`, each with that value, the worst first. `o` is the mesh orientation: an element inside out
+has a negative value.
 """
-function _surface_slivers(X::AbstractMatrix{Float64}, IEN::AbstractMatrix{Int},
-                          face_corners::AbstractVector, face_elements::AbstractVector{Int}, threshold::Real)
-    worst = Dict{Int,Float64}()
-    for (c, e) in zip(face_corners, face_elements)
-        apex = first(a for a in view(IEN, 1:4, e) if !(a in c))
-        p1, p2, p3 = view(X, :, c[1]), view(X, :, c[2]), view(X, :, c[3])
-        n = cross(p2 - p1, p3 - p1)
-        height = abs(dot(n, view(X, :, apex) - p1)) / norm(n)
-        ratio = height / ((norm(p2 - p1) + norm(p3 - p2) + norm(p1 - p3)) / 3)
-        ratio < threshold && (worst[e] = min(get(worst, e, Inf), ratio))
+function _slivers(X::AbstractMatrix{Float64}, IEN::AbstractMatrix{Int}, o::Float64, threshold::Real)
+    low = Pair{Int,Float64}[]
+    for e in axes(IEN, 2)
+        q = _corner_quality(X, IEN, e, o)
+        q < threshold && push!(low, e => q)
     end
-    return sort!(collect(worst); by=last)
+    return sort!(low; by=last)
 end
 
 # The mesh while it is being flipped: nodes and elements as they are now (new mid-nodes appended, replaced
@@ -123,11 +114,8 @@ function _flip_state(mesh::AbstractMeshgrid, faces, o::Float64)
     return _index!(st)
 end
 
-# The slivers of the state as it is now, thinnest first
-function _slivers(st::_FlipState, threshold::Real)
-    elements = [only(st.face_tets[k]) for k in st.boundary_faces]
-    return _surface_slivers(st.X, st.IEN, st.boundary_faces, elements, threshold)
-end
+# The slivers of the state as it is now, worst first
+_slivers(st::_FlipState, threshold::Real) = _slivers(st.X, st.IEN, st.o, threshold)
 
 # A move before it is checked: the elements it replaces (`cavity`), the corner tets that take their place,
 # each
@@ -405,39 +393,35 @@ end
     improve_slivers!(mdl::LinearElasticity; threshold=0.2, flip_rounds=3, stick=nothing)
         -> (; flips, slivers_left, node_map, added, quality, elem_map)
 
-Flips the surface slivers of the model's mesh away (owner's plan, 2026-12-10). A surface sliver is a tet
-with a
-face on the boundary whose apex height over that face, over the face's mean edge, is below `threshold`: it
-flattens while a probe presses the dough and then inverts. Each, thinnest first, is replaced by whichever of
-these moves raises the worst corner mean ratio of the tets it touches the most: a 2-3 flip across one of its
-interior faces, a 3-2 flip, or removal of one of its interior edges (rings of 4 to 7 tets, the best
-triangulation of the ring). A move is refused unless it fills exactly the cavity it empties, keeps every
-boundary face with all six nodes, makes no edge twice, leaves every new tet right side out and passes the
-exact
-Bézier check of det J. Boundary nodes and faces never change, the mesh stays Tet10. The mesh keeps its
-mid-nodes
-on the edges that stay, and a new edge gets one at its chord's midpoint.
+Flips the slivers of the model's mesh away (owner's plan, 2026-12-10, rev 5). A sliver is any element, on
+the surface or inside, whose corner tet's signed mean ratio (the Jacobian measure `_corner_quality`, 1
+regular, 0 flat, < 0 inside out) is below `threshold`: it flattens while a probe presses the dough and
+then inverts. Each, worst first, is replaced by whichever of these moves raises the worst corner mean
+ratio of the tets it touches the most: a 2-3 flip across one of its interior faces, a 3-2 flip, or
+removal of one of its interior edges (rings of 4 to 7 tets, the best triangulation of the ring). A move
+is refused unless it fills exactly the cavity it empties, keeps every boundary face with all six nodes,
+makes no edge twice, leaves every new tet right side out and passes the exact Bézier check of det J.
+Boundary nodes and faces never change, the mesh stays Tet10. The mesh keeps its mid-nodes on the edges
+that stay, and a new edge gets one at its chord's midpoint.
 
-Call it after `volume_update!`, not inside it: the results `volume_update!` returned describe the mesh as
-it left
-it. It changes the model's mesh (`NodeList`, `IEN`, `nNodes`, `ne`, `ID`, `initial_state`, `free_nodes`,
+Call it after `volume_update!`, not inside it: the results `volume_update!` returned describe the mesh as it
+left it. It changes the model's mesh (`NodeList`, `IEN`, `nNodes`, `ne`, `ID`, `initial_state`, `free_nodes`,
 `bottom_nodes`, `IEN_free`, `IEN_bottom`) and drops what is cached for it: the factorizations of the volume
-update
-and of the plates. A `Stokes` model built on the mesh before cannot be solved any more (its pressure mesh and
-operators are not rebuilt) and says so.
+update and of the plates. A `Stokes` model built on the mesh before cannot be solved any more (its pressure
+mesh and operators are not rebuilt) and says so.
 
 # Arguments
 - `mdl::LinearElasticity`: Model on a Tet10 `MeshgridObserved`; the other meshes carry face lists and plate
 sets
   that are not remapped, and are refused (`ArgumentError`).
-- `threshold::Real`: `[not decided]` The apex height over the face's mean edge below which a tet is a sliver.
+- `threshold::Real`: `[not decided]` The corner mean ratio below which an element is a sliver.
 - `flip_rounds::Int`: Passes over the slivers; a pass finds them again after every accepted move.
 - `stick::Union{Nothing,StickState}`: The sticking rule's state, remapped to the new nodes (`x0` carries over,
   an added node starts at the mean of its corners', not held).
 
 # Returns
 - `flips::Int`: Moves made.
-- `slivers_left::Int`: Slivers still below `threshold`.
+- `slivers_left::Int`: Elements still below `threshold` (corner mean ratio) after the flips.
 - `node_map`: Old node -> new node (0: dropped, an old mid-node of a removed edge); `nothing` when nothing
 changed.
 - `added::Vector{Int}`: The new nodes (mid-nodes of new edges), numbered last.
@@ -456,13 +440,13 @@ function improve_slivers!(mdl::LinearElasticity; threshold::Real=0.2, flip_round
     threshold > 0 || throw(ArgumentError("threshold must be positive, got $threshold"))
     flip_rounds >= 1 || throw(ArgumentError("flip_rounds must be at least 1, got $flip_rounds"))
     faces = _boundary_faces(mesh)
-    slivers = _surface_slivers(mesh.NodeList, mesh.IEN, [f.corners for f in faces],
-                               [f.element for f in faces], threshold)
+    Gq = get_volume_basis_functions(mesh)[2]
+    o = _orientation(mesh.NodeList, mesh.IEN, Gq)
+    slivers = _slivers(mesh.NodeList, mesh.IEN, o, threshold)
     unchanged(left) = (; flips=0, slivers_left=left, node_map=nothing, added=Int[], quality=nothing,
                        elem_map=nothing)
     isempty(slivers) && return unchanged(0)
-    Gq = get_volume_basis_functions(mesh)[2]
-    st = _flip_state(mesh, faces, _orientation(mesh.NodeList, mesh.IEN, Gq))
+    st = _flip_state(mesh, faces, o)
     flips = 0
     for _ in 1:flip_rounds
         n = _flip_pass!(st, threshold)

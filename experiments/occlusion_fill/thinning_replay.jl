@@ -1,34 +1,33 @@
-# Thinning replay: how thin the surface-layer tets get, step by step (monitor + remesh on, as replay_all). Per
-# step: thinnest signed apex height / mean edge over the tets with 3 surface corners (negative = inside out),
-# counts below 0.2 / 0.1 / 0.05 and below 0, and the flips of `improve_slivers!` when --slivers=D is given.
+# Thinning replay: how flat the elements get, step by step (monitor + remesh on, as replay_all). Per step, the
+# corner tet's signed mean ratio (the Jacobian measure of the flips; 1 regular, 0 flat, < 0 inside out) of every
+# element: the thinnest, the counts below 0.2 / 0.1 and below 0 (inverted), the flips of `improve_slivers!` when
+# --slivers=D is given, and the worst ratio among the elements that are, or replace, the original elements of
+# --track=E1,E2 (empty without the flag).
 #
 # usage: julia -O3 --threads=auto --project thinning_replay.jl <field.h5> <indentor_samples.csv>
-#        <trajectory.csv> <mesh_dir> [last_step=40] [matched|curved] [--slivers=D]
+#        <trajectory.csv> <mesh_dir> [last_step=40] [matched|curved] [--slivers=D] [--track=E1,E2]
 include(joinpath(@__DIR__, "trace_fold.jl"))
 
-# Signed apex height over the triangle's mean edge: positive when the tet is valid (`o` = mesh orientation).
-function layer_heights(X, IEN, surf, o)
-    h = Float64[]
-    for e in axes(IEN, 2)
-        c = IEN[1:4, e]
-        count(a -> surf[a], c) == 3 || continue
-        s = filter(a -> surf[a], c)
-        i = only(filter(a -> !surf[a], c))
-        a, b, d = (X[:, k] for k in s)
-        n = normalize(cross(b - a, d - a))
-        height = abs(dot(X[:, i] - (a + b + d) / 3, n)) / mean(norm.((b - a, d - b, a - d)))
-        valid = o * det(hcat(X[:, c[2]] - X[:, c[1]], X[:, c[3]] - X[:, c[1]], X[:, c[4]] - X[:, c[1]])) > 0
-        push!(h, valid ? height : -height)
-    end
-    return h
-end
+# The corner mean ratio of every element (`o` = mesh orientation)
+corner_ratios(X, IEN, o) = [smearFEM._corner_quality(X, IEN, e, o) for e in axes(IEN, 2)]
+
+# The elements that are or replace an original one of `tracked`; `origin[e]` lists the originals of element e
+tracked_elements(origin, tracked) = [e for (e, from) in enumerate(origin) if any(in(tracked), from)]
+
+# `origin` after a flip pass: each new element goes back to the originals of the ones it replaces
+carry_origin(origin, elem_map) = [sort!(unique(reduce(vcat, origin[from]))) for from in elem_map]
 
 function thinning_main(args)
     flags, args = filter(startswith("--"), args), filter(!startswith("--"), args)
-    length(args) in (4, 5, 6) && all(startswith("--slivers="), flags) ||
+    length(args) in (4, 5, 6) && all(f -> startswith(f, "--slivers=") || startswith(f, "--track="), flags) ||
         error("usage: thinning_replay.jl <field.h5> <samples.csv> <trajectory.csv> <mesh_dir> [last_step] " *
-              "[matched|curved] [--slivers=D]")
-    slivers = isempty(flags) ? nothing : parse(Float64, split(last(flags), "="; limit=2)[2])
+              "[matched|curved] [--slivers=D] [--track=E1,E2]")
+    function flag(name)
+        i = findlast(startswith("--$name="), flags)
+        return isnothing(i) ? nothing : split(flags[i], "="; limit=2)[2]
+    end
+    slivers = isnothing(flag("slivers")) ? nothing : parse(Float64, flag("slivers"))
+    tracked = isnothing(flag("track")) ? Int[] : parse.(Int, split(flag("track"), ","))
     field, ps = read_stl_field(args[1]), read_probe_samples(args[2])
     steps = trajectory_steps(field, read_trajectory(args[3]), median(norm.(eachcol(ps.points))))
     mesh = read_saved_mesh(args[4], field.phi, field.grid; elem_size=ELEM_SIZE)
@@ -37,14 +36,15 @@ function thinning_main(args)
     λ, μ = lame_parameters(1.0, 0.3)
     mdl = LinearElasticity(; mesh=deepcopy(mesh), λ, μ)
     o = smearFEM._orientation(mdl.mesh.NodeList, mdl.mesh.IEN, get_volume_basis_functions(mdl.mesh)[2])
+    origin = [[e] for e in axes(mdl.mesh.IEN, 2)]
     function report(n, contact, flips, tripped)
-        surf = falses(mdl.mesh.nNodes)
-        foreach(f -> surf[f.nodes] .= true, smearFEM._boundary_faces(mdl.mesh))
-        h = layer_heights(mdl.mesh.NodeList, mdl.mesh.IEN, surf, o)
-        println(join((n, contact, round(minimum(h), digits=3), count(<(0.2), h), count(<(0.1), h),
-                      count(<(0.05), h), count(<(0), h), flips, tripped), ","))
+        r = corner_ratios(mdl.mesh.NodeList, mdl.mesh.IEN, o)
+        watched = tracked_elements(origin, tracked)
+        worst_tracked = isempty(watched) ? "" : round(minimum(r[watched]), digits=3)
+        println(join((n, contact, round(minimum(r), digits=3), count(<(0.2), r), count(<(0.1), r), count(<(0), r),
+                      flips, tripped, worst_tracked), ","))
     end
-    println("step,contact,thinnest,below_0.2,below_0.1,below_0.05,through,flips,tripped")
+    println("step,contact,thinnest,below_0.2,below_0.1,inverted,flips,tripped,tracked_worst")
     report(1, steps[1].contact, 0, false)
     for n in 2:last_step
         step = steps[n]
@@ -52,6 +52,7 @@ function thinning_main(args)
                              contact=step.contact == 1, match=MATCH, partial_patch=PARTIAL_PATCH,
                              quality_threshold=QUALITY_FLOOR, edges)
         flips = isnothing(slivers) ? nothing : improve_slivers!(mdl; threshold=slivers)
+        !isnothing(flips) && !isnothing(flips.elem_map) && (origin = carry_origin(origin, flips.elem_map))
         report(n, step.contact, isnothing(flips) ? 0 : flips.flips, res.quality.tripped)
     end
 end

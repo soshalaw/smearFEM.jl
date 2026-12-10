@@ -72,7 +72,7 @@ end
     sliver_slab() -> LinearElasticity
 
 A 3 × 3 × 2 slab with one interior node (22) lifted to 0.12 below the top surface, nearly under the middle
-of its surface faces: surface slivers (apex height over mean edge 0.10) that two flips remove.
+of its surface faces: slivers (corner mean ratio 0.08) that two flips remove.
 """
 function sliver_slab()
     corners, tets = slab_tets(3, 3, 2)

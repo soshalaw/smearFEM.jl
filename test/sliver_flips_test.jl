@@ -1,6 +1,6 @@
-# improve_slivers! (plan claud_docs/plans/2026-12-10-sliver-flips.md): local flips that give a surface
-# sliver's
-# face a deeper apex, with the boundary faces, the Tet10 mid-nodes, the caches and the mesh fields kept right.
+# improve_slivers! (plan claud_docs/plans/2026-12-10-sliver-flips.md, rev 5): local flips that replace the
+# elements whose corner mean ratio is low, with the boundary faces, the Tet10 mid-nodes, the caches and the
+# mesh fields kept right.
 
 using smearFEM, LinearAlgebra, ReadVTK, Test
 include(joinpath(@__DIR__, "..", "experiments", "occlusion_fill", "sliver_fixture.jl"))
@@ -16,11 +16,8 @@ snapshot(mesh) = (; NodeList=copy(mesh.NodeList), IEN=copy(mesh.IEN), IEN_free=c
 corner_qualities(mesh) = [SF._corner_quality(mesh.NodeList, mesh.IEN, e, orientation(mesh))
                           for e in axes(mesh.IEN, 2)]
 
-function surface_slivers(mesh; threshold=0.2)
-    faces = SF._boundary_faces(mesh)
-    return SF._surface_slivers(mesh.NodeList, mesh.IEN, [f.corners for f in faces], [f.element for f in
-faces],
-                               threshold)
+function slivers(mesh; threshold=0.2)
+    return SF._slivers(mesh.NodeList, mesh.IEN, orientation(mesh), threshold)
 end
 
 # the boundary faces as sorted 6-node tuples, in the numbering `map` gives (identity by default)
@@ -47,6 +44,26 @@ function slab_moved(a, d; reverse=false)
     moved = copy(corners)
     moved[:, a] .+= d
     return tet10_mesh(corners, tets; moved, reverse)
+end
+
+# corners (3 × n) of a 5 × 5 × 4 slab, with node `apex` moved towards the centroid of the three nodes `face`
+# so that it keeps `frac` of its distance to it
+function deep_slab_moved(apex, face, frac)
+    corners, tets = slab_tets(5, 5, 4)
+    moved = copy(corners)
+    centre = sum(corners[:, face]; dims=2)[:] / 3
+    moved[:, apex] = centre + frac * (corners[:, apex] - centre)
+    return tet10_mesh(corners, tets; moved)
+end
+
+# the elements that hold all the nodes `ids` (as corners)
+elements_with(mesh, ids) = [e for e in axes(mesh.IEN, 2) if all(a -> a in mesh.IEN[1:4, e], ids)]
+
+# the nodes on the boundary faces, and how many corners of each element are among them
+function surface_corner_counts(mesh)
+    surf = falses(mesh.nNodes)
+    foreach(f -> surf[f.nodes] .= true, SF._boundary_faces(mesh))
+    return [count(a -> surf[a], mesh.IEN[1:4, e]) for e in axes(mesh.IEN, 2)], surf
 end
 
 @testset "sliver flips" begin
@@ -119,10 +136,10 @@ end
         before = snapshot(mesh)
         ne_old = mesh.ne
         faces_before = SF._boundary_faces(mesh)
-        @test length(surface_slivers(mesh)) >= 1 && 0.09 < first(surface_slivers(mesh)).second < 0.11
+        @test length(slivers(mesh)) >= 1 && 0.05 < first(slivers(mesh)).second < 0.1
         @test all(>(0), corner_qualities(mesh))                    # valid before: the flips are for the layer
         r = improve_slivers!(mdl; threshold=0.2)
-        @test r.flips >= 2 && r.slivers_left == 0 && isempty(surface_slivers(mesh))
+        @test r.flips >= 2 && r.slivers_left == 0 && isempty(slivers(mesh))
         @test face_set(mesh) == Set(Tuple(sort(r.node_map[f.nodes])) for f in faces_before)
         boundary = unique(vcat((f.nodes for f in faces_before)...))
         @test mesh.NodeList[:, r.node_map[boundary]] == before.NodeList[:, boundary]
@@ -140,7 +157,7 @@ end
         mesh = mdl.mesh
         faces_before = SF._boundary_faces(mesh)
         per_element = Dict(e => count(f -> f.element == e, faces_before) for e in axes(mesh.IEN, 2))
-        cap = first(e for (e, _) in surface_slivers(mesh) if per_element[e] == 2)
+        cap = first(e for (e, _) in slivers(mesh) if per_element[e] == 2)
         st = flip_state(mdl)
         for f in faces_before
             f.element == cap && @test isnothing(SF._flip23(st, cap, SF._key3(f.corners...)))   # no neighbour
@@ -164,7 +181,7 @@ end
     @testset "T4d: an already inverted surface sliver is repaired" begin
         mdl = slab_moved(37, (0.25, 0.83, -0.74))
         mesh = mdl.mesh
-        @test minimum(corner_qualities(mesh)) < 0 && !isempty(surface_slivers(mesh))
+        @test minimum(corner_qualities(mesh)) < 0 && !isempty(slivers(mesh))
         r = improve_slivers!(mdl)
         @test r.flips >= 1 && r.slivers_left == 0
         @test all(>(0), corner_qualities(mesh))
@@ -349,7 +366,7 @@ end
     end
 
     @testset "T11: no move helps: reported, mesh untouched" begin
-        mdl = slab_moved(22, (0.0, 0.0, 0.9))            # under the middle of its faces: no flip is valid
+        mdl = slab_moved(22, (0.0, 0.0, 1.0))            # flat in the surface plane: no flip is valid
         mesh = mdl.mesh
         before = snapshot(mesh)
         SF._cached_volume_system(mesh)
@@ -396,6 +413,60 @@ end
                 a, b = edges[m]
                 @test B[:, m] ≈ (B[:, a] + B[:, b]) / 2
             end
+        end
+    end
+
+    @testset "T15: an interior sliver (no node on the surface) is found and flipped, boundary untouched" begin
+        mdl = deep_slab_moved(88, [45, 51, 87], 0.02)
+        mesh = mdl.mesh
+        before = snapshot(mesh)
+        faces_before = SF._boundary_faces(mesh)
+        counts, _ = surface_corner_counts(mesh)
+        e = only(elements_with(mesh, [45, 51, 87, 88]))
+        @test counts[e] == 0 && !any(f -> f.element == e, faces_before)
+        q0 = corner_qualities(mesh)
+        @test 0 < q0[e] < 0.2 && e in first.(slivers(mesh))
+        r = improve_slivers!(mdl)
+        @test r.flips >= 1 && r.slivers_left == 0 && isempty(slivers(mesh))
+        @test !(Tuple(sort([45, 51, 87, 88])) in tet_set(mesh))
+        @test all(>(0.2), corner_qualities(mesh))
+        @test face_set(mesh) == Set(Tuple(sort(r.node_map[f.nodes])) for f in faces_before)
+        boundary = unique(vcat((f.nodes for f in faces_before)...))
+        @test mesh.NodeList[:, r.node_map[boundary]] == before.NodeList[:, boundary]
+    end
+
+    @testset "T16: one surface corner pushed towards its inner face: fixed by a flip before it inverts" begin
+        mdl = deep_slab_moved(161, [118, 119, 125], 0.02)
+        mesh = mdl.mesh
+        faces_before = SF._boundary_faces(mesh)
+        counts, surf = surface_corner_counts(mesh)
+        e = only(elements_with(mesh, [118, 119, 125, 161]))
+        @test counts[e] == 1 && surf[161] && !any(f -> f.element == e, faces_before)
+        q0 = corner_qualities(mesh)
+        @test 0 < q0[e] < 0.2 && e in first.(slivers(mesh))
+        before = snapshot(mesh)
+        r = improve_slivers!(mdl)
+        @test r.flips >= 1 && r.slivers_left == 0
+        @test !(Tuple(sort([118, 119, 125, 161])) in tet_set(mesh))
+        @test all(>(0.2), corner_qualities(mesh))
+        @test face_set(mesh) == Set(Tuple(sort(r.node_map[f.nodes])) for f in faces_before)
+        boundary = unique(vcat((f.nodes for f in faces_before)...))
+        @test mesh.NodeList[:, r.node_map[boundary]] == before.NodeList[:, boundary]
+    end
+
+    @testset "T17: the trigger's value is the acceptance measure, for every element" begin
+        for mdl in (deep_slab_moved(161, [118, 119, 125], 0.02), slab_moved(37, (0.25, 0.83, -0.74)),
+                    sliver_slab())
+            mesh = mdl.mesh
+            o = orientation(mesh)
+            found = Dict(slivers(mesh; threshold=Inf))
+            @test sort(collect(keys(found))) == collect(axes(mesh.IEN, 2))
+            @test all(e -> found[e] == SF._corner_quality(mesh.NodeList, mesh.IEN, e, o), axes(mesh.IEN, 2))
+            @test all(e -> found[e] == SF._tet_quality(mesh.NodeList, SF._corners(mesh.IEN, e), o),
+                      axes(mesh.IEN, 2))
+            below = slivers(mesh)
+            @test issorted(last.(below)) && all(<(0.2), last.(below))
+            @test Set(first.(below)) == Set(e for (e, q) in found if q < 0.2)
         end
     end
 end
