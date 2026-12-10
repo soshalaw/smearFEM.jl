@@ -76,6 +76,12 @@ end
         @test checked.cols[1:4, :] == reduce(hcat, collect.(move.tets))
     end
 
+    @testset "T1b: no move exists across a boundary face or round a boundary edge" begin
+        st = flip_state(sliver_slab())
+        @test all(isnothing(SF._flip23(st, only(st.face_tets[f]), f)) for f in st.boundary_faces)
+        @test all(isnothing(SF._remove_edge(st, i, j)) for (i, j) in st.boundary_edges)
+    end
+
     @testset "T2: a 3-2 flip: the reverse" begin
         mdl = tet10_mesh(bipyramid(), [(4, 5, 1, 2), (4, 5, 2, 3), (4, 5, 3, 1)])
         st = flip_state(mdl)
