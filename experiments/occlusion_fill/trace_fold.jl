@@ -76,6 +76,21 @@ function culprits(t, probe_centre)
     return out
 end
 
+"""
+    straightened(Y, IEN, e, boundary, which) -> Matrix{Float64}
+
+A copy of `Y` with the mid-nodes of element `e` put on their chords where `which(boundary[m])` holds
+(`which = b -> b`: the surface mid-nodes, `b -> !b`: the interior ones). `boundary`: node on a boundary face.
+"""
+function straightened(Y, IEN, e, boundary, which)
+    Z = copy(Y)
+    for (ia, im, ib) in smearFEM._TET_EDGES
+        m = IEN[im, e]
+        which(boundary[m]) && (Z[:, m] = (Z[:, IEN[ia, e]] + Z[:, IEN[ib, e]]) / 2)
+    end
+    return Z
+end
+
 # The six nodes of a Tri6 face in barycentric (λ1, λ2, λ3): corners, then the mid-nodes of edges 12, 23, 31
 const _TRI6_POINTS = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (0.5, 0.5, 0.0), (0.0, 0.5, 0.5),
                       (0.5, 0.0, 0.5))
