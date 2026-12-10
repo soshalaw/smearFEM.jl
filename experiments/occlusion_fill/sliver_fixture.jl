@@ -3,6 +3,8 @@
 # step 1).
 using smearFEM, LinearAlgebra
 
+const SF = smearFEM
+
 """
     tet10_mesh(corners, tets; moved=corners, reverse=false) -> LinearElasticity
 
@@ -77,4 +79,37 @@ function sliver_slab()
     moved = copy(corners)
     moved[:, 22] .+= (-0.0138, -0.0823, 0.8816)
     return tet10_mesh(corners, tets; moved)
+end
+
+orientation(mesh) = SF._orientation(mesh.NodeList, mesh.IEN, get_volume_basis_functions(mesh)[2])
+flip_state(mdl) = SF._flip_state(mdl.mesh, SF._boundary_faces(mdl.mesh), orientation(mdl.mesh))
+
+# nodes 1-3 the shared face, 4 and 5 the apexes (above and below it)
+bipyramid() = [1.0 -0.5 -0.5 0.0 0.0; 0.0 0.866 -0.866 0.0 0.0; 0.0 0.0 0.0 0.8 -0.8]
+
+# a polygon of n corners round the z axis (corner `reflex` pulled in), then the edge's ends p = n + 1 and q
+# = n + 2
+function ring_mesh(n; reflex=0)
+    r = [i == reflex ? 0.15 : 1.0 for i in 1:n]
+    ring = [r[i] * cospi(2 * (i - 1) / n) for i in 1:n], [r[i] * sinpi(2 * (i - 1) / n) for i in 1:n]
+    corners = [ring[1]' ; ring[2]' ; zeros(1, n)]
+    corners = hcat(corners, [0.0 0.0; 0.0 0.0; 1.0 -1.0])
+    return tet10_mesh(corners, [(n + 1, n + 2, i, mod1(i + 1, n)) for i in 1:n])
+end
+
+# One accepted move of each kind on the hand-made meshes of the tests (2-3, 3-2, edge removal on a ring of
+# 5), for the drivers' warm-up: `improve_slivers!` on a real run's sliver may take any of them. The kinds.
+function accepted_move_kinds()
+    three = [(4, 5, 1, 2), (4, 5, 2, 3), (4, 5, 3, 1)]
+    cases = ((tet10_mesh(bipyramid(), [(4, 1, 2, 3), (5, 1, 2, 3)]), st -> SF._flip23(st, 1, (1, 2, 3))),
+             (tet10_mesh(bipyramid(), three), st -> SF._remove_edge(st, 4, 5)),
+             (ring_mesh(5), st -> SF._remove_edge(st, 6, 7)))
+    return map(cases) do (mdl, make_move)
+        st = flip_state(mdl)
+        move = make_move(st)
+        checked = SF._evaluate(st, move)
+        isnothing(checked) && error("warm-up: the $(move.kind) move was refused")
+        SF._apply!(st, move, checked)
+        move.kind
+    end
 end

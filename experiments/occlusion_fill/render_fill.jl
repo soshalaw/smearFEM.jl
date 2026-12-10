@@ -187,6 +187,8 @@ function _warm_up_flips()
     flips = improve_slivers!(mdl; threshold=0.2, stick)
     flips.flips > 0 || error("the warm-up's sliver was not flipped: the compiled code is not the run's")
     smearFEM._remap_nodes(mdl.mesh.initial_state, flips, mdl.mesh)
+    kinds = accepted_move_kinds()
+    kinds == (:flip23, :flip32, :remove_edge) || error("the warm-up's moves were $kinds")
 end
 
 """

@@ -5,7 +5,7 @@
 
 # Local nodes of each face of a tet: its corners, then the P2 edge nodes between them (`_basis_tet`'s order;
 # Gmsh's Tet10 is reordered to it on import).
-const _TET_FACES = (((1, 2, 3), (5, 6, 7)), ((1, 2, 4), (5, 8, 9)), ((1, 3, 4), (7, 8, 10)),
+const _TET_FACES6 = (((1, 2, 3), (5, 6, 7)), ((1, 2, 4), (5, 8, 9)), ((1, 3, 4), (7, 8, 10)),
                     ((2, 3, 4), (6, 9, 10)))
 
 # The corners of each face of a hex, in order around the face (`_HEX_LOCAL_NODES`).
@@ -20,7 +20,7 @@ on it.
 function _element_faces(shape::Symbol, order::Int)
     if shape == :Tet
         order in (1, 2) || throw(ArgumentError("Tet faces need basis order 1 or 2, got $order"))
-        return [(; corners=collect(c), nodes=order == 1 ? collect(c) : [c..., e...]) for (c, e) in _TET_FACES]
+        return [(; corners=collect(c), nodes=order == 1 ? collect(c) : [c..., e...]) for (c, e) in _TET_FACES6]
     elseif shape == :Hex
         ref = collect(_HEX_LOCAL_NODES[order])
         return map(collect(_HEX_FACE_CORNERS)) do c

@@ -4,6 +4,7 @@
 
 using smearFEM, LinearAlgebra, ReadVTK, Test
 include(joinpath(@__DIR__, "..", "experiments", "occlusion_fill", "sliver_fixture.jl"))
+include(joinpath(@__DIR__, "field_helpers.jl"))
 
 const SF = smearFEM
 
@@ -12,7 +13,6 @@ snapshot(mesh) = (; NodeList=copy(mesh.NodeList), IEN=copy(mesh.IEN), IEN_free=c
                   IEN_bottom=copy(mesh.IEN_bottom), initial_state=copy(mesh.initial_state),
                   nNodes=mesh.nNodes)
 
-orientation(mesh) = SF._orientation(mesh.NodeList, mesh.IEN, get_volume_basis_functions(mesh)[2])
 corner_qualities(mesh) = [SF._corner_quality(mesh.NodeList, mesh.IEN, e, orientation(mesh))
                           for e in axes(mesh.IEN, 2)]
 
@@ -29,7 +29,6 @@ face_set(mesh, map=identity) = Set(Tuple(sort(map(f.nodes))) for f in SF._bounda
 # every tet as its sorted corners: the mesh up to orientation and numbering of the elements
 tet_set(mesh) = Set(Tuple(sort(mesh.IEN[1:4, e])) for e in axes(mesh.IEN, 2))
 
-flip_state(mdl) = SF._flip_state(mdl.mesh, SF._boundary_faces(mdl.mesh), orientation(mdl.mesh))
 
 # the boundary of the new tets equals the cavity's (as node triples), their volumes add up, all are right
 # side out
@@ -40,19 +39,6 @@ function fills_cavity(st, move, checked)
                     sum(SF._signed_volume(st.X, t) for t in old); rtol=1e-12) &&
            all(t -> SF._tet_quality(st.X, t, st.o) > 0, move.tets) &&
            size(checked.cols, 2) == length(move.tets)
-end
-
-# nodes 1-3 the shared face, 4 and 5 the apexes (above and below it)
-bipyramid() = [1.0 -0.5 -0.5 0.0 0.0; 0.0 0.866 -0.866 0.0 0.0; 0.0 0.0 0.0 0.8 -0.8]
-
-# a polygon of n corners round the z axis (corner `reflex` pulled in), then the edge's ends p = n + 1 and q
-# = n + 2
-function ring_mesh(n; reflex=0)
-    r = [i == reflex ? 0.15 : 1.0 for i in 1:n]
-    ring = [r[i] * cospi(2 * (i - 1) / n) for i in 1:n], [r[i] * sinpi(2 * (i - 1) / n) for i in 1:n]
-    corners = [ring[1]' ; ring[2]' ; zeros(1, n)]
-    corners = hcat(corners, [0.0 0.0; 0.0 0.0; 1.0 -1.0])
-    return tet10_mesh(corners, [(n + 1, n + 2, i, mod1(i + 1, n)) for i in 1:n])
 end
 
 # corners (3 × n) of the 3 × 3 × 2 slab with node `a` moved by `d`
@@ -74,6 +60,11 @@ end
         # the six outer faces are the cavity's faces as node triples; the shared face is gone
         @test !((1, 2, 3) in keys(SF._chain(move.tets))) && length(SF._chain(move.tets)) == 6
         @test checked.cols[1:4, :] == reduce(hcat, collect.(move.tets))
+        # the cavity's volume from its faces alone (divergence theorem) is the old tets' volume. The check
+        # cannot fail on its own: with equal chains the tets' volumes equal this by identity (up to
+        # round-off), so no fixture can be refused by it alone
+        old = [SF._corners(st.IEN, e) for e in move.cavity]
+        @test SF._chain_volume(st.X, SF._chain(old), zeros(3)) ≈ sum(SF._signed_volume(st.X, t) for t in old)
     end
 
     @testset "T1b: no move exists across a boundary face or round a boundary edge" begin
@@ -126,6 +117,7 @@ end
         mdl = sliver_slab()
         mesh = mdl.mesh
         before = snapshot(mesh)
+        ne_old = mesh.ne
         faces_before = SF._boundary_faces(mesh)
         @test length(surface_slivers(mesh)) >= 1 && 0.09 < first(surface_slivers(mesh)).second < 0.11
         @test all(>(0), corner_qualities(mesh))                    # valid before: the flips are for the layer
@@ -140,6 +132,7 @@ end
                              SF._tet2_jacobian_gradients(), 1.0)
         @test r.quality.q == q && r.quality.qs == qs
         @test length(r.elem_map) == mesh.ne && all(!isempty, r.elem_map)
+        @test sort(unique(reduce(vcat, r.elem_map))) == 1:ne_old      # every old element is carried over
     end
 
     @testset "T4b: an edge-cap sliver (two boundary faces): only its interior faces are tried" begin
@@ -217,6 +210,7 @@ end
         @test haskey(SF._VOLUME_SYSTEMS, mesh)
         SF._SQUEEZE_PLATES[mesh] = SF.SqueezePlates(SF._VOLUME_SYSTEMS[mesh].sys, Int[], Int[])  # an observed
         # mesh never fills this one itself (it needs IEN_top)
+        top_before = findall(>(-1e-9), mesh.NodeList[3, :])
         r = improve_slivers!(mdl)
         @test r.flips >= 1
         @test !haskey(SF._VOLUME_SYSTEMS, mesh) && !haskey(SF._SQUEEZE_PLATES, mesh)
@@ -231,6 +225,16 @@ end
                                        interior=:elastic, β_table=0.0)(U)
         @test norm(solved - expected) <= 1e-10 * max(1.0, norm(expected))
         @test size(solved, 2) == mesh.nNodes && size(u_before, 2) == n_before
+        # a full volume_update! step (the top pressed 0.1 down) after the flip equals the fresh mesh's
+        field = test_field((x, y, z) -> z + 0.1, (-1.0, -1.0, -1.5), (4.0, 4.0, 1.0), 0.25)
+        gate = GatedClosestPointCost(; patch=5.0, max_angle_deg=5.0)
+        match = NormalSearchCost(; reach=1.0, max_angle_deg=5.0)
+        top = r.node_map[top_before]
+        step(model) = volume_update!(model, field; gate, match, nodes=top, quality_threshold=nothing)
+        a = step(mdl)
+        b = step(LinearElasticity(; mesh=fresh, λ=1.0, μ=1.0))
+        @test any(a.v .== 1) && maximum(abs.(a.u)) > 0.05
+        @test norm(a.u - b.u) <= 1e-10 * max(1.0, norm(b.u)) && a.v == b.v
         # a Stokes model cached before the flip is refused afterwards, whatever the cache holds
         model, scene = def_problem(Cylinder(25.0, 40.0), 6, 100.0, :Hex, 2, 3, :Hex, 1, 1, :Hex, 2, 100.0,
                                    -9518.61 * ones(10), "force", "constant", 1.0, 0.1; GMESH_MESH=false)
@@ -365,6 +369,15 @@ end
         @test_throws ArgumentError improve_slivers!(tet4)
         @test_throws ArgumentError improve_slivers!(sliver_slab(); threshold=0.0)
         @test_throws ArgumentError improve_slivers!(sliver_slab(); flip_rounds=0)
+    end
+
+    @testset "T14: the guard's verdict for a new element is the worst of the ones it replaces" begin
+        RF = Module(:RenderFillGuard)
+        Core.eval(RF, :(include(path) = Base.include($RF, path)))
+        Base.include(RF, joinpath(@__DIR__, "..", "experiments", "occlusion_fill", "render_fill.jl"))
+        @test RF._guard(3, (; bad=[2]), nothing, [[1, 2], [3]]) == [1, 0]
+        @test RF._guard(3, (; bad=[2]), (; unresolved=[3]), [[1, 2], [3]]) == [1, 2]
+        @test RF._guard(3, (; bad=[2]), nothing) == [0, 1, 0]
     end
 
     @testset "T13: per-node arrays that grow get their corners' midpoints" begin

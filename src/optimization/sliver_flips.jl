@@ -225,11 +225,18 @@ end
 # The 6-node faces of `cols` (10 × k, Tet10) that are on the chain's surface: sorted corners => sorted nodes
 function _surface_nodes(cols::AbstractMatrix{Int}, chain)
     faces = Dict{NTuple{3,Int},Vector{Int}}()
-    for e in axes(cols, 2), (corners, mids) in _TET_FACES
+    for e in axes(cols, 2), (corners, mids) in _TET_FACES6
         key = _key3(cols[corners[1], e], cols[corners[2], e], cols[corners[3], e])
         haskey(chain, key) && (faces[key] = sort(cols[[corners..., mids...], e]))
     end
     return faces
+end
+
+# The volume a closed chain of faces encloses (divergence theorem: Σ coefficient · a·(b×c)/6 over the faces,
+# taken from `centre` to keep the round-off small). Independent of the tets that were summed to get the chain.
+function _chain_volume(X::AbstractMatrix{Float64}, chain, centre)
+    return sum(c * dot(X[:, a] - centre, cross(X[:, b] - centre, X[:, d] - centre)) / 6
+               for ((a, b, d), c) in chain)
 end
 
 # The signed volume of the oriented tet t (any translation of the nodes gives the same)
@@ -242,14 +249,13 @@ end
 
 Checks `move` on the state `st`; `nothing` when it is refused. All of these must hold: the new tets' faces
 cancel to the cavity's own faces, as full 6-node faces too (so every boundary face of the cavity is kept
-node for node), and their volumes sum to the volume those faces enclose (divergence theorem, to 1e-12 of the
-cavity's size cubed); every new tet is right side out (`o`·det > 0); no new edge exists in the mesh outside
-the cavity (a duplicate edge makes the mesh non-conforming); and the exact Bézier check of det J (`> 0`) holds
-on every new element once its mid-nodes are placed: a kept edge keeps its mid-node, a new edge gets one at its
-chord's midpoint. Returns the new elements `cols` (10 × k, new mid-nodes numbered after the state's nodes),
-the
-new mid-nodes (`new_nodes`: edge => node, `positions`), and the smallest corner mean ratio before (`q_old`)
-and after (`q_new`) over the cavity.
+node for node), and their volumes sum to the volume those faces enclose (divergence theorem on the faces,
+not on the old tets; to 1e-12 of the cavity's size cubed); every new tet is right side out (`o`·det > 0);
+no new edge exists in the mesh outside the cavity (a duplicate edge makes the mesh non-conforming); and
+the exact Bézier check of det J (`> 0`) holds on every new element once its mid-nodes are placed: a kept
+edge keeps its mid-node, a new edge gets one at its chord's midpoint. Returns the new elements `cols`
+(10 × k, new mid-nodes numbered after the state's nodes), the new mid-nodes (`new_nodes`: edge => node, `positions`), and the smallest corner mean ratio before
+(`q_old`) and after (`q_new`) over the cavity.
 """
 function _evaluate(st::_FlipState, move::_Move)
     old = [_corners(st.IEN, e) for e in move.cavity]
@@ -282,7 +288,7 @@ function _evaluate(st::_FlipState, move::_Move)
     _surface_nodes(cols, chain) == _surface_nodes(st.IEN[:, move.cavity], chain) || return nothing
     centre = sum(st.X[:, a] for t in old for a in t) / (4 * length(old))
     size3 = maximum(norm(st.X[:, a] - centre) for t in old for a in t)^3
-    cavity_volume = sum(_signed_volume(st.X, t) for t in old)
+    cavity_volume = _chain_volume(st.X, chain, centre)
     abs(sum(_signed_volume(st.X, t) for t in move.tets) - cavity_volume) <= 1e-12 * size3 || return nothing
     # the Bézier check on a small copy: the new elements' nodes only
     nodes = unique(vec(cols))
