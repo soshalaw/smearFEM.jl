@@ -9,7 +9,7 @@
 #
 # usage: julia -O3 --threads=auto --project=<repo> stl_fill.jl <field.h5> <indentor_samples.csv> <out_dir>
 #        [elem_size_mm] [--press-depth=D] [--press-frames=N] [--trajectory=CSV] [--mesh=DIR] [--no-still]
-#        [--edges=E] [--stick]
+#        [--edges=E] [--stick] [--slivers=D]
 # field.h5: `stl_field.py`; indentor_samples.csv: smearPerception `tools/analysis/indentor_gt.py` (a sphere).
 # --press-depth: how deep the sphere goes [mm], 5 by default; --press-frames: frames to reach it (and as many
 # back out), 10 by default; --trajectory: move the sphere through the centres of an
@@ -18,7 +18,8 @@
 # made before in DIR instead of meshing again; --no-still: leave out the held-still test; --edges:
 # `volume_update!`'s `edges`, matched (default) or curved (every edge straight, then the
 # mid-nodes onto the surface, limited so nothing folds); --stick: the owner's sticking rule (`StickState`),
-# which acts in run A only (it needs contact).
+# which acts in run A only (it needs contact); --slivers=D: `improve_slivers!` with threshold D after every
+# `volume_update!` (see render_fill.jl).
 include(joinpath(@__DIR__, "render_fill.jl"))
 
 const STILL_STEPS = 20
@@ -28,7 +29,7 @@ const CONTACT_OVERLAP = 0.1      # mm, as the indentor ground truth's contact fl
 const MESH_FOLDERS = ("mesh_a", "mesh_b", joinpath("deeper", "path", "mesh_c"))   # Gmsh can depend on it
 const STL_USAGE = "usage: stl_fill.jl <field.h5> <indentor_samples.csv> <out_dir> [elem_size_mm] " *
                   "[--press-depth=D] [--press-frames=N] [--trajectory=CSV] [--mesh=DIR] [--no-still] " *
-                  "[--edges=E] [--stick]"
+                  "[--edges=E] [--stick] [--slivers=D]"
 
 """
     read_stl_field(path) -> (; phi, grid, table_z)
@@ -163,26 +164,28 @@ function meshes_in_folders(field, out_dir, elem_size)
 end
 
 """
-    truth_measures(scene, steps, grid, nodes, mesh) -> DataFrame
+    truth_measures(scene, steps, grid, mesh) -> DataFrame
 
-Per step (`scene[i]` from `run_fill` belongs to `steps[i]`): the free nodes' distance to the field's surface
+Per step (`scene[i]` from `run_fill` belongs to `steps[i]`; each has its own candidates `nodes` and elements `IEN`,
+which `improve_slivers!` changes): the free nodes' distance to the field's surface
 (|φ| at the node, trilinear) median, 95th percentile and maximum, and how many fall off the grid; the same for
 the free mid-nodes alone (where curving shows); the largest move since step 0; the volume against step 0's
 [%].
 """
-function truth_measures(scene, steps, grid, nodes, mesh)
+function truth_measures(scene, steps, grid, mesh)
     _, ΔN, w = get_volume_basis_functions(mesh)
-    volume(X) = smearFEM.mesh_volume(X, mesh.IEN, ΔN, w)
-    v0 = volume(first(scene).X)
-    mid = .!in.(nodes, Ref(Set(vec(mesh.IEN[1:4, :]))))
+    volume(s) = smearFEM.mesh_volume(s.X, s.IEN, ΔN, w)
+    v0 = volume(first(scene))
     rows = map(zip(scene, steps)) do (s, step)
+        nodes = s.nodes
+        mid = .!in.(nodes, Ref(Set(vec(s.IEN[1:4, :]))))
         d = abs.(sample_field(step.phi, grid, s.X[:, nodes]))
         on_grid, on_grid_mid = filter(isfinite, d), filter(isfinite, d[mid])
         (; n=step.n, surface_med=_median(on_grid), surface_p95=_p95(on_grid), surface_max=_max(on_grid),
          off_grid=count(!isfinite, d), surface_mid_med=_median(on_grid_mid),
          surface_mid_p95=_p95(on_grid_mid), surface_mid_max=_max(on_grid_mid),
          moved_since_0_max=maximum(norm, eachcol(s.since_0)),
-         volume_pct=100 * (volume(s.X) - v0) / v0)
+         volume_pct=100 * (volume(s) - v0) / v0)
     end
     return DataFrame(rows)
 end
@@ -212,7 +215,7 @@ end
 
 function stl_main(args)
     flags, positional = filter(startswith("--"), args), filter(!startswith("--"), args)
-    valued = ("press-depth", "press-frames", "trajectory", "mesh", "edges")
+    valued = ("press-depth", "press-frames", "trajectory", "mesh", "edges", "slivers")
     known(f) = f in ("--no-still", "--stick") || any(startswith(f, "--$o=") for o in valued)
     unknown = filter(!known, flags)
     isempty(unknown) && length(positional) in (3, 4) || error(STL_USAGE)
@@ -229,6 +232,7 @@ function stl_main(args)
     edges = Symbol(something(option("edges"), "matched"))
     edges in (:matched, :curved) ||
         error("--edges must be matched or curved, got $edges")
+    slivers = isnothing(option("slivers")) ? nothing : parse(Float64, option("slivers"))
     field_path, samples_path, out_dir = positional[1:3]
     elem_size = length(positional) == 4 ? parse(Float64, positional[4]) : ELEM_SIZE
     field = read_stl_field(field_path)
@@ -261,23 +265,23 @@ function stl_main(args)
     for (mesh, mesh_name) in zip(meshes, names)
         dir = mkpath(joinpath(out_dir, "fill_" * mesh_name))
         step0_report(mesh)
-        nodes = unique(vec(mesh.IEN_free))
         press_runs = Pair{String,DataFrame}[]
         for (test, steps) in tests, (name, use_contact) in (test == "still" ? (("still", false),) :
                                                              (("press_A", true), ("press_B", false)))
             res = run_fill(mesh, (; steps, field.grid); probe_samples, use_contact,
-                           frames=test == "press" ? sections : (), edges, stick="--stick" in flags)
-            table = sort(outerjoin(truth_measures(res.scene, steps, field.grid, nodes, mesh), res.rows;
+                           frames=test == "press" ? sections : (), edges, stick="--stick" in flags,
+                           slivers)
+            table = sort(outerjoin(truth_measures(res.scene, steps, field.grid, mesh), res.rows;
                                    on=:n), :n)
             # frames run 0, 1, 2, … (read_trajectory checks), so frame n is row n + 1
             test == "press" && !isnothing(trajectory_path) &&
                 insertcols!(table, 2, :phase => trajectory.phases[table.n .+ 1])
             CSV.write(joinpath(dir, "$name.csv"), table)
             CSV.write(joinpath(dir, "folds_$name.csv"), res.folds)
-            write_series(joinpath(dir, "series_$name"), res.scene, steps, mesh.IEN)
+            write_series(joinpath(dir, "series_$name"), res.scene, steps)
             for (n, snap) in sort(collect(res.snapshots); by=first)
                 x_c = snap.pose[1, 4]          # the cut through the sphere's centre
-                plot_section(snap, mesh, probe_samples, x_c; slab=0.5 * field.grid.delta,
+                plot_section(snap, probe_samples, x_c; slab=0.5 * field.grid.delta,
                              title="$name, step $n, x = $(round(x_c, digits=1)) mm",
                              path=joinpath(dir, "section_$(name)_$(lpad(n, 3, '0')).png"))
             end

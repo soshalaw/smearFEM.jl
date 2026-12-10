@@ -127,12 +127,14 @@ function use_lp_smoothing!()
 end
 
 """
-    trace_step_monitored(mesh, grid, steps, probe_samples, N; edges) -> NamedTuple
+    trace_step_monitored(mesh, grid, steps, probe_samples, N; edges, slivers=nothing) -> NamedTuple
 
 Replays steps 2…N with the monitor and the remesh on, step N included. Like `trace_step` (mesh, X_before, X_after,
-step) plus the step's `volume_update!` result `r`; `X_after` is the mesh after the remesh.
+step) plus the step's `volume_update!` result `r`; `X_after` is the mesh after the remesh. With `slivers`
+(a threshold) `improve_slivers!` follows every step and `X_before` is carried to the new nodes (`r` keeps the
+numbering from before the flips).
 """
-function trace_step_monitored(mesh, grid, steps, probe_samples, N::Int; edges::Symbol=:matched)
+function trace_step_monitored(mesh, grid, steps, probe_samples, N::Int; edges::Symbol=:matched, slivers=nothing)
     λ, μ = lame_parameters(1.0, 0.3)
     mdl = LinearElasticity(; mesh=deepcopy(mesh), λ, μ)
     local X_before, r
@@ -141,23 +143,29 @@ function trace_step_monitored(mesh, grid, steps, probe_samples, N::Int; edges::S
         r = volume_update!(mdl, (; phi=step.phi, grid); gate=GATE, probe=(; probe_samples..., pose=step.probe_pose),
                            contact=step.contact == 1, match=MATCH, partial_patch=PARTIAL_PATCH,
                            quality_threshold=QUALITY_FLOOR, edges)
+        isnothing(slivers) && continue
+        flips = improve_slivers!(mdl; threshold=slivers)
+        X_before = smearFEM._remap_nodes(X_before, flips, mdl.mesh)
     end
     return (; mesh=mdl.mesh, X_before, X_after=copy(mdl.mesh.NodeList), r, step=steps[N])
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     use_lp_smoothing!()
+    flags = filter(startswith("--slivers="), ARGS)
+    args = filter(!startswith("--"), ARGS)
+    slivers = isempty(flags) ? nothing : parse(Float64, split(last(flags), "=")[2])
     # <N> traces step N (monitor off there) and reports what the LP can do for its bad elements; `all` replays
-    if ARGS[5] == "all"
+    if args[5] == "all"
         Base.invokelatest(trace_main, ARGS)    # new world age: sees the swapped method
-    elseif startswith(ARGS[5], "monitored=")   # monitored=N: step N with the LP rounds on too
-        field, probe_samples = read_stl_field(ARGS[1]), read_probe_samples(ARGS[2])
+    elseif startswith(args[5], "monitored=")   # monitored=N: step N with the LP rounds on too
+        field, probe_samples = read_stl_field(args[1]), read_probe_samples(args[2])
         r = median(norm.(eachcol(probe_samples.points)))
-        steps = trajectory_steps(field, read_trajectory(ARGS[3]), r)
-        mesh = read_saved_mesh(ARGS[4], field.phi, field.grid; elem_size=ELEM_SIZE)
-        edges = Symbol(length(ARGS) == 6 ? ARGS[6] : "matched")
-        N = parse(Int, split(ARGS[5], "=")[2])
-        t = Base.invokelatest(trace_step_monitored, mesh, field.grid, steps, probe_samples, N; edges)
+        steps = trajectory_steps(field, read_trajectory(args[3]), r)
+        mesh = read_saved_mesh(args[4], field.phi, field.grid; elem_size=ELEM_SIZE)
+        edges = Symbol(length(args) == 6 ? args[6] : "matched")
+        N = parse(Int, split(args[5], "=")[2])
+        t = Base.invokelatest(trace_step_monitored, mesh, field.grid, steps, probe_samples, N; edges, slivers)
         rm = t.r.remesh
         println("step $N: monitor bad $(length(t.r.quality.bad)), remesh " *
                 (isnothing(rm) ? "not tripped" : "rounds $(rm.rounds), moved $(length(rm.moved)) nodes, unresolved $(length(rm.unresolved))"))
@@ -165,13 +173,13 @@ if abspath(PROGRAM_FILE) == @__FILE__
         Base.invokelatest(lp_report, t)
     else
         Base.invokelatest(trace_main, ARGS)
-        field, probe_samples = read_stl_field(ARGS[1]), read_probe_samples(ARGS[2])
+        field, probe_samples = read_stl_field(args[1]), read_probe_samples(args[2])
         r = median(norm.(eachcol(probe_samples.points)))
-        steps = trajectory_steps(field, read_trajectory(ARGS[3]), r)
-        mesh = read_saved_mesh(ARGS[4], field.phi, field.grid; elem_size=ELEM_SIZE)
-        edges = Symbol(length(ARGS) == 6 ? ARGS[6] : "matched")
+        steps = trajectory_steps(field, read_trajectory(args[3]), r)
+        mesh = read_saved_mesh(args[4], field.phi, field.grid; elem_size=ELEM_SIZE)
+        edges = Symbol(length(args) == 6 ? args[6] : "matched")
         println("--- LP report")
         Base.invokelatest(lp_report, Base.invokelatest(trace_step, mesh, field.grid, steps, probe_samples,
-                                                       parse(Int, ARGS[5]); edges))
+                                                       parse(Int, args[5]); edges, slivers))
     end
 end

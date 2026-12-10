@@ -22,4 +22,5 @@ using Aqua
     include("node_surface_matching_test.jl")
     include("volume_fill_test.jl")
     include("write_scene_test.jl")
+    include("sliver_flips_test.jl")
 end

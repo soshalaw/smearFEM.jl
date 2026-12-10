@@ -6,17 +6,19 @@
 # sphere passes into it): the runs show the fill's behaviour against what the cameras measured.
 #
 # usage: julia -O3 --threads=auto --project=<repo> render_fill.jl <recon.h5> <indentor_samples.csv>
-#        <out_dir> [elem_size_mm] [--mesh=DIR] [--no-conform] [--edges=E] [--stick]
+#        <out_dir> [elem_size_mm] [--mesh=DIR] [--no-conform] [--edges=E] [--stick] [--slivers=D]
 # recon.h5: smearPerception `reconstruct_bag.py --save-field --contact-threshold F`; indentor_samples.csv:
 # smearPerception `tools/analysis/indentor_gt.py` (the indentor's vertices and outward normals, its frame,
 # mm). --mesh: read the step-0 mesh a run made before in DIR instead of meshing again; --no-conform: leave
 # the step-0 mesh's boundary nodes where Gmsh put them (conform fails on fields with thin sheets);
 # --edges: `volume_update!`'s `edges`, matched (default) or curved; --stick: the owner's sticking
 # rule (`StickState`): the dough the indentor touched follows it out until it is back where it was before
-# contact.
+# contact; --slivers=D: `improve_slivers!` with threshold D after every `volume_update!` (Tet10 only; the
+# elements and nodes then change from step to step, each step of the series has its own).
 ENV["GKSwstype"] = get(ENV, "GKSwstype", "100")   # GR without a display
 using smearFEM, CSV, DataFrames, HDF5, LinearAlgebra, NearestNeighbors, Plots, Statistics
 include("field_series.jl")   # write_field_series: φ_s beside the mesh series
+include("sliver_fixture.jl") # sliver_slab: the warm-up of improve_slivers!
 
 const SECTION_FRAMES = (3, 12, 19, 40, 54, 108)
 const GATE = GatedClosestPointCost(; patch=5.0, max_angle_deg=5.0)   # the probe's patch test, owner's start
@@ -81,9 +83,10 @@ candidates end inside the indentor (NaN without a pose; mid-nodes the fill put o
 apart); the worst element and the elements inside out, at the quadrature points and at the monitor's 14 points
 (`quality`, from `element_checks`), and the elements the Bézier check of det J cannot certify (an upper bound
 on those inside out; the 14 points give a lower one); what the monitor, the remesh and, under `edges=:curved`, the curving's
-limiter did; the time of `volume_update!`.
+limiter did; the flips of `improve_slivers!` (`flips`, a result of it, with `slivers_left`; `missing` without) and the
+time of `volume_update!` and the flips together.
 """
-function step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, contact)
+function step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, contact; flips=nothing)
     X = mdl.mesh.NodeList
     moved = vec(sqrt.(sum(abs2, X[:, r.nodes] - X_before[:, r.nodes]; dims=1)))
     gap = to_surface(step.points, step.normals, X[:, r.nodes[groups.camera]])
@@ -122,6 +125,8 @@ function step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, 
             held=isnothing(r.stick) ? missing : r.stick.held,
             released=isnothing(r.stick) ? missing : r.stick.released,
             stick_moved_max=isnothing(r.stick) ? missing : r.stick.moved_max,
+            flips=isnothing(flips) ? missing : flips.flips,
+            slivers_left=isnothing(flips) ? missing : flips.slivers_left,
             ms=1e3 * seconds)
 end
 
@@ -132,18 +137,26 @@ element_checks(X, IEN, checks) = (; q=mesh_quality(X, IEN, checks.ΔN).mean_rati
                                   q14=mesh_quality(X, IEN, checks.Gs).mean_ratio,
                                   bezier=smearFEM._bezier_ratios(X, IEN, checks.o))
 
+# The monitor's verdict per element of the mesh after the step: 0 fine, 1 bad after the step, 2 still bad after
+# the remesh. The monitor spoke about the mesh as `volume_update!` left it (`ne_old` elements); `elem_map`
+# (`improve_slivers!`) says which of those each element now is or replaces, and it takes their worst verdict.
+function _guard(ne_old, monitor, remesh, elem_map=nothing)
+    action = zeros(Int, ne_old)
+    action[monitor.bad] .= 1
+    isnothing(remesh) || (action[remesh.unresolved] .= 2)
+    return isnothing(elem_map) ? action : [maximum(action[old]) for old in elem_map]
+end
+
 # One step of the ParaView series (`write_series`): the positions; point data v (NaN off the candidates), this
-# step's move and the move since step 0; cell data the two checks and the monitor's verdict (0 fine, 1 bad
-# after the step, 2 still bad after the remesh).
-function _scene_step(X, X_before, X0, nodes, v, quality, monitor, remesh, stick=nothing)
+# step's move and the move since step 0; cell data the two checks and the monitor's verdict (`guard`, see
+# `_guard`). The step keeps its own elements and candidates, which `improve_slivers!` changes.
+function _scene_step(X, X_before, X0, nodes, v, quality, guard, IEN, stick=nothing)
     v_all = fill(NaN, size(X, 2))
     v_all[nodes] = v
     held = zeros(size(X, 2))                    # 1: held by the sticking rule after this step
     isnothing(stick) || isempty(stick.held) || (held[stick.held] .= 1.0)
-    action = zeros(Int, length(quality.q))
-    action[monitor.bad] .= 1
-    isnothing(remesh) || (action[remesh.unresolved] .= 2)
-    return (; X=copy(X), v=v_all, move=X - X_before, since_0=X - X0, held, quality..., guard=action)
+    return (; X=copy(X), v=v_all, move=X - X_before, since_0=X - X0, held, quality..., guard, IEN=copy(IEN),
+            nodes=copy(nodes))
 end
 
 # The step's elements inside out at either check (NaN counts as inside out), one row each.
@@ -152,7 +165,7 @@ _folds(n, quality) = [(; n, element=e, at_quadrature=!(quality.q[e] > 0), at_14=
 
 # Untimed: the first call of volume_update! compiles it (seconds), so it runs once on a copy of the model,
 # without and with contact, and every timed step is a steady one (run A and B alike).
-function _warm_up(mdl, recon, probe_samples, edges, stick::Bool)
+function _warm_up(mdl, recon, probe_samples, edges, stick::Bool, slivers::Bool=false)
     pressed = something(findfirst(s -> s.contact == 1, recon.steps), 2)
     # with the rule, a second contact call holds nodes and so compiles the rule's moves too
     calls = ((recon.steps[2], false), (recon.steps[pressed], true), (recon.steps[pressed], true))
@@ -162,35 +175,51 @@ function _warm_up(mdl, recon, probe_samples, edges, stick::Bool)
                        probe=(; probe_samples..., pose=step.probe_pose), contact, match=MATCH,
                        partial_patch=PARTIAL_PATCH, quality_threshold=QUALITY_FLOOR, edges, stick=state)
     end
+    slivers && _warm_up_flips()
+end
+
+# The run's own first steps have no sliver, so the flip code is run once on a hand-made one (its own mesh and
+# StickState): flips, the compaction, the remap of the rule's x0 and the quality recomputation compile here.
+function _warm_up_flips()
+    mdl = sliver_slab()
+    stick = StickState()
+    stick.x0, stick.held = copy(mdl.mesh.NodeList), falses(mdl.mesh.nNodes)
+    flips = improve_slivers!(mdl; threshold=0.2, stick)
+    flips.flips > 0 || error("the warm-up's sliver was not flipped: the compiled code is not the run's")
+    smearFEM._remap_nodes(mdl.mesh.initial_state, flips, mdl.mesh)
 end
 
 """
-    run_fill(mesh, recon; probe_samples, use_contact, frames=SECTION_FRAMES, edges=:matched, stick=false)
-        -> (; rows, snapshots, scene, folds)
+    run_fill(mesh, recon; probe_samples, use_contact, frames=SECTION_FRAMES, edges=:matched, stick=false,
+             slivers=nothing) -> (; rows, snapshots, scene, folds)
 
 Carry `mesh` (step 0's, not changed) through every later step of `recon` (`read_perception_steps`) with
 `volume_update!` (with `edges` as given); the contact flag is perception's when `use_contact`, else
-off. Stops at a step that inverts an element at its quadrature points or leaves a non-finite one (`@error`).
-`snapshots[n]` keeps the nodes, candidates, groups, crossings and probe pose of the `frames`; `scene` has one
-entry per step from step 0 (`_scene_step`, for `write_series`), `folds` the elements inside out at either
-check.
+off. With `slivers` (a threshold) `improve_slivers!` follows every `volume_update!`; the mesh's elements and
+nodes then change from step to step: every per-node array is carried over to the new nodes, an added mid-node
+starting at the mean of its corners', and the scene, the snapshots and the folds use each step's own mesh.
+Stops at a step that inverts an element at its quadrature points or leaves a non-finite one (`@error`).
+`snapshots[n]` keeps the nodes, candidates, groups, boundary faces, crossings and probe pose of the `frames`;
+`scene` has one entry per step from step 0 (`_scene_step`, for `write_series`), `folds` the elements inside out
+at either check (numbered in that step's mesh).
 """
 function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_FRAMES,
-                  edges::Symbol=:matched, stick::Bool=false)
+                  edges::Symbol=:matched, stick::Bool=false, slivers::Union{Nothing,Real}=nothing)
     λ, μ = lame_parameters(1.0, 0.3)
     mdl = LinearElasticity(; mesh=deepcopy(mesh), λ, μ)
     o = smearFEM._orientation(mdl.mesh.NodeList, mdl.mesh.IEN, get_volume_basis_functions(mdl.mesh)[2])
     checks = (; ΔN=BasisFunctionCache(mdl.mesh).ΔN, Gs=smearFEM._tet2_jacobian_gradients(), o)
     nodes = unique(vec(mdl.mesh.IEN_free))            # volume_update!'s default candidates, same order
     mid = edges == :matched ? falses(length(nodes)) : in.(nodes, Ref(Set(vec(mdl.mesh.IEN[5:10, :]))))
-    _warm_up(mdl, recon, probe_samples, edges, stick)
+    _warm_up(mdl, recon, probe_samples, edges, stick, !isnothing(slivers))
     state = stick ? StickState() : nothing
     smearFEM._interior_solver(mdl, nodes; interior=:elastic, β_table=0.0)   # first factorization, untimed
     rows = NamedTuple[]
     snapshots = Dict{Int,NamedTuple}()
     X0 = copy(mdl.mesh.NodeList)
     quality = element_checks(X0, mdl.mesh.IEN, checks)
-    scene = [_scene_step(X0, X0, X0, nodes, fill(NaN, length(nodes)), quality, (; bad=Int[]), nothing)]
+    scene = [_scene_step(X0, X0, X0, nodes, fill(NaN, length(nodes)), quality,
+                         zeros(Int, size(mdl.mesh.IEN, 2)), mdl.mesh.IEN)]
     folds = _folds(recon.steps[1].n, quality)
     for step in recon.steps[2:end]
         X_before = copy(mdl.mesh.NodeList)
@@ -198,17 +227,29 @@ function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_
         camera_v = _camera_visibility(mdl.mesh, nodes, field)
         probe = (; probe_samples..., pose=step.probe_pose)
         contact = use_contact && step.contact == 1
-        seconds = @elapsed r = volume_update!(mdl, field; gate=GATE, probe, contact, match=MATCH,
-                                              partial_patch=PARTIAL_PATCH, quality_threshold=QUALITY_FLOOR, edges,
-                                              stick=state)
+        ne_old = size(mdl.mesh.IEN, 2)
+        seconds = @elapsed begin
+            r = volume_update!(mdl, field; gate=GATE, probe, contact, match=MATCH, partial_patch=PARTIAL_PATCH,
+                               quality_threshold=QUALITY_FLOOR, edges, stick=state)
+            flips = isnothing(slivers) ? nothing : improve_slivers!(mdl; threshold=slivers, stick=state)
+        end
         r.nodes == nodes || error("volume_update! took other candidates than the free surface")
+        changed = !isnothing(flips) && !isnothing(flips.node_map)
+        if changed        # the nodes keep their order: boundary nodes are never dropped
+            X_before = smearFEM._remap_nodes(X_before, flips, mdl.mesh)
+            X0 = smearFEM._remap_nodes(X0, flips, mdl.mesh)
+            nodes = flips.node_map[nodes]
+            r = merge(r, (; nodes))
+        end
         groups = _groups(r.v, camera_v, mid)
         quality = element_checks(mdl.mesh.NodeList, mdl.mesh.IEN, checks)
-        row = step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, contact)
+        row = step_measures(mdl, r, groups, step, X_before, probe, quality, seconds, contact; flips)
         push!(rows, row)
-        push!(scene, _scene_step(mdl.mesh.NodeList, X_before, X0, nodes, r.v, quality, r.quality, r.remesh, state))
+        guard = _guard(ne_old, r.quality, r.remesh, changed ? flips.elem_map : nothing)
+        push!(scene, _scene_step(mdl.mesh.NodeList, X_before, X0, nodes, r.v, quality, guard, mdl.mesh.IEN, state))
         append!(folds, _folds(step.n, quality))
         step.n in frames && (snapshots[step.n] = (; X=copy(mdl.mesh.NodeList), r.nodes, groups,
+                                                    faces=hcat(mdl.mesh.IEN_free, mdl.mesh.IEN_bottom),
                                                     points=copy(step.points), pose=copy(step.probe_pose)))
         if row.inverted > 0
             @error "step $(step.n): $(row.inverted) elements inverted or not finite " *
@@ -222,24 +263,24 @@ function run_fill(mesh, recon; probe_samples, use_contact::Bool, frames=SECTION_
 end
 
 """
-    write_series(dir, scene, steps, IEN)
+    write_series(dir, scene, steps)
 
-A run's ParaView series in `dir/vtkFiles/`: `fill.pvd` (the mesh per step, `scene` from `run_fill`) and
+A run's ParaView series in `dir/vtkFiles/`: `fill.pvd` (the mesh per step, `scene` from `run_fill`: each step with
+its own elements, which `improve_slivers!` changes; its cell field `element` numbers them) and
 `crossings.pvd` (the same steps' zero crossings and normals). Open them with `fill_view.py`; `main` adds
 `phi.pvd` (`write_field_series`).
 """
-function write_series(dir, scene, steps, IEN)
-    ne = size(IEN, 2)
+function write_series(dir, scene, steps)
     shown = steps[eachindex(scene)]                   # a stopped run has fewer steps than the recording
     # the series' time is the index from 0; fill_view.py's --step must be the n of run_<A|B>.csv and folds
     [s.n for s in shown] == 0:(length(shown) - 1) ||
         throw(ArgumentError("the steps are not numbered 0, 1, 2, …: the series' times would not be their n"))
-    write_scene(dir, [s.X for s in scene], IEN, 3, nothing; element_shape=:Tet, basis_order=2, name="fill",
+    write_scene(dir, [s.X for s in scene], [s.IEN for s in scene], 3, nothing; element_shape=:Tet, basis_order=2, name="fill",
                 point_fields=(; v=[s.v for s in scene], move=[s.move for s in scene],
                               move_since_0=[s.since_0 for s in scene], held=[s.held for s in scene]),
                 cell_fields=(; mean_ratio=[s.q for s in scene], mean_ratio_14=[s.q14 for s in scene],
                              bezier=[s.bezier for s in scene], guard=[s.guard for s in scene],
-                             element=fill(collect(1:ne), length(scene))))
+                             element=[collect(axes(s.IEN, 2)) for s in scene]))
     write_point_series(dir, [s.points for s in shown], [s.normals for s in shown])
 end
 
@@ -296,15 +337,15 @@ function _section_segments(X, faces, x_c)
 end
 
 """
-    plot_section(snap, mesh, probe_samples, x_c; title, path, slab, near=2.0)
+    plot_section(snap, probe_samples, x_c; title, path, slab, near=2.0)
 
-Cross-section x = `x_c` of one step: the mesh's boundary after the update, the measured crossings and the
+Cross-section x = `x_c` of one step: the mesh's boundary after the update (`snap.faces`), the measured crossings and the
 indentor's samples within `slab` mm of the plane, the candidate nodes within `near` mm of it by group.
 """
-function plot_section(snap, mesh, probe_samples, x_c; title, path, slab, near=2.0)
+function plot_section(snap, probe_samples, x_c; title, path, slab, near=2.0)
     plt = plot(; aspect_ratio=:equal, xlabel="y [mm]", ylabel="z [mm]", title, legend=:outerbottom,
                legend_column=3, size=(700, 680), titlefontsize=10)
-    s = _section_segments(snap.X, hcat(mesh.IEN_free, mesh.IEN_bottom), x_c)
+    s = _section_segments(snap.X, snap.faces, x_c)
     plot!(plt, s.y, s.z; color=:black, lw=1, label="mesh boundary after the update")
     keep = abs.(snap.points[1, :] .- x_c) .< slab
     scatter!(plt, snap.points[2, keep], snap.points[3, keep]; ms=1.5, msw=0, color=:gray55,
@@ -376,11 +417,12 @@ function read_saved_mesh(dir, phi, grid; elem_size, conform=true)
 end
 
 const RENDER_USAGE = "usage: render_fill.jl <recon.h5> <indentor_samples.csv> <out_dir> [elem_size_mm] " *
-                     "[--mesh=DIR] [--no-conform] [--edges=E] [--stick]"
+                     "[--mesh=DIR] [--no-conform] [--edges=E] [--stick] [--slivers=D]"
 
 function main(args)
     flags, positional = filter(startswith("--"), args), filter(!startswith("--"), args)
-    known(f) = f in ("--no-conform", "--stick") || startswith(f, "--mesh=") || startswith(f, "--edges=")
+    known(f) = f in ("--no-conform", "--stick") ||
+               any(startswith(f, "--$o=") for o in ("mesh", "edges", "slivers"))
     all(known, flags) && length(positional) in (3, 4) || error(RENDER_USAGE)
     option(name) = (i = findlast(startswith("--$name="), flags);
                     isnothing(i) ? nothing : split(flags[i], '='; limit=2)[2])
@@ -388,6 +430,7 @@ function main(args)
     edges = Symbol(something(option("edges"), "matched"))
     edges in (:matched, :curved) ||
         error("--edges must be matched or curved, got $edges")
+    slivers = isnothing(option("slivers")) ? nothing : parse(Float64, option("slivers"))
     recon_path, samples_path, out_dir = positional[1:3]
     elem_size = length(positional) == 4 ? parse(Float64, positional[4]) : ELEM_SIZE
     mkpath(out_dir)
@@ -403,7 +446,7 @@ function main(args)
         read_saved_mesh(mesh_dir, s0.phi, recon.grid; elem_size, conform)
     end
     @info "step-0 mesh$(isnothing(mesh_dir) ? "" : " read from $mesh_dir"), conform $conform, " *
-          "edges $edges, stick $("--stick" in flags): " *
+          "edges $edges, stick $("--stick" in flags), slivers $slivers: " *
           "$(mesh.nNodes) nodes, $(size(mesh.IEN, 2)) elements, $(round(t_mesh, digits=1)) s"
     step0_report(mesh)
     base = mesh.NodeList[1, unique(vec(mesh.IEN_bottom))]
@@ -411,14 +454,14 @@ function main(args)
     runs = Pair{String,DataFrame}[]
     timing = NamedTuple[]
     for (name, use_contact) in (("A", true), ("B", false))
-        res = run_fill(mesh, recon; probe_samples, use_contact, edges, stick="--stick" in flags)
+        res = run_fill(mesh, recon; probe_samples, use_contact, edges, stick="--stick" in flags, slivers)
         CSV.write(joinpath(out_dir, "run_$name.csv"), res.rows)
         CSV.write(joinpath(out_dir, "folds_$name.csv"), res.folds)
-        write_series(joinpath(out_dir, "series_$name"), res.scene, recon.steps, mesh.IEN)
+        write_series(joinpath(out_dir, "series_$name"), res.scene, recon.steps)
         write_field_series(joinpath(out_dir, "series_$name"), recon; steps=length(res.scene))
         flag = use_contact ? "contact from perception" : "contact forced off"
         for (n, snap) in sort(collect(res.snapshots); by=first)
-            plot_section(snap, mesh, probe_samples, x_c; slab=0.5 * recon.grid.delta,
+            plot_section(snap, probe_samples, x_c; slab=0.5 * recon.grid.delta,
                          title="run $name ($flag), step $n, x = $(round(x_c, digits=1)) mm",
                          path=joinpath(out_dir, "section_$(name)_$(lpad(n, 3, '0')).png"))
         end
