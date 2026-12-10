@@ -5,7 +5,7 @@
 #
 # usage (replays every step with the LP, CSV on stdout; JuMP and HiGHS live in lp_env, not in the package):
 #   JULIA_LOAD_PATH="@:<this dir>/lp_env:@stdlib" julia -O3 --threads=auto --project=<repo> lp_untangle.jl
-#       <field.h5> <indentor_samples.csv> <trajectory.csv> <mesh_dir> <N|all> [matched|curved]
+#       <field.h5> <indentor_samples.csv> <trajectory.csv> <mesh_dir> <N|all|monitored=N> [matched|curved]
 using JuMP, HiGHS
 include(joinpath(@__DIR__, "trace_fold.jl"))
 
@@ -88,12 +88,30 @@ function lp_report(t; radius::Real=6.0)
     end
     for e in bad
         interior = filter(a -> !boundary[a], IEN[1:4, e])
-        line = "element $e: $(4 - length(interior)) surface corners, ratio $(round(worst_ratio(t.X_after, IEN, e, Gs, o), digits=3))"
+        negative = findall(G -> (d_f = smearFEM._jacobian_det_norm(t.X_after, IEN, e, G); o * d_f[1] <= 0), Gs)
+        line = "element $e: $(4 - length(interior)) surface corners, ratio at the 14 points " *
+               "$(round(worst_ratio(t.X_after, IEN, e, Gs, o), digits=3)) (negative at $negative; 1-4 corners, 5-10 " *
+               "mid-edges), its corner tet (straight edges) $(round(smearFEM._corner_quality(t.X_after, IEN, e, o), digits=3))"
+        # Which mid-nodes bend it: straighten the interior ones, or the surface ones, and check the 14 points again
+        straight(which) = (Y = copy(t.X_after);
+                           for (ia, im, ib) in smearFEM._TET_EDGES
+                               m = IEN[im, e]
+                               which(boundary[m]) && (Y[:, m] = (Y[:, IEN[ia, e]] + Y[:, IEN[ib, e]]) / 2)
+                           end;
+                           round(worst_ratio(Y, IEN, e, Gs, o), digits=3))
+        line *= "; interior mid-nodes straight: $(straight(b -> !b)), surface mid-nodes straight: $(straight(b -> b))"
         for a in interior
             Y = copy(t.X_after)
             els = [k for k in axes(IEN, 2) if a in view(IEN, 1:4, k)]
             now = minimum(k -> o * corner_det(Y, IEN, k) / sqrt(sum(abs2, affine_det(Y, a, k, IEN)[2])), els)
             best = lp_best_point(Y, a, els, IEN, o; radius)
+            ratio_now = minimum(k -> smearFEM._corner_quality(Y, IEN, k, o), els)
+            if !isnothing(best)
+                Y[:, a] += best.dx
+                ratio_moved = minimum(k -> smearFEM._corner_quality(Y, IEN, k, o), els)
+                accept = ratio_moved > ratio_now ? "accepted" : "REFUSED by the mean-ratio rule"
+                line *= "; [corner $a: worst mean ratio $(round(ratio_now, digits=3)) -> $(round(ratio_moved, digits=3)), $accept]"
+            end
             line *= "; interior corner $a ($(length(els)) elements): height now $(round(now, digits=3)) mm, " *
                     "LP best " * (isnothing(best) ? "none" : "$(round(best.t, digits=3)) mm after a $(round(norm(best.dx), digits=2)) mm move")
         end
@@ -108,11 +126,43 @@ function use_lp_smoothing!()
         $(@__MODULE__).lp_move_node!(Y, a, elems, IEN, o)))
 end
 
+"""
+    trace_step_monitored(mesh, grid, steps, probe_samples, N; edges) -> NamedTuple
+
+Replays steps 2…N with the monitor and the remesh on, step N included. Like `trace_step` (mesh, X_before, X_after,
+step) plus the step's `volume_update!` result `r`; `X_after` is the mesh after the remesh.
+"""
+function trace_step_monitored(mesh, grid, steps, probe_samples, N::Int; edges::Symbol=:matched)
+    λ, μ = lame_parameters(1.0, 0.3)
+    mdl = LinearElasticity(; mesh=deepcopy(mesh), λ, μ)
+    local X_before, r
+    for step in steps[2:N]
+        X_before = copy(mdl.mesh.NodeList)
+        r = volume_update!(mdl, (; phi=step.phi, grid); gate=GATE, probe=(; probe_samples..., pose=step.probe_pose),
+                           contact=step.contact == 1, match=MATCH, partial_patch=PARTIAL_PATCH,
+                           quality_threshold=QUALITY_FLOOR, edges)
+    end
+    return (; mesh=mdl.mesh, X_before, X_after=copy(mdl.mesh.NodeList), r, step=steps[N])
+end
+
 if abspath(PROGRAM_FILE) == @__FILE__
     use_lp_smoothing!()
     # <N> traces step N (monitor off there) and reports what the LP can do for its bad elements; `all` replays
     if ARGS[5] == "all"
         Base.invokelatest(trace_main, ARGS)    # new world age: sees the swapped method
+    elseif startswith(ARGS[5], "monitored=")   # monitored=N: step N with the LP rounds on too
+        field, probe_samples = read_stl_field(ARGS[1]), read_probe_samples(ARGS[2])
+        r = median(norm.(eachcol(probe_samples.points)))
+        steps = trajectory_steps(field, read_trajectory(ARGS[3]), r)
+        mesh = read_saved_mesh(ARGS[4], field.phi, field.grid; elem_size=ELEM_SIZE)
+        edges = Symbol(length(ARGS) == 6 ? ARGS[6] : "matched")
+        N = parse(Int, split(ARGS[5], "=")[2])
+        t = Base.invokelatest(trace_step_monitored, mesh, field.grid, steps, probe_samples, N; edges)
+        rm = t.r.remesh
+        println("step $N: monitor bad $(length(t.r.quality.bad)), remesh " *
+                (isnothing(rm) ? "not tripped" : "rounds $(rm.rounds), moved $(length(rm.moved)) nodes, unresolved $(length(rm.unresolved))"))
+        println("--- LP report (after the rounds)")
+        Base.invokelatest(lp_report, t)
     else
         Base.invokelatest(trace_main, ARGS)
         field, probe_samples = read_stl_field(ARGS[1]), read_probe_samples(ARGS[2])
