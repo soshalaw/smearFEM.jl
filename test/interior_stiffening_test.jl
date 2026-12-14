@@ -56,7 +56,11 @@ mesh_scale(mesh; χ, kwargs...) = SF._stiffening_scale(mesh.NodeList, mesh.IEN, 
         # one element stiffened: K changes, and only by that element's share
         s = ones(mesh.ne)
         s[3] = 5.0
-        @test norm(assemble(; elem_scale=s) - K0) > 0
+        dK = assemble(; elem_scale=s) - K0
+        @test norm(dK) > 0
+        dofs3 = vec(3 .* (mesh.IEN[:, 3] .- 1) .+ (1:3)')
+        outside = setdiff(1:size(K0, 1), dofs3)
+        @test norm(dK[outside, :]) == 0 && norm(dK[:, outside]) == 0
         # the sensitivity matrix L is scaled with it
         SF._assemble!(sys, mesh.NodeList, mesh.IEN, mdl.λ, mdl.μ, 0.0; sensitivities=true)
         L0 = copy(sys.nz_L)
@@ -174,14 +178,16 @@ mesh_scale(mesh; χ, kwargs...) = SF._stiffening_scale(mesh.NodeList, mesh.IEN, 
                               IEN_free=m10.IEN_free[1:3, :], IEN_bottom=m10.IEN_bottom[1:3, :],
                               ID=SF._dof_ids(3, maximum(m10.IEN[1:4, :])), basis_order=1,
                               nNodes=maximum(m10.IEN[1:4, :]), ne=m10.ne)
-        @test_throws ArgumentError run(LinearElasticity(; mesh=m4, λ=1.0, μ=1.0); stiffen=1.0)
+        # monitor off, so only the stiffening's own check can throw
+        @test_throws ArgumentError run(LinearElasticity(; mesh=m4, λ=1.0, μ=1.0); stiffen=1.0,
+                                       quality_threshold=nothing)
         msg = try
-            run(LinearElasticity(; mesh=m4, λ=1.0, μ=1.0); stiffen=1.0)
+            run(LinearElasticity(; mesh=m4, λ=1.0, μ=1.0); stiffen=1.0, quality_threshold=nothing)
             ""
         catch e
             sprint(showerror, e)
         end
-        @test occursin("10-node", msg)
+        @test occursin("stiffen > 0 needs a Tet2 (10-node)", msg)
         @test_throws ArgumentError run(; stiffen=1.0, interior=:poisson)
         @test_throws ArgumentError run(; stiffen=-0.5)
         @test_throws ArgumentError run(; stiffen=1.0, stiffen_measure=:volume)

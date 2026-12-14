@@ -406,6 +406,7 @@ NaN. `χ = 0` gives ones; with `:global` and no positive det J anywhere, ones an
 """
 function _stiffening_scale(X::AbstractMatrix{Float64}, IEN::AbstractMatrix{Int}, G14::Vector{Matrix{Float64}},
                            χ::Real; cap::Real=1e4, measure::Symbol=:shape)
+    measure in (:shape, :global) || throw(ArgumentError("measure must be :shape or :global, got $measure"))
     ne = size(IEN, 2)
     χ == 0 && return ones(ne)
     o = _orientation(X, IEN, G14)
