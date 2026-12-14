@@ -3676,3 +3676,13 @@ Scripts only (scratch, not kept):
   1 / 10 / 25 steps: no shear η 1e-8 / 1.2 % / 3.2 %, β_t 0.9 % / 2.4 %, β_b 1.7 % / 4.6 %; with shear η 3.5 % / 9.5 %,
   β_t 12 % / 40 %, β_b 3.1 % / 11 %. The tilting column is what the frozen geometry misses. Matters for the 3-parameter
   fit (short windows, or FD / geometry-consistent sensitivities) — owner's decision.
+- **Drift explained (2026-12-14, later):** no bug. Decomposition (scratch drift.jl, cylinder shear case, 10 steps):
+  each step's ∂v/∂θ inside the run matches one-step FD at that step's deformed shape to ≤ 8e-8; adding ∂v/∂X·S
+  (directional FD of node positions) to the recursion S_{k+1} = S_k + dt(∂v/∂θ + ∂v/∂X·S_k) recovers whole-run FD to
+  ≤ 2.5e-8. So the error is exactly the frozen-geometry term. Large under shear because (1) the column tilts 22 % in
+  1 s and the tilt drives the sinking (η's vertical geometric part 8.3 mm vs 0.18 without shear), (2) under force
+  control β_t barely moves the specimen (θ·|∂X/∂θ| η 247, β_b 8.8, β_t 1.9 mm): the plate force fixes the fluid's
+  shear stress, β_t mostly sets the plate's slide over the fluid, and the plate position is not in gradList. Thin wide
+  block (80×80×10, same stresses, 19 % strain): 1.3 / 4.0 / 0.4 %. Shape data identifies β_t weakly; plate sensitivities
+  (already in the solve) would be needed for a fit with the measured plate pose. Write-up: Section 9.9 of the
+  formulation document (force_controlled_shear.md, outside the repo).
