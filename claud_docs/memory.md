@@ -3791,3 +3791,25 @@ fixes 7781a49, NOT pushed or merged.
   1.5x nodes, worse everywhere: none 185 / 186, flips 24 / 88, gmsh 33 / 43, steps 2-3x slower; the first Gmsh remesh
   grows the interior 1.5x whatever its size cap (sizes extend from the 4 mm surface). Dropped.
 - SOFA research report: smear-modules/reports/SOFA Framework fit for smearFEM.md (no replacement; contact baseline at most).
+
+## 2026-12-14 (night): stage A built and replayed: the stiffening has no effect
+
+- Built (plan claud_docs/plans/2026-12-14-stiffened-interior-solve.md, owner-approved, decision S = (c) :shape):
+  6fdb0f0 `_stiffening_scale` + `elem_scale` in `_assemble!` + `volume_update!(...; stiffen, stiffen_measure)` +
+  `curve_floor=nothing`; a4ad4ba Level-1 fixes (Tet4-guard test could not fail: the monitor throws the same "10-node";
+  one-element scale locality; measure checked before χ=0); e0af5ce drivers (`--stiffen --measure --no-limit --nu`,
+  columns scale_max/n_capped/fill_ms; the driver recomputes the factors at step-start nodes). Pkg.test: 9 known only.
+  Mutation "scale on the squeeze path" is caught only by linear_elasticity_test.jl, not the new tests.
+- Replays (SSD stl_dough_*/stiffen_20261214/<tag>/, script run_replays.sh + summarize.py in the 24 Nov dir; STL 15 mm,
+  :curved, --remesh=gmsh at 0.2, no flips, no depth correction involved). Inverted steps (14 points) 24 Nov / 20 Nov:
+  limiter off χ=0,1,2,3: 169,169,169,170 / 59,58,61,62. Limiter on χ=0: 29 / 39 (= the 11 Dec Gmsh numbers);
+  limiter on χ=2: 29 / 41. :global χ=2: 169 / 56. ν=0.45 χ=2: 171 / 59. Timing repeats χ=2: identical counts.
+  Remeshes: limiter off 176 / ~75, on 105 / 70. Fill ms median 24 Nov ~257 (p95 ~380-440), 20 Nov ~105-120.
+- Why no effect: every element left inverted is class B in every run (A/C/D = 0 already at χ=0: the Gmsh remesh
+  handles interior distortion). Class B corners are healthy (corner det J ~110); the 14-point value goes negative
+  under a curved surface face, whose nodes the interior solve cannot move. Capped elements = the previous step's
+  inverted ones (193/195 steps), so the stiffening only stiffens already-broken elements.
+- So the limiter is what controls class B (169 -> 29, 59 -> 39); stages B (substeps) and C (barrier) target interior
+  distortion and would not help. Open for the owner: drop the stiffening (default 0, unused), keep the limiter, stage D
+  (class-B mid-node rule / curved interior mid-nodes / accept). Fill ms on 24 Nov is above a 100 ms per-step budget
+  (budget [not decided]).
