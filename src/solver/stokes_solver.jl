@@ -1012,7 +1012,8 @@ function simulate(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
     end
 
     if conditions.ANIMATE
-        plate_drawn = plate_frames(pos3D[1], vec(mdl.mesh_x.IEN_top), plate)
+        plate_drawn = [plate_frames(pos3D[1], vec(mdl.mesh_x.IEN_top), plate),
+                       bottom_plate_frame(pos3D[1], vec(mdl.mesh_x.IEN_bottom))]
         animate_fields(filepath = string(conditions.filepath,"/Results/images/"), Nodes=pos3D , IEN=IEN_u_cached,
                        plate=plate_drawn)
         # surface_pts_3D holds one point per row; the animation takes one per column

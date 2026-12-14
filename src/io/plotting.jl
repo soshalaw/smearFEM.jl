@@ -59,7 +59,8 @@ Function to animate the fields as a gif
 - `IEN::Matrix{Float64}{nElem, nNodes}`: IEN array
 - `p::Vector{Float64}`: x coordinates of the extracted convex hull
 - `q::Vector{Float64}`: y coordinates of the extracted convex hull
-- `plate`: the top plate to draw in the 3D animations, from `plate_frames`; `nothing` draws none.
+- `plate`: plates to draw in the 3D animations: one from `plate_frames` or `bottom_plate_frame`, or a
+  vector of them; `nothing` draws none.
 """
 function animate_fields(; filepath::String="None", Nodes=nothing, SurfaceNodes3D=nothing, IEN=nothing,
                         sim_border_nodes_2d=nothing, obs_border_nodes_2d=nothing, sim_pts_2d=nothing,
@@ -257,32 +258,66 @@ function plate_frames(X0::AbstractMatrix, top_nodes::AbstractVector{<:Integer}, 
                       overhang::Real=0.25, thickness=nothing)
     size(plate, 1) == 3 || throw(DimensionMismatch("plate must be 3 × n_steps (n, x, y)"))
     top = unique(top_nodes)
-    width = max(maximum(X0[1, :]) - minimum(X0[1, :]), maximum(X0[2, :]) - minimum(X0[2, :]))
+    width = _specimen_width(X0)
     c0 = [sum(X0[1, top]) / length(top), sum(X0[2, top]) / length(top), maximum(X0[3, top])]
     # rows are (n, x, y) and n is z
     moved = cumsum(plate[[2, 3, 1], :]; dims=2)
     centres = [c0 + (k == 0 ? zeros(3) : moved[:, k]) for k in 0:size(plate, 2)]
     t = isnothing(thickness) ? 0.05width : float(thickness)
-    return (; centres, half=(0.5 + overhang) * width, thickness=t)
+    return (; centres, half=(0.5 + overhang) * width, thickness=t, below=false)
 end
+
+_specimen_width(X0) = max(maximum(X0[1, :]) - minimum(X0[1, :]), maximum(X0[2, :]) - minimum(X0[2, :]))
+
+"""
+    bottom_plate_frame(X0, bottom_nodes; overhang=0.25, thickness=nothing)
+
+The bottom plate (the table) of a squeeze run for `animate_fields(...; plate)`: a slab whose upper
+face is the specimen's bottom face (`X0[3, bottom_nodes]`, centred under those nodes). It does not
+move; sized as `plate_frames` sizes the top plate, so the two match.
+
+# Arguments
+- `X0::AbstractMatrix`: Node positions at the first frame (3 × nodes).
+- `bottom_nodes::AbstractVector{Int}`: Nodes on the bottom face.
+- `overhang::Real`: How far the plate reaches past the specimen on each side, as a fraction of
+  the specimen's width.
+- `thickness`: Plate thickness in mm; `nothing` = 5 % of the specimen's width.
+
+# Returns
+- A named tuple `(; centres, half, thickness, below)` as `plate_frames`, with one centre (the
+  upper face's, used for every frame) and `below = true`.
+"""
+function bottom_plate_frame(X0::AbstractMatrix, bottom_nodes::AbstractVector{<:Integer};
+                            overhang::Real=0.25, thickness=nothing)
+    btm = unique(bottom_nodes)
+    width = _specimen_width(X0)
+    c0 = [sum(X0[1, btm]) / length(btm), sum(X0[2, btm]) / length(btm), minimum(X0[3, btm])]
+    t = isnothing(thickness) ? 0.05width : float(thickness)
+    return (; centres=[c0], half=(0.5 + overhang) * width, thickness=t, below=true)
+end
+
+# z range of a plate slab: above its centre (top plate) or below it (bottom plate)
+_slab_z(plate, c) = get(plate, :below, false) ? (c[3] - plate.thickness, c[3]) :
+                                                 (c[3], c[3] + plate.thickness)
 
 # The plate as a translucent slab with dark edges.
 function _draw_plate!(plt, plate, i::Int)
     c = plate.centres[min(i, length(plate.centres))]
-    a, t = plate.half, plate.thickness
+    a = plate.half
+    z0, z1 = _slab_z(plate, c)
     xs, ys = [c[1] - a, c[1] + a], [c[2] - a, c[2] + a]
-    for z in (c[3], c[3] + t)
+    for z in (z0, z1)
         Plots.surface!(plt, xs, ys, fill(z, 2, 2); color=cgrad([:slategray, :slategray]), alpha=0.35,
                        colorbar=false, label="")
     end
     sq = [(-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1)]
     edge(k, z) = k == 1 ? [c[1] + a * p[1] for p in sq] : k == 2 ? [c[2] + a * p[2] for p in sq] : fill(z, 5)
-    for z in (c[3], c[3] + t)
+    for z in (z0, z1)
         Plots.plot!(plt, edge(1, z), edge(2, z), edge(3, z); color=:dimgray, lw=1.5, label="")
     end
     for p in sq[1:4]
         Plots.plot!(plt, [c[1] + a * p[1], c[1] + a * p[1]], [c[2] + a * p[2], c[2] + a * p[2]],
-                    [c[3], c[3] + t]; color=:dimgray, lw=1.5, label="")
+                    [z0, z1]; color=:dimgray, lw=1.5, label="")
     end
     return plt
 end
@@ -328,14 +363,16 @@ function _animate_3d(; fields=nothing, surface_pts=nothing, IEN=nothing, filepat
         zmin = min(zmin, cam_z*1.1)
     end
 
-    if !isnothing(plate)
-        # room for the plate over the whole run: it overhangs the specimen and may slide
-        a = plate.half
-        xmin = min(xmin, minimum(c[1] for c in plate.centres) - a)
-        xmax = max(xmax, maximum(c[1] for c in plate.centres) + a)
-        ymin = min(ymin, minimum(c[2] for c in plate.centres) - a)
-        ymax = max(ymax, maximum(c[2] for c in plate.centres) + a)
-        zmax = max(zmax, maximum(c[3] for c in plate.centres) + plate.thickness)
+    plates = isnothing(plate) ? () : plate isa NamedTuple ? (plate,) : plate
+    for pl in plates
+        # room for each plate over the whole run: it overhangs the specimen and may slide
+        a = pl.half
+        xmin = min(xmin, minimum(c[1] for c in pl.centres) - a)
+        xmax = max(xmax, maximum(c[1] for c in pl.centres) + a)
+        ymin = min(ymin, minimum(c[2] for c in pl.centres) - a)
+        ymax = max(ymax, maximum(c[2] for c in pl.centres) + a)
+        zmin = min(zmin, minimum(_slab_z(pl, c)[1] for c in pl.centres))
+        zmax = max(zmax, maximum(_slab_z(pl, c)[2] for c in pl.centres))
     end
 
     fz = 12
@@ -407,7 +444,7 @@ function _animate_3d(; fields=nothing, surface_pts=nothing, IEN=nothing, filepat
                 end
             end
 
-            isnothing(plate) || _draw_plate!(plt, plate, i)
+            foreach(pl -> _draw_plate!(plt, pl, i), plates)
 
             if !isnothing(cam_pose)
                 cam_frame = _set_cam_frame(cam_pose, height/2)

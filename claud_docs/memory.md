@@ -3642,3 +3642,7 @@ The plate follows `plate`, not the top nodes: under slip they trail it.
 branch since it was added: `surface_pts_3D` holds one point per ROW (nside × 3) and `_animate_3d` reads
 one per column. Transposed at the call; `simulate`'s returned `surface_pts_3D` is unchanged.
 The 2D camera-projection GIFs do not show the plate (not asked).
+Same day, owner: "plot the bottom plate as well". `bottom_plate_frame(X0, bottom_nodes; overhang, thickness)`
+(exported): a fixed slab whose upper face is the specimen's bottom face, sized as the top plate; the slabs
+carry `below` (top false, bottom true). `animate_fields`/`_animate_3d` take one plate or a vector; `simulate`
+passes both.

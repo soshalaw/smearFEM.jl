@@ -322,6 +322,9 @@ const SQ = smearFEM
             @test pl.centres[end] - pl.centres[1] ≈ vec(sum(out[10]; dims=2))[[2, 3, 1]]
             @test pl.half > r && pl.thickness > 0
             @test_throws DimensionMismatch plate_frames(X0, top, out[10][1:2, :])
+            bp = bottom_plate_frame(X0, vec(model.mesh_x.IEN_bottom))
+            @test length(bp.centres) == 1 && isapprox(bp.centres[1], [0.0, 0.0, 0.0]; atol=1e-9)   # on the table
+            @test bp.below && !pl.below && bp.half == pl.half && bp.thickness == pl.thickness
         end
 
         @testset "input checks" begin

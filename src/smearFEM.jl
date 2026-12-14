@@ -52,7 +52,7 @@ export PerceptionGrid, PerceptionStep, PerceptionLink, read_perception_steps, op
 export zero_crossings # io/field_crossings.jl
 export volume_correspondences # optimization/volume_correspondences.jl
 export mesh_from_field, observed_cylinder_meshes # fem/meshes/mesh_observed.jl
-export plot_mesh, animate_fields, plate_frames, set_plot, set_subplot, set_plot_from_config # plotting.jl
+export plot_mesh, animate_fields, plate_frames, bottom_plate_frame, set_plot, set_subplot, set_plot_from_config # plotting.jl
 
 export mat_nan_inf_check, write_time_log, dataframe_2_vec, get_c_mat, get_camera_matrix # utils.jl
 
