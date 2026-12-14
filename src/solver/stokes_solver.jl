@@ -739,9 +739,14 @@ sensitivities at every step. The sensitivities `∂q/∂η` and `∂q/∂β` are
 rather than finite-differenced afterwards, which is what lets `fit_model` run Gauss-Newton
 directly on the forward solve.
 
-Two driving modes are selected by `scene.control`. Under `"force"` the prescribed force history
-`scene.cParam` is imposed and the top-plate velocity is an unknown. Under `"velocity"`,
-`scene.cParam` is the plate velocity itself. Any other value throws an `ArgumentError`.
+The top plate moves rigidly. Each of its directions — normal (n) and, with a sheared plate,
+the two tangential ones (t1 = x, t2 = y) — is driven by its row of `scene.cParam` according to
+`scene.control`: under `"force"` the row is the plate force in that direction and the plate
+velocity is an unknown; under `"velocity"` the row is the plate velocity itself. Without shear
+(`shear_active(scene)` false: a vector `cParam`) the plate is held tangentially and only the
+normal direction is driven, exactly the squeeze flow of every result before the shear model.
+The top face slips on the plate with traction β_top P_t (U - u), U the plate velocity; the
+bottom face with -β P_t u.
 
 Each step assembles the saddle-point system into a fixed sparsity pattern and solves it by
 iterative refinement against a factorization reused across steps (refactorized once it has gone
@@ -772,11 +777,14 @@ for ParaView scenes, `ANIMATE` for GIFs of the deforming mesh.
 - `pos3D`: Nodal positions per time step.
 - `velocity`: Nodal velocities per time step.
 - `pressure`: Nodal pressures per time step.
-- `gradList_3d`: Nodal sensitivities `∂x/∂η`, `∂x/∂β` per time step.
+- `gradList_3d`: Nodal sensitivities per time step: `∂x/∂η`, `∂x/∂β` along the third
+  dimension, or `∂x/∂η`, `∂x/∂β_top`, `∂x/∂β` when `scene.β_top` is set.
 - `volume::Vector{Float64}`: Geometry-mesh volume (`mesh_volume`) before the first step and
   after each step.
 - `quality`: Element quality (`mesh_quality`) at the same instants, one named tuple each:
   `min_mean_ratio`, `median_mean_ratio`, `min_scaled_jacobian` (worst element, typical element, ≤ 0 = inverted).
+- `plate::Matrix{Float64}`: Top-plate displacement per time step, 3 × n_steps (rows n, t1, t2);
+  the first row equals `output`, the others are zero without shear.
 """
 function simulate(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
                   μu_btm::Real=0.0, μu_side::Real=0.0, sensitivities::Bool=true)
@@ -796,8 +804,10 @@ function simulate(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
     viscosity_type_cached::String = viscosity_type
     t_steps_cached::Float64 = t_steps
     sim_time_cached::Float64 = sim_time
-    control_cached::String = control
-    cParam_cached::Vector{Float64} = scene.cParam
+    control_cached::Vector{String} = control
+    cParam_cached::Matrix{Float64} = scene.cParam
+    β_top_cached::Vector{Float64} = isempty(scene.β_top) ? β_cached : scene.β_top
+    tied_β = isempty(scene.β_top)
 
     nodeList_cached::Matrix{Float64} = mdl.mesh_x.NodeList
     time = collect(Float64, range(start=t_steps_cached, stop=sim_time_cached, step=t_steps_cached))
@@ -812,98 +822,172 @@ function simulate(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
     pressure = AbstractArray[zeros(Float64,size(nodeList_cached,1),1)]
     displacement = AbstractArray[zeros(Float64,size(nodeList_cached,1),size(nodeList_cached,2))]
     surface_pts_3D = AbstractArray[nodeList_cached[:,side_node_list_cached]']
-    gradList_3d = AbstractArray[zeros(Float64, size(nodeList_cached,1),size(nodeList_cached,2),2)] # the initial state is θ-independent
+    gradList_3d = AbstractArray[zeros(Float64, size(nodeList_cached,1),size(nodeList_cached,2),
+                                      isempty(scene.β_top) ? 2 : 3)] # the initial state is θ-independent
     pos3D = AbstractArray[nodeList_cached]
     output = Float64[]
+    plate = zeros(Float64, PLATE_DIRECTIONS, len_t)   # plate displacement per step: n, t1, t2
 
     dNodeList_dη = zeros(Float64, size(nodeList_cached))
-    dNodeList_dβ = zeros(Float64, size(nodeList_cached))
+    nβ = tied_β ? 1 : 2                 # slip parameters: β, or (β_top, β)
+    dNodeList_dβ = [zeros(Float64, size(nodeList_cached)) for _ in 1:nβ]
 
     iter::Int = 1
-    pr = progress_guard(len_t; desc= "Simulating with prescribed $(control_cached) ...", showspeed=true)
+    ctrl_label = shear_active(scene) ? join(control_cached, "/") : control_cached[1]
+    pr = progress_guard(len_t; desc="Simulating with prescribed $(ctrl_label) ...", showspeed=true)
     
     # Pre-compute basis functions before time loop and create cache
     cache = StokesBasisCache(mdl)
 
-    control_cached in ("force", "velocity") || throw(ArgumentError("Control type is unknown"))
+    size(cParam_cached, 2) >= len_t ||
+        throw(DimensionMismatch("cParam has $(size(cParam_cached, 2)) steps, the time grid $len_t"))
     (μu_btm == 0 && μu_side == 0) ||
         throw(ArgumentError("the solver assumes an undriven bottom plate and sides (μu_btm = μu_side = 0)"))
-    velocity_control = control_cached == "velocity"
 
     sys = _cached_squeeze_system(mdl, scene)
-    nf, np = sys.nf, sys.np
+    nf, np, nplate = sys.nf, sys.np, sys.nplate
     n = size(sys.K, 1)
-    # Solve for the response to a unit plate force (or unit plate velocity) and scale by the
-    # control value: the unit response depends on the geometry alone, so it extrapolates well
-    # even when a measured control signal is noisy.
-    rhs_z = zeros(Float64, n)
-    rhs_z[end] = 1.0
-    z = zeros(Float64, n)
-    w = zeros(Float64, n)                       # ∂z/∂β
-    # M ∂z/∂β = -(∂M/∂β) z. Under velocity control the plate column of ∂M/∂β times z_μ = 1 is
-    # the right-hand side's own derivative, and the plate row stays fixed.
-    rhs_w!(r, z) = (mul!(r, sys.dKdβ, z, -1.0, 0.0); velocity_control && (r[end] = 0.0); r)
-    z_hist = [zeros(Float64, n) for _ in 1:4]
-    w_hist = [zeros(Float64, n) for _ in 1:4]
+    prange = (nf + 1):(nf + np)
+    plate_idx = [_plate_index(sys, d) for d in 1:nplate]
+    # Without shear the plate is held tangentially (velocity zero), so only its normal direction
+    # is an unknown or a control.
+    vel_dirs = [d for d in 1:nplate if control_cached[d] == "velocity"]
+    prescribed = plate_idx[vel_dirs]
+    any(d -> control_cached[d] == "force", 2:nplate) && any(<=(0), β_top_cached) &&
+        throw(ArgumentError("a force-controlled tangential direction needs a positive top slip β_top (or β)"))
+    # One unit response per plate direction that is driven at some step (the normal one always):
+    # a unit force under force control, a unit velocity under velocity control. Each depends on
+    # the geometry alone, so it extrapolates well in time even when the control signal is noisy,
+    # and the step's solution is their sum weighted by the step's controls.
+    dirs = [d for d in 1:nplate if d == 1 || any(!iszero, view(cParam_cached, d, 1:len_t))]
+    is_vel = [control_cached[d] == "velocity" for d in dirs]
+    nd = length(dirs)
+    rhs_z = [zeros(Float64, n) for _ in 1:nd]
+    for (k, d) in enumerate(dirs)
+        is_vel[k] || (rhs_z[k][plate_idx[d]] = 1.0)
+    end
+    z = [zeros(Float64, n) for _ in 1:nd]
+    w = [[zeros(Float64, n) for _ in 1:nβ] for _ in 1:nd]     # ∂z/∂β (or ∂z/∂β_top, ∂z/∂β)
+    z_hist = [[zeros(Float64, n) for _ in 1:4] for _ in 1:nd]
+    w_hist = [[[zeros(Float64, n) for _ in 1:4] for _ in 1:nβ] for _ in 1:nd]
+    dKdβs = tied_β ? (sys.dKdβ,) : (sys.dKdβ_top, sys.dKdβ_btm)
+    # M ∂z/∂β = -(∂M/∂β) z. A velocity-controlled plate column of ∂M/∂β times its z entry is the
+    # right-hand side's own derivative, and the prescribed rows stay fixed.
+    rhs_w!(r, z, b) = (mul!(r, dKdβs[b], z, -1.0, 0.0); r[prescribed] .= 0.0; r)
+    rhs_w1!(r, z) = rhs_w!(r, z, 1)
+    rhs_w2 = zeros(Float64, n)
+    spare_rhs = zeros(Float64, n)
     sol = zeros(Float64, n)
+    # the solution and its β-derivatives of the force- and of the velocity-driven responses apart:
+    # ∂/∂η follows from ∂/∂β by a different homogeneity rule in each (see below)
+    grp_sol = [zeros(Float64, n) for _ in 1:2]
+    grp_dβ = [[zeros(Float64, n) for _ in 1:nβ] for _ in 1:2]
+    grp_used = falses(2)
     dsoldη = zeros(Float64, n)
-    dsoldβ = zeros(Float64, n)
+    dsoldη_v = zeros(Float64, n)
+    dsoldβ = [zeros(Float64, n) for _ in 1:nβ]
     dvdη = zeros(Float64, size(sys.node_dofs))
     dvdβ = zeros(Float64, size(sys.node_dofs))
     # z's velocity part scales as η^(a-1) and its pressure as η^a, w = ∂z/∂β one power of η
-    # lower. The history is kept at unit viscosity, where it varies only with the geometry and
-    # β/η — bulk viscosity changes η every step.
-    a = velocity_control ? 1 : 0
+    # lower; a = 0 for a unit force, 1 for a unit velocity. The history is kept at unit
+    # viscosity, where it varies only with the geometry and β/η — bulk viscosity changes η every step.
     volume = [mesh_volume(mdl, cache)]   # geometry-mesh volume, before each step and after the last
     quality = [_quality_summary(mesh_quality(mdl, cache))]   # at the same instants
 
     for t in time
         η_t = viscosity_type_cached == "bulk_viscosity" ? η_cached[iter] : η_cached[1]
         β_t = viscosity_type_cached == "bulk_viscosity" && length(β_cached) > 1 ? β_cached[iter] : β_cached[1]
-        _assemble_squeeze_system!(sys, mdl, cache, η_t, β_t)
-        velocity_control && _prescribe_plate_velocity!(sys, rhs_z)
+        βtop_t = viscosity_type_cached == "bulk_viscosity" && length(β_top_cached) > 1 ? β_top_cached[iter] :
+                 β_top_cached[1]
+        _assemble_squeeze_system!(sys, mdl, cache, η_t, β_t, βtop_t)
+        for d in vel_dirs
+            k = findfirst(==(d), dirs)
+            _prescribe_plate!(sys, d, k === nothing ? spare_rhs : rhs_z[k])
+        end
+        for (k, d) in enumerate(dirs)      # no response moves another prescribed direction
+            is_vel[k] && for j in prescribed
+                j != plate_idx[d] && (rhs_z[k][j] = 0.0)
+            end
+        end
         # a factorization left over from an earlier call would make results depend on it
         iter == 1 && _refactor!(sys)
 
         n_hist = min(iter - 1, 4)
-        _scale_unknowns!(_extrapolate!(z, z_hist, n_hist), sys, η_t^(a - 1), η_t^a)
-        if sensitivities
-            _scale_unknowns!(_extrapolate!(w, w_hist, n_hist), sys, η_t^(a - 2), η_t^(a - 1))
-            _lagged_solve!(sys, z, rhs_z, w, rhs_w!)
-            _scale_unknowns!(_push_history!(w_hist, w)[1], sys, η_t^(2 - a), η_t^(1 - a))
-        else
-            _lagged_solve!(sys, z, rhs_z)
+        for k in 1:nd
+            a = is_vel[k] ? 1 : 0
+            _scale_unknowns!(_extrapolate!(z[k], z_hist[k], n_hist), sys, η_t^(a - 1), η_t^a)
+            if sensitivities
+                for b in 1:nβ
+                    _scale_unknowns!(_extrapolate!(w[k][b], w_hist[k][b], n_hist), sys,
+                                     η_t^(a - 2), η_t^(a - 1))
+                end
+                _lagged_solve!(sys, z[k], rhs_z[k], w[k][1], rhs_w1!)
+                nβ == 2 && _lagged_solve!(sys, w[k][2], rhs_w!(rhs_w2, z[k], 2))
+                for b in 1:nβ
+                    _scale_unknowns!(_push_history!(w_hist[k][b], w[k][b])[1], sys, η_t^(2 - a), η_t^(1 - a))
+                end
+            else
+                _lagged_solve!(sys, z[k], rhs_z[k])
+            end
+            _scale_unknowns!(_push_history!(z_hist[k], z[k])[1], sys, η_t^(1 - a), η_t^(-a))
         end
-        _scale_unknowns!(_push_history!(z_hist, z)[1], sys, η_t^(1 - a), η_t^(-a))
 
-        c_t = cParam_cached[iter]               # plate force, or plate velocity
-        @. sol = c_t * z
-        μ_tp = sol[end]
-        p = sol[(nf + 1):(nf + np)]'   # a copy: sol is reused next step
+        # the step's solution: each response times its direction's control (plate force, or
+        # plate velocity), summed per group
+        fill!(grp_used, false)
+        for (k, d) in enumerate(dirs)
+            g = is_vel[k] ? 2 : 1
+            c_t = cParam_cached[d, iter]
+            if grp_used[g]
+                @. grp_sol[g] += c_t * z[k]
+                sensitivities && for b in 1:nβ
+                    @. grp_dβ[g][b] += c_t * w[k][b]
+                end
+            else
+                @. grp_sol[g] = c_t * z[k]
+                sensitivities && for b in 1:nβ
+                    @. grp_dβ[g][b] = c_t * w[k][b]
+                end
+                grp_used[g] = true
+            end
+        end
+        both = all(grp_used)
+        g1 = grp_used[1] ? 1 : 2
+        both ? (@. sol = grp_sol[1] + grp_sol[2]) : copyto!(sol, grp_sol[g1])
+        μ_tp = sol[plate_idx[1]]
+        for d in 1:nplate
+            plate[d, iter] = sol[plate_idx[d]] * t_steps_cached
+        end
+        p = sol[prange]'   # a copy: sol is reused next step
         velocity_field = _nodal_velocity(sol, sys)
         motion = velocity_field*t_steps_cached
         nodeList_cached = nodeList_cached + motion
 
         if sensitivities
-            @. dsoldβ = c_t * w
-            # M = ηĀ + βb + (θ-free divergence blocks), so scaling (η, β) by s scales the
-            # velocity by 1/s under force control and the pressure by s under velocity control:
-            # η ∂sol/∂η + β ∂sol/∂β = -[u; 0] or [0; p]. That gives ∂/∂η without a second solve.
-            if velocity_control
-                @. dsoldη = -β_t * dsoldβ / η_t
-                @views @. dsoldη[(nf + 1):(nf + np)] += sol[(nf + 1):(nf + np)] / η_t
+            for b in 1:nβ
+                both ? (@. dsoldβ[b] = grp_dβ[1][b] + grp_dβ[2][b]) : copyto!(dsoldβ[b], grp_dβ[g1][b])
+            end
+            # M = ηĀ + β_top b_top + β b_btm + (θ-free divergence blocks), so scaling (η, β's) by s
+            # scales the velocity by 1/s under force control and the pressure by s under velocity
+            # control: η ∂z/∂η + Σ β ∂z/∂β = -[u; 0] or [0; p]. That gives ∂/∂η without a second solve.
+            βs = tied_β ? (β_t,) : (βtop_t, β_t)
+            if both
+                _dsol_dη!(dsoldη, grp_sol[1], grp_dβ[1], βs, η_t, prange, false)
+                _dsol_dη!(dsoldη_v, grp_sol[2], grp_dβ[2], βs, η_t, prange, true)
+                dsoldη .+= dsoldη_v
             else
-                @. dsoldη = -(sol + β_t * dsoldβ) / η_t
-                @views @. dsoldη[(nf + 1):(nf + np)] = -β_t * dsoldβ[(nf + 1):(nf + np)] / η_t
+                _dsol_dη!(dsoldη, grp_sol[g1], grp_dβ[g1], βs, η_t, prange, g1 == 2)
             end
 
             _nodal_velocity!(dvdη, dsoldη, sys)
-            _nodal_velocity!(dvdβ, dsoldβ, sys)
             mat_nan_inf_check(dvdη)
-            mat_nan_inf_check(dvdβ)
             @. dNodeList_dη += dvdη * t_steps_cached
-            @. dNodeList_dβ += dvdβ * t_steps_cached
-            push!(gradList_3d, cat(dNodeList_dη, dNodeList_dβ, dims=3))
+            for b in 1:nβ
+                _nodal_velocity!(dvdβ, dsoldβ[b], sys)
+                mat_nan_inf_check(dvdβ)
+                @. dNodeList_dβ[b] += dvdβ * t_steps_cached
+            end
+            push!(gradList_3d, cat(dNodeList_dη, dNodeList_dβ..., dims=3))
         end
         mdl.mesh_x.NodeList = nodeList_cached
         push!(volume, mesh_volume(mdl, cache))
@@ -932,7 +1016,36 @@ function simulate(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
         animate_fields(filepath = string(conditions.filepath,"/Results/images/surface"), Nodes=surface_pts_3D)
     end
 
-    return output, displacement, surface_pts_3D, pos3D, velocity, pressure, gradList_3d, volume, quality
+    return output, displacement, surface_pts_3D, pos3D, velocity, pressure, gradList_3d, volume, quality,
+           plate
+end
+
+# ∂sol/∂η from the β-derivatives by homogeneity (see `simulate`): with s the solution of the
+# force-driven (or velocity-driven) responses and dβ its derivatives to βs,
+# force:    η ∂s/∂η = -s - Σ β ∂s/∂β, pressure part without the -s;
+# velocity: η ∂s/∂η = -Σ β ∂s/∂β, pressure part plus s.
+# One β is written as the squeeze flow always computed it, so its results do not change.
+function _dsol_dη!(out, s, dβ, βs, η, prange, velocity::Bool)
+    if length(βs) == 1
+        β, d = βs[1], dβ[1]
+        if velocity
+            @. out = -β * d / η
+            @views @. out[prange] += s[prange] / η
+        else
+            @. out = -(s + β * d) / η
+            @views @. out[prange] = -β * d[prange] / η
+        end
+    else
+        (β1, β2), (d1, d2) = βs, dβ
+        if velocity
+            @. out = -(β1 * d1 + β2 * d2) / η
+            @views @. out[prange] += s[prange] / η
+        else
+            @. out = -(s + β1 * d1 + β2 * d2) / η
+            @views @. out[prange] = -(β1 * d1[prange] + β2 * d2[prange]) / η
+        end
+    end
+    return out
 end
 
 # Worst and median element of a `mesh_quality` result: what `simulate` keeps per step.

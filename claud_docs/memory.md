@@ -3580,3 +3580,51 @@ fixes 7781a49, NOT pushed or merged.
 - Page v64 (1796341959-505d): #stick results on top (views per edge mode, 2 GIFs, the state's screenshot), the plan in
   a closed record; #render-edges table corrected; four new decisions on top (STL folds, :curved mid-nodes, the
   review's two tests, KDTree once per step); the dent-trace decision dropped (the rule acts on those nodes).
+
+## 2026-12-14 — Force-controlled shear of the top plate (branch `features/force_controlled_shear`)
+
+Source: the owner's handwritten Stokes notes (pages 14–18, "force formulation shear"), reviewed and
+rewritten with corrections as `force_controlled_shear.md` (kept outside the repo). Branch made from
+`features/volume_update` e0755ff, free of the occlusion-fill code (owner: "we can merge it later").
+
+**Owner decisions:** `cParam` is 3 × n_steps (rows n, t1 = x, t2 = y); separate β_t (top) and β_b
+(bottom); one unit response per plate direction (option A); force or velocity control chosen per
+direction. Kept meaning (owner: "yes, keep that meaning"): a plain vector `cParam` = normal only, the
+plate held tangentially, i.e. today's model. "Zero shear force" is NOT that: it frees the plate.
+
+**Formulation (flat top plate).** Unknowns `[q_f; p; U_n; U_t1; U_t2]`. Rows 1–3 as before. Rows
+4–5 are the slip-traction form of the plate's tangential balance,
+`-β_t â_tiᵀ M_t C q_f + β_t â_tiᵀ M_t â_ti U_ti = F_ti`, with the mirror column `-β_t Cᵀ M_t â_ti`
+in the fluid rows: the matrix stays symmetric (it is the Hessian of one dissipation functional).
+t1 and t2 never mix on a flat plate, and `M_t â_n = 0` (P_t n = 0). A curved indentor couples them
+through `-β_t ∫ n₁ n₂ dΓ` (not built).
+
+**Code.**
+- `scenarios.jl`: `SqueezeFlow.control::Vector{String}` (3), `cParam::Matrix` (3 × n), new
+  `β_top` (empty = tied to β). `shear_active(scene)` (exported): a tangential direction is
+  force-controlled or has a nonzero velocity.
+- `squeeze_system.jl`: `nplate` = 3 under shear, else 1 (the old system, unchanged). The top slip
+  and the plate coupling go to `nz_top`, the bottom slip to `nz_btm`; `dKdβ_top`/`dKdβ_btm` share
+  `dKdβ`'s pattern. With β_top tied the assembly adds β·nz_slip exactly as before (bit-identical).
+  `_prescribe_plate!(sys, d, rhs)` makes direction d velocity-controlled. Cache keyed by nplate.
+- `simulate`: one unit response (and its β sensitivities) per driven direction, combined with the
+  step's forces/velocities; sensitivities `[η, β]` when tied, `[η, β_top, β]` when separate;
+  ∂/∂η by homogeneity, generalized (`_dsol_dη!`). 10th output `plate` (3 × n_steps displacement).
+  A force-controlled tangential direction with β_top ≤ 0 throws (nothing holds the plate).
+- `stokes_single_step_force` refuses a sheared scene.
+
+**Checks.** Without shear `simulate`'s first seven outputs are bit-identical to e0755ff (force and
+velocity control, sensitivities included; compared with a script on a worktree of e0755ff).
+`test/squeeze_system_test.jl` 140 (75 + 65 new): the block matrix against the Section 7 system built
+from `apply_boundary_conditions`/`assemble_system_A/B`; symmetry; `M_t â_n = 0`; tangential force
+balance from the momentum rows (β_b ∫ u_t on the bottom = F_t); stiff slip limit; no slide without
+shear force; unit-response combination = one direct solve; homogeneity in (η, β_t, β_b); mixed
+control replays the force run in every combination; sensitivities vs finite differences at step 1.
+
+**Finding (pre-existing, not changed):** the surface integrals use 2×2 Gauss points on 9-node Hex2
+faces, so the top slip mass matrix is singular (rank 144 of 169 x-dofs on the 6-layer cylinder).
+With a stiff top slip the nodal gap between fluid and plate levels off at ~2 % (25 hourglass modes
+the slip layer does not see), while the slip traction itself vanishes like 1/β_t. The bottom slip
+has always had the same property. 3×3 points would fix it but change every result; for the owner.
+
+**Not done yet:** `fit_model` with the 3-parameter θ (it still sees `[η, β]` without β_top).

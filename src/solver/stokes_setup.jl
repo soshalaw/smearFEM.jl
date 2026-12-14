@@ -183,6 +183,13 @@ function set_model(geom::Segment, ne::Float64, η::Vector{Float64},
     return Stokes(ndim=_dim, mesh_x=mesh_x, mesh_u=mesh_u, nDof_u=nDof_u, mesh_p=mesh_p, nDof_p=nDof_p, η=η)
 end
 
+const _Control = Union{AbstractString,AbstractVector{<:AbstractString}}
+
+# Time steps of a control history (a vector, or 3 × n_steps), and its normal-direction row.
+_n_steps(c::AbstractVecOrMat) = size(c, ndims(c))
+_normal_history(c::AbstractVector) = c
+_normal_history(c::AbstractMatrix) = view(c, 1, :)
+
 """
     def_problem(geom::Cylinder, ne, η_0, element_shape_u, basis_order_u, nDof_u, element_shape_p, basis_order_p, nDof_p, element_shape_x, basis_order_x, β, cParam, control, viscosity_type, sim_time, t_steps; viscosity_model="power_law", GMESH_MESH=true, mesh_path=...)
 
@@ -201,9 +208,10 @@ other `viscosity_type` yields a single constant entry.
 - `element_shape_p`, `basis_order_p`, `nDof_p`: Pressure mesh.
 - `element_shape_x`, `basis_order_x`: Geometry mesh.
 - `β::Y`: Boundary slip/friction parameter.
-- `cParam::Vector{Float64}`: Control history, one entry per time step. A force here is in
-  kg*mm/s^2, not newtons. Logs an error if shorter than the time array.
-- `control::String`: Driving mode, e.g. constant velocity or constant force.
+- `cParam`: Control history, one column per time step: 3 × n_steps (rows n, t1, t2) or a vector
+  for the normal direction alone (the plate then stays fixed tangentially; see `SqueezeFlow`).
+  A force here is in kg*mm/s^2, not newtons. Logs an error if shorter than the time array.
+- `control`: `"force"` or `"velocity"`, one string or one per direction (n, t1, t2).
 - `viscosity_type::String`: `"bulk_viscosity"` for a per-step history, anything else for a
   constant.
 - `sim_time::W`: Total simulated time in seconds.
@@ -211,6 +219,7 @@ other `viscosity_type` yields a single constant entry.
 - `viscosity_model::String`: Law used when `viscosity_type == "bulk_viscosity"`.
 - `GMESH_MESH::Bool`: Mesh with Gmsh rather than the structured mesher.
 - `mesh_path::String`: Root of the Gmsh mesh cache.
+- `β_top::Vector{Float64}`: Top-plate slip parameter when it differs from `β`; empty ties them.
 
 # Returns
 - `stokes::Stokes`: The assembled model.
@@ -220,9 +229,9 @@ function def_problem(geom::Cylinder, ne::Z, η_0::V,
                     element_shape_u::Symbol, basis_order_u::Int, nDof_u::Int64,
                     element_shape_p::Symbol, basis_order_p::Int, nDof_p::Int64,
                     element_shape_x::Symbol, basis_order_x::Int,
-                    β::Y, cParam::Vector{Float64}, control::String, viscosity_type::String,
+                    β::Y, cParam::AbstractVecOrMat{<:Real}, control::_Control, viscosity_type::String,
                     sim_time::W, t_steps::X;
-                    viscosity_model::String="power_law", GMESH_MESH::Bool=true,
+                    viscosity_model::String="power_law", GMESH_MESH::Bool=true, β_top::Vector{Float64}=Float64[],
                     mesh_path::String = joinpath(dirname(dirname(@__DIR__)), "mesh_files")) where {V<:Number,W<:Number,X<:Number,Y<:Number,Z<:Number}
 
     time = collect(Float64, range(start=t_steps, stop=sim_time, step=t_steps))
@@ -230,14 +239,14 @@ function def_problem(geom::Cylinder, ne::Z, η_0::V,
     @info "Simulation time: $sim_time, Time step: $t_steps, Number of time steps: $(round(Int, sim_time/t_steps))"
     @info "Length of time array: $(len_t)"
 
-    if length(cParam) < len_t
-        @error "Length of the Force vector ($(length(cParam))) is less than length of time array ($(length(time)))"
+    if _n_steps(cParam) < len_t
+        @error "Length of the Force vector ($(_n_steps(cParam))) is less than length of time array ($(length(time)))"
     end
 
     η = if viscosity_type == "bulk_viscosity"
             if viscosity_model == "power_law"
                 @info "Using power law viscosity model"
-                get_η_power_law.(time, -cParam[1:len_t], geom.r, geom.h, η_0)
+                get_η_power_law.(time, -_normal_history(cParam)[1:len_t], geom.r, geom.h, η_0)
             else
                 fill(Float64(η_0), len_t)
             end
@@ -249,7 +258,7 @@ function def_problem(geom::Cylinder, ne::Z, η_0::V,
                        element_shape_p, basis_order_p, nDof_p, element_shape_x, basis_order_x;
                        filepath_mesh=mesh_path, GMESH_MESH=GMESH_MESH)
     q_tp, q_side, q_btm, C_uc = set_boundary_cond(stokes)
-    squeeze = SqueezeFlow([β], [q_tp, q_btm, q_side], C_uc, control, sim_time, t_steps, viscosity_type, cParam)
+    squeeze = SqueezeFlow([β], [q_tp, q_btm, q_side], C_uc, control, sim_time, t_steps, viscosity_type, cParam, β_top)
     return stokes, squeeze
 end
 
@@ -265,15 +274,15 @@ function def_problem(geom::ObservedCylinder, elem_size::Number, η_0::Number,
                      element_shape_u::Symbol, basis_order_u::Int, nDof_u::Int64,
                      element_shape_p::Symbol, basis_order_p::Int, nDof_p::Int64,
                      element_shape_x::Symbol, basis_order_x::Int,
-                     β::Number, cParam::Vector{Float64}, control::String, viscosity_type::String,
-                     sim_time::Number, t_steps::Number; mesh_path::String="")
+                     β::Number, cParam::AbstractVecOrMat{<:Real}, control::_Control, viscosity_type::String,
+                     sim_time::Number, t_steps::Number; mesh_path::String="", β_top::Vector{Float64}=Float64[])
     viscosity_type == "constant" ||
         throw(ArgumentError("ObservedCylinder runs at constant viscosity only, got $viscosity_type"))
     stokes = set_model(geom, float(elem_size), [Float64(η_0)], element_shape_u, basis_order_u, nDof_u,
                        element_shape_p, basis_order_p, nDof_p, element_shape_x, basis_order_x)
     q_tp, q_side, q_btm, C_uc = set_boundary_cond(stokes)
     squeeze = SqueezeFlow([Float64(β)], [q_tp, q_btm, q_side], C_uc, control, Float64(sim_time),
-                          Float64(t_steps), viscosity_type, cParam)
+                          Float64(t_steps), viscosity_type, cParam, β_top)
     return stokes, squeeze
 end
 
@@ -292,9 +301,9 @@ function def_problem(geom::Cuboid, ne::Z, η_0::V,
                     element_shape_u::Symbol, basis_order_u::Int, nDof_u::Int64,
                     element_shape_p::Symbol, basis_order_p::Int, nDof_p::Int64,
                     element_shape_x::Symbol, basis_order_x::Int,
-                    β::Y, cParam::Vector{Float64}, control::String, viscosity_type::String,
+                    β::Y, cParam::AbstractVecOrMat{<:Real}, control::_Control, viscosity_type::String,
                     sim_time::W, t_steps::X;
-                    viscosity_model::String="power_law", GMESH_MESH::Bool=true,
+                    viscosity_model::String="power_law", GMESH_MESH::Bool=true, β_top::Vector{Float64}=Float64[],
                     mesh_path::String = joinpath(dirname(dirname(@__DIR__)), "mesh_files")) where {V<:Number,W<:Number,X<:Number,Y<:Number,Z<:Number}
 
     edge_radius = geom.edge_radius
@@ -303,14 +312,14 @@ function def_problem(geom::Cuboid, ne::Z, η_0::V,
     @info "Simulation time: $sim_time, Time step: $t_steps, Number of time steps: $(round(Int, sim_time/t_steps))"
     @info "Length of time array: $(len_t)"
 
-    if length(cParam) < len_t
-        @error "Length of the Force vector ($(length(cParam))) is less than length of time array ($(length(time)))"
+    if _n_steps(cParam) < len_t
+        @error "Length of the Force vector ($(_n_steps(cParam))) is less than length of time array ($(length(time)))"
     end
 
     η = if viscosity_type == "bulk_viscosity"
         if viscosity_model == "power_law"
             @info "Using power law viscosity model"
-            get_η_power_law.(time, -cParam[1:len_t], sqrt(geom.lx^2 + geom.ly^2), geom.lz, η_0)
+            get_η_power_law.(time, -_normal_history(cParam)[1:len_t], sqrt(geom.lx^2 + geom.ly^2), geom.lz, η_0)
         else
             fill(Float64(η_0), len_t)
         end
@@ -322,6 +331,6 @@ function def_problem(geom::Cuboid, ne::Z, η_0::V,
                        element_shape_p, basis_order_p, nDof_p, element_shape_x, basis_order_x;
                        filepath_mesh=mesh_path, GMESH_MESH=GMESH_MESH, edge_radius=edge_radius)
     q_tp, q_side, q_btm, C_uc = set_boundary_cond(stokes)
-    squeeze = SqueezeFlow([β], [q_tp, q_btm, q_side], C_uc, control, sim_time, t_steps, viscosity_type, cParam)
+    squeeze = SqueezeFlow([β], [q_tp, q_btm, q_side], C_uc, control, sim_time, t_steps, viscosity_type, cParam, β_top)
     return stokes, squeeze
 end

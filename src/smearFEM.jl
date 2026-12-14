@@ -19,7 +19,7 @@ export AbstractMeshgrid, MeshgridLine, MeshgridDisk, MeshgridSquare, MeshgridCub
        MeshgridObserved
 export LinearElasticity, lame_parameters, Stokes # models.jl
 export AbstractGeometry, Cylinder, Cuboid, Disk, Square, Segment, ObservedCylinder, ndim # geometries.jl
-export SqueezeFlow # scenarios.jl
+export SqueezeFlow, shear_active # scenarios.jl
 export EnvConditions, Conditions # types.jl
 
 export meshgrid_cylinder, meshgrid_cuboid, meshgrid_square, meshgrid_disk, meshgrid_line # Meshes.jl

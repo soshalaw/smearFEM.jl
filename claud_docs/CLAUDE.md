@@ -20,6 +20,17 @@ This repo is pure Julia — every convention below is Julia-specific. The siblin
 share one `config.toml` (`../config.toml`) and mirror each other's path-resolution scheme
 (`src/config.jl` here, `src/config.py` there) — check both sides if you touch config resolution.
 
+## Force-controlled shear (2026-12-14) — branch `features/force_controlled_shear`
+
+From `features/volume_update` (no occlusion-fill code). `cParam` may be 3 × n_steps (rows n, x, y) with
+`control` a string or one entry per direction ("force"/"velocity", mixed allowed); `def_problem(...; β_top)`
+sets the top slip separately (empty = β). A vector `cParam` is the old model exactly (plate held
+tangentially; bit-identical outputs). `simulate` returns a 10th output `plate` (3 × n_steps) and, with
+β_top set, sensitivities `[η, β_top, β]`. Formulation: the owner's notes pp. 14–18 as corrected
+(slip-traction plate rows, symmetric). Tests: `test/squeeze_system_test.jl` 140. The Hex2 surface
+quadrature (2×2 on 9 nodes) leaves the slip mass matrices singular: see memory.md 2026-12-14.
+`fit_model` does not take β_top yet.
+
 ## Two documentation layers (user, 2026-10-14)
 
 - **Global, conceptual view:** `../claude_docs/` (i.e. `smear-modules/claude_docs/`, spelled

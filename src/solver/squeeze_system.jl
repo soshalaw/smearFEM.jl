@@ -10,11 +10,21 @@ using SparseArrays
 #
 # which is the matrix `simulate` used to build with sparse products and block concatenation.
 # Unknowns keep that ordering: [q_f; p; μ], μ being the top-plate velocity — an unknown under
-# force control, prescribed under velocity control (`_prescribe_plate_velocity!`). The
+# force control, prescribed under velocity control (`_prescribe_plate!`). The
 # boundary conditions are the same in both modes. The mesh topology never changes, so the sparsity
 # pattern is fixed: each `K.nzval` entry gathers its element contributions through
 # precomputed lists. b is also kept on its own, as dM/dβ; dM/dη is never needed (see the
 # homogeneity note in `simulate`).
+#
+# With a sheared top plate (`shear_active`) μ has three entries, [μ_n; μ_t1; μ_t2]: the plate's
+# normal velocity as above and its two tangential velocities. The top face's slip traction is
+# β_t P_t (U - u), so the tangential plate velocities enter as
+#
+#     row (free dof r):  -β_t ∫ N_r dΓ  μ_ti        row μ_ti:  -β_t ∫ N_r dΓ  q_r  +  β_t ∫ dΓ  μ_ti
+#
+# (âᵀ M_t C and âᵀ M_t â of the force-controlled shear notes, flat plate: t1 and t2 never mix).
+# Both are slip terms, so they live in the top slip matrix ∂M/∂β_t with the top face's mass.
+# Without shear μ is the normal velocity alone and the system is exactly the squeeze flow's.
 
 """
     SqueezeSystem
@@ -24,8 +34,12 @@ that is reused across time steps. Build it with `_squeeze_system`.
 """
 mutable struct SqueezeSystem
     K::SparseMatrixCSC{Float64,Int}       # M at the current geometry
-    dKdβ::SparseMatrixCSC{Float64,Int}    # ∂M/∂β = b, on its own (much sparser) pattern
+    dKdβ::SparseMatrixCSC{Float64,Int}    # ∂M/∂β = b with β_top = β, on its own (much sparser) pattern
+    dKdβ_top::SparseMatrixCSC{Float64,Int}  # ∂M/∂β_top: top face slip and plate coupling (same pattern)
+    dKdβ_btm::SparseMatrixCSC{Float64,Int}  # ∂M/∂β of the bottom face alone (same pattern)
     nz_slip::Vector{Float64}              # dKdβ.nzval
+    nz_top::Vector{Float64}               # dKdβ_top.nzval
+    nz_btm::Vector{Float64}               # dKdβ_btm.nzval
     slip_pos::Vector{Int}                 # K.nzval index of each nz_slip entry
     visc_ptr::Vector{Int32}               # nzval entry p sums Ke_visc[visc_src[visc_ptr[p]:visc_ptr[p+1]-1]]
     visc_src::Vector{Int32}               # (Int32: assembly is memory-bandwidth bound)
@@ -33,6 +47,9 @@ mutable struct SqueezeSystem
     div_src::Vector{Int32}
     pos_slip_top::Matrix{Int}             # (2*nS², ne_surf) tangential slip entry -> nz_slip index
     pos_slip_btm::Matrix{Int}
+    pos_couple::Array{Int,3}              # (2nS, ne_surf, 2) top dof r × plate μ_ti -> nz_slip index,
+                                          # [r,μ] and [μ,r]
+    pos_plate_diag::Vector{Int}           # nz_slip index of [μ_ti, μ_ti], i = 1, 2
     Ke_visc::Matrix{Float64}              # (81², ne) element matrices, filled in parallel
     Ke_div::Matrix{Float64}               # (nP*81, ne)
     lu::Union{Nothing,_Pardiso,_Umfpack}  # factorization the solves use (sparse_lu.jl)
@@ -42,8 +59,9 @@ mutable struct SqueezeSystem
     η_factor::Float64                     # viscosity F was factorized at
     nf::Int                               # free velocity unknowns
     np::Int                               # pressure unknowns
+    nplate::Int                           # plate velocity unknowns: 1 (normal), or 3 (n, t1, t2) under shear
     node_dofs::Matrix{Int}                # (nDof, nNodes) unknown of each nodal velocity, 0 = eliminated
-    plate_row::Vector{Int}                # nzval indices of row n (μ's equation) outside column n
+    plate_rows::Vector{Vector{Int}}       # per plate unknown j: nzval indices of its row outside its column
     buf::Matrix{Float64}                  # (n, 7) work vectors of `_lagged_solve!`
     scratch::Vector{Tuple{Matrix{Float64},Array{Float64,3},Array{Float64,3}}}  # per assembly chunk
 end
@@ -51,12 +69,14 @@ end
 
 
 """
-    _squeeze_system(mdl::Stokes, scene::SqueezeFlow) -> SqueezeSystem
+    _squeeze_system(mdl::Stokes, scene::SqueezeFlow; nplate) -> SqueezeSystem
 
 Build the sparsity pattern and element-to-nzval maps of the squeeze-flow system (both control
-modes). Values are filled by `_assemble_squeeze_system!`.
+modes). `nplate` is 3 when the top plate moves tangentially too (`shear_active(scene)`, the
+default), else 1. Values are filled by `_assemble_squeeze_system!`.
 """
-function _squeeze_system(mdl::Stokes, scene::SqueezeFlow)
+function _squeeze_system(mdl::Stokes, scene::SqueezeFlow; nplate::Int=shear_active(scene) ? 3 : 1)
+    nplate in (1, 3) || throw(ArgumentError("nplate must be 1 or 3, got $nplate"))
     # the mesh fields are abstractly typed; concrete locals keep the loops below fast
     IEN::Matrix{Int} = mdl.mesh_u.IEN
     ID::Matrix{Int} = mdl.mesh_u.ID
@@ -72,7 +92,7 @@ function _squeeze_system(mdl::Stokes, scene::SqueezeFlow)
     q_top = sparse(scene.q_d[:top])[:]
     nf = size(C_uc, 2)
     np = mdl.mesh_p.nNodes
-    iμ = nf + np + 1
+    iμ = nf + np + 1                  # normal plate velocity; the tangential ones follow it
 
     # reduced index of every global velocity dof: free, top-plate μ, or 0 (eliminated)
     red = zeros(Int, size(C_uc, 1))
@@ -93,7 +113,15 @@ function _squeeze_system(mdl::Stokes, scene::SqueezeFlow)
             r != 0 && (push!(Is, r, k); push!(Js, k, r))
         end
     end
-    n = iμ
+    # top tangential dofs couple with the tangential plate velocities through the slip
+    if nplate == 3
+        for f in axes(IEN_top, 2), a in 1:nS, i in 1:2
+            r = red[ID[i, IEN_top[a, f]]]
+            r != 0 && (push!(Is, r, iμ + i); push!(Js, iμ + i, r))
+        end
+        push!(Is, iμ + 1, iμ + 2); push!(Js, iμ + 1, iμ + 2)
+    end
+    n = iμ + nplate - 1
     K = sparse(Is, Js, ones(length(Is)), n, n)
 
     nUd = nDof * nU
@@ -128,51 +156,83 @@ function _squeeze_system(mdl::Stokes, scene::SqueezeFlow)
         src_visc[(c-1)*nUd + r, e] = (e - 1) * nUd^2 + (upper ? (c-1)*nUd + r : (r-1)*nUd + c)
     end
 
+    pos_couple = zeros(Int, 2nS, size(IEN_top, 2), 2)
+    pos_diag = zeros(Int, 2)
+    if nplate == 3
+        for f in axes(IEN_top, 2), i in 1:2, a in 1:nS
+            r = red[ID[i, IEN_top[a, f]]]
+            r == 0 && continue
+            pos_couple[(i-1)*nS + a, f, 1] = _nz_index(K, r, iμ + i)
+            pos_couple[(i-1)*nS + a, f, 2] = _nz_index(K, iμ + i, r)
+        end
+        pos_diag .= [_nz_index(K, iμ + i, iμ + i) for i in 1:2]
+    end
+
     # b on its own pattern: a product with it is then ~100x cheaper than with K's pattern
     pos_top, pos_btm = slip_positions(IEN_top), slip_positions(IEN_bottom)
-    slip_pos = sort(unique(filter(!=(0), vcat(vec(pos_top), vec(pos_btm)))))
+    slip_pos = sort(unique(filter(!=(0), vcat(vec(pos_top), vec(pos_btm), vec(pos_couple), pos_diag))))
     slip_index = zeros(Int, length(K.nzval))
     slip_index[slip_pos] = eachindex(slip_pos)
     to_slip(pos) = map(p -> p == 0 ? 0 : slip_index[p], pos)
     dKdβ = sparse(K.rowval[slip_pos], [searchsortedlast(K.colptr, p) for p in slip_pos],
                   zeros(length(slip_pos)), n, n)
     nnz(dKdβ) == length(slip_pos) || error("slip pattern lost entries")
+    # the top and bottom parts share dKdβ's pattern (structure arrays shared, values separate)
+    nz_top, nz_btm = zeros(length(slip_pos)), zeros(length(slip_pos))
+    dKdβ_top = SparseMatrixCSC(n, n, dKdβ.colptr, dKdβ.rowval, nz_top)
+    dKdβ_btm = SparseMatrixCSC(n, n, dKdβ.colptr, dKdβ.rowval, nz_btm)
+
+    # row j of each plate unknown, outside its own column (K's pattern is symmetric)
+    plate_rows = [[k for c in 1:n if c != j for k in K.colptr[c]:(K.colptr[c+1] - 1) if K.rowval[k] == j]
+                  for j in iμ:n]
 
     nzv = length(K.nzval)
-    return SqueezeSystem(K, dKdβ, dKdβ.nzval, slip_pos,
+    return SqueezeSystem(K, dKdβ, dKdβ_top, dKdβ_btm, dKdβ.nzval, nz_top, nz_btm, slip_pos,
                        _gather_lists(pos_visc, nzv; src_of=src_visc)..., _gather_lists(pos_div, nzv)...,
-                       to_slip(pos_top), to_slip(pos_btm),
+                       to_slip(pos_top), to_slip(pos_btm), to_slip(pos_couple), to_slip(pos_diag),
                        zeros(nUd^2, ne), zeros(nP * nUd, ne),
-                       nothing, false, 0, 1.0, 1.0, nf, np,
+                       nothing, false, 0, 1.0, 1.0, nf, np, nplate,
                        [red[ID[i, a]] for i in 1:nDof, a in axes(ID, 2)],
-                       [k for c in 1:(n - 1) for k in K.colptr[c]:(K.colptr[c+1] - 1) if K.rowval[k] == n],
+                       plate_rows,
                        zeros(n, 7), Tuple{Matrix{Float64},Array{Float64,3},Array{Float64,3}}[])
 end
 
 # The pattern, position maps and symbolic factorization depend only on the mesh topology and
 # the boundary conditions — both fixed per model by `def_problem` — so each model keeps one
-# SqueezeSystem across `simulate` calls (a fit calls `simulate` on the same model many times).
-const _SQUEEZE_SYSTEMS = WeakKeyDict{Stokes,SqueezeSystem}()
+# SqueezeSystem across `simulate` calls (a fit calls `simulate` on the same model many times),
+# one per plate layout (normal only, or sheared).
+const _SQUEEZE_SYSTEMS = WeakKeyDict{Stokes,Dict{Int,SqueezeSystem}}()
 
-_cached_squeeze_system(mdl::Stokes, scene::SqueezeFlow) =
-    get!(() -> _squeeze_system(mdl, scene), _SQUEEZE_SYSTEMS, mdl)
+function _cached_squeeze_system(mdl::Stokes, scene::SqueezeFlow)
+    nplate = shear_active(scene) ? 3 : 1
+    systems = get!(() -> Dict{Int,SqueezeSystem}(), _SQUEEZE_SYSTEMS, mdl)
+    return get!(() -> _squeeze_system(mdl, scene; nplate=nplate), systems, nplate)
+end
 
-# Velocity control: the plate velocity μ is given, so its row and column of K become the
-# identity and the column moves to the right-hand side, written to `rhs` for a unit plate
-# velocity. The pattern is unchanged, so both control modes share the factorization machinery.
-function _prescribe_plate_velocity!(sys::SqueezeSystem, rhs::Vector{Float64})
+# Index of plate direction d (1 = n, 2 = t1, 3 = t2) among the unknowns.
+_plate_index(sys::SqueezeSystem, d::Int) = sys.nf + sys.np + d
+
+# Velocity control of plate direction d: its velocity is given, so its row and column of K
+# become the identity and the column moves to the right-hand side, written to `rhs` for a unit
+# velocity in d. The pattern is unchanged, so every control mode shares the factorization
+# machinery. Call it once per velocity-controlled direction, after the assembly: a direction
+# prescribed earlier has its row zeroed already, so it gets no right-hand-side entry here.
+function _prescribe_plate!(sys::SqueezeSystem, d::Int, rhs::AbstractVector{Float64})
     K = sys.K
-    n = size(K, 1)
+    j = _plate_index(sys, d)
     fill!(rhs, 0.0)
-    for k in K.colptr[n]:(K.colptr[n+1] - 1)
+    for k in K.colptr[j]:(K.colptr[j+1] - 1)
         r = K.rowval[k]
-        r != n && (rhs[r] = -K.nzval[k])
-        K.nzval[k] = r == n ? 1.0 : 0.0
+        r != j && (rhs[r] = -K.nzval[k])
+        K.nzval[k] = r == j ? 1.0 : 0.0
     end
-    K.nzval[sys.plate_row] .= 0.0
-    rhs[n] = 1.0
+    K.nzval[sys.plate_rows[d]] .= 0.0
+    rhs[j] = 1.0
     return rhs
 end
+
+# Velocity control of the normal direction (the squeeze flow's velocity control).
+_prescribe_plate_velocity!(sys::SqueezeSystem, rhs::Vector{Float64}) = _prescribe_plate!(sys, 1, rhs)
 
 # Numeric refactorization at the current K, reusing the symbolic analysis when there is one.
 function _refactor!(sys::SqueezeSystem)
@@ -265,23 +325,60 @@ function _element_matrices!(Kv, Kd, coords::Matrix{Float64}, dN::Array{Float64,3
     return nothing
 end
 
-# Tangential slip mass of the top and bottom faces, scattered into nz_slip (= dKdβ.nzval).
+# Tangential slip mass of the top face (with the plate coupling under shear) into nz_top, of the
+# bottom face into nz_btm; nz_slip (= dKdβ.nzval) is their sum.
 function _assemble_slip!(sys::SqueezeSystem, mdl::Stokes, cache::StokesBasisCache)
     N_s_gp, ΔN_s_gp, _, _, _, _, wpoints = cache.bf_surface
     X::Matrix{Float64} = mdl.mesh_x.NodeList
-    fill!(sys.nz_slip, 0.0)
-    _slip_faces!(sys.nz_slip, sys.pos_slip_top, mdl.mesh_x.IEN_top, X, N_s_gp, ΔN_s_gp, wpoints)
-    _slip_faces!(sys.nz_slip, sys.pos_slip_btm, mdl.mesh_x.IEN_bottom, X, N_s_gp, ΔN_s_gp, wpoints)
+    fill!(sys.nz_top, 0.0)
+    fill!(sys.nz_btm, 0.0)
+    _slip_faces!(sys.nz_top, sys.pos_slip_top, mdl.mesh_x.IEN_top, X, N_s_gp, ΔN_s_gp, wpoints)
+    sys.nplate == 3 && _plate_coupling!(sys.nz_top, sys.pos_couple, sys.pos_plate_diag, mdl.mesh_x.IEN_top,
+                                        X, N_s_gp, ΔN_s_gp, wpoints)
+    _slip_faces!(sys.nz_btm, sys.pos_slip_btm, mdl.mesh_x.IEN_bottom, X, N_s_gp, ΔN_s_gp, wpoints)
+    sys.nz_slip .= sys.nz_top .+ sys.nz_btm
+    return nothing
+end
+
+# The tangential plate velocities' slip terms of the top faces, per unit β_t: -∫ N_a dΓ between
+# dof (a, i) and μ_ti (both mirror entries), and ∫ (Σ_a N_a)(Σ_b N_b) dΓ = ∫ dΓ on μ_ti's diagonal.
+function _plate_coupling!(nz::Vector{Float64}, pos::Array{Int,3}, pos_diag::Vector{Int}, IEN_s::Matrix{Int},
+                          X::Matrix{Float64}, N_gp::Vector{Vector{Float64}}, ΔN_gp::Vector{Matrix{Float64}},
+                          wpoints::Vector{Float64})
+    nS = size(IEN_s, 1)
+    @inbounds for f in axes(IEN_s, 2), gp in eachindex(wpoints)
+        ΔN = ΔN_gp[gp]
+        t1x = t1y = t1z = t2x = t2y = t2z = 0.0
+        for a in 1:nS
+            n = IEN_s[a, f]
+            t1x += X[1,n]*ΔN[a,1]; t1y += X[2,n]*ΔN[a,1]; t1z += X[3,n]*ΔN[a,1]
+            t2x += X[1,n]*ΔN[a,2]; t2y += X[2,n]*ΔN[a,2]; t2z += X[3,n]*ΔN[a,2]
+        end
+        w = wpoints[gp] * sqrt((t1y*t2z - t1z*t2y)^2 + (t1z*t2x - t1x*t2z)^2 + (t1x*t2y - t1y*t2x)^2)
+        N = N_gp[gp]
+        sN = sum(N)
+        for i in 1:2
+            for a in 1:nS
+                k = (i-1)*nS + a
+                p1, p2 = pos[k, f, 1], pos[k, f, 2]
+                p1 != 0 && (nz[p1] -= w * N[a])
+                p2 != 0 && (nz[p2] -= w * N[a])
+            end
+            nz[pos_diag[i]] += w * sN * sN
+        end
+    end
     return nothing
 end
 
 
 """
-    _assemble_squeeze_system!(sys::SqueezeSystem, mdl::Stokes, cache::StokesBasisCache, η, β)
+    _assemble_squeeze_system!(sys::SqueezeSystem, mdl::Stokes, cache::StokesBasisCache, η, β, β_top=β)
 
-Assemble M = [T'AT T'B; B'T 0] at the current geometry `mdl.mesh_x.NodeList` into `sys.K`.
+Assemble M = [T'AT T'B; B'T 0] at the current geometry `mdl.mesh_x.NodeList` into `sys.K`, with
+slip β on the bottom face and β_top on the top face (and the plate coupling under shear).
 """
-function _assemble_squeeze_system!(sys::SqueezeSystem, mdl::Stokes, cache::StokesBasisCache, η::Real, β::Real)
+function _assemble_squeeze_system!(sys::SqueezeSystem, mdl::Stokes, cache::StokesBasisCache, η::Real, β::Real,
+                                   β_top::Real=β)
     _, ΔN_u_gp, N_p_gp, _, _, ΔN_x_gp, wpoints = cache.bf_volume
     X::Matrix{Float64} = mdl.mesh_x.NodeList
     IEN_x::Matrix{Int} = mdl.mesh_x.IEN
@@ -309,9 +406,16 @@ function _assemble_squeeze_system!(sys::SqueezeSystem, mdl::Stokes, cache::Stoke
     @sync for chunk in Iterators.partition(1:nzv, cld(nzv, Threads.nthreads()))
         Threads.@spawn _gather_entries!(sys, chunk, η)
     end
-    nzval, nz_slip = sys.K.nzval, sys.nz_slip
-    @inbounds for (i, p) in enumerate(sys.slip_pos)
-        nzval[p] += β * nz_slip[i]
+    nzval, nz_top, nz_btm = sys.K.nzval, sys.nz_top, sys.nz_btm
+    if β_top == β
+        nz_slip = sys.nz_slip      # the sum, so a tied β gives exactly the squeeze flow's matrix
+        @inbounds for (i, p) in enumerate(sys.slip_pos)
+            nzval[p] += β * nz_slip[i]
+        end
+    else
+        @inbounds for (i, p) in enumerate(sys.slip_pos)
+            nzval[p] += β_top * nz_top[i] + β * nz_btm[i]
+        end
     end
     return sys
 end
@@ -338,7 +442,8 @@ end
 
 
 # Nodal velocities (nDof × nNodes) of a solution x = [q_f; p; μ]: the same values as
-# C_uc*q_f + μ*q_top, which only select entries; eliminated components are zero.
+# C_uc*q_f + μ_n*q_top, which only select entries; eliminated components are zero. The tangential
+# plate velocities are the plate's own, not a node's (the top nodes' tangential dofs are free).
 function _nodal_velocity!(v::Matrix{Float64}, x::Vector{Float64}, sys::SqueezeSystem)
     @inbounds for i in eachindex(v, sys.node_dofs)
         k = sys.node_dofs[i]
@@ -353,7 +458,7 @@ function _scale_unknowns!(x::AbstractVector{Float64}, sys::SqueezeSystem, su::Re
     nf, np = sys.nf, sys.np
     @views x[1:nf] .*= su
     @views x[(nf + 1):(nf + np)] .*= sp
-    x[end] *= su
+    @views x[(nf + np + 1):end] .*= su
     return x
 end
 

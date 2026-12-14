@@ -178,8 +178,11 @@ function stokes_single_step_force(mdl::Stokes, scene::SqueezeFlow, conditions::C
     C_uc_cached::SparseMatrixCSC{Bool, Int64} = C_uc
     t_steps_cached::Float64 = t_steps
     sim_time_cached::Float64 = sim_time
-    control_cached::String = control
-    cParam_cached::Vector{Float64} = scene.cParam
+    # this single-step path drives the normal direction only, with the plate held tangentially
+    shear_active(scene) && throw(ArgumentError(
+        "stokes_single_step_force does not support a sheared top plate; use simulate"))
+    control_cached::String = control[1]
+    cParam_cached::Vector{Float64} = scene.cParam[1, :]
 
     @unpack nNodes = mdl.mesh_p
     nNodes_p_cached::Int = nNodes

@@ -189,4 +189,135 @@ const SQ = smearFEM
         @test length(quality_t) == nsteps + 1
         @test all(q -> 0 < q.min_mean_ratio <= q.median_mean_ratio <= 1 && 0 < q.min_scaled_jacobian <= 1, quality_t)
     end
+    @testset "force-controlled shear" begin
+        βt = 250.0                                    # top slip ≠ bottom slip, so a swap shows
+        Fs = [F'; 2000.0 * ones(nsteps)'; -700.0 * ones(nsteps)']
+        shear(cparam, control; βtop=[βt]) = def_problem(Cylinder(r, h), 6, η, :Hex, 2, 3, :Hex, 1, 1,
+                                                        :Hex, 2, β, cparam, control, "constant", sim_time, dt;
+                                                        GMESH_MESH=false, β_top=βtop)
+
+        # The Section 7 block system built separately: the old sparse products, with the plate's
+        # tangential velocities U_t appended and the top slip energy ½β_t (a - Û U)ᵀ M_t (a - Û U).
+        model, scene = shear(Fs, "force")
+        cache = smearFEM.StokesBasisCache(model)
+        sys = SQ._squeeze_system(model, scene)
+        @test sys.nplate == 3
+        SQ._assemble_squeeze_system!(sys, model, cache, η, β, βt)
+        K = sys.K
+        nf, np = sys.nf, sys.np
+        b = SQ.apply_boundary_conditions(model, cache)
+        A = assemble_system_A(model, cache)
+        B = assemble_system_B(model, cache)
+        ID = model.mesh_u.ID
+        top = unique(vec(model.mesh_u.IEN_top))
+        btm = unique(vec(model.mesh_u.IEN_bottom))
+        @test isempty(intersect(top, btm))
+        on(nodes) = (d = falses(size(b, 1)); d[vec(ID[:, nodes])] .= true; d)
+        Mt = b .* (on(top) * on(top)')
+        Mb = b .* (on(btm) * on(btm)')
+        @test norm(Mt + Mb - b, 1) <= 1e-14 * norm(b, 1)
+        U = spzeros(size(b, 1), 2)
+        for i in 1:2, m in top
+            U[ID[i, m], i] = 1.0
+        end
+        E = [η*A + β*Mb + βt*Mt  -βt*Mt*U; -βt*U'*Mt  βt*U'*Mt*U]
+        T = blockdiag(sparse([sparse(scene.C_uc) sparse(scene.q_d[:top])]), sparse(1.0I, 2, 2))
+        Bx = [B; spzeros(2, size(B, 2))]
+        M = [T'*E*T T'*Bx; Bx'*T spzeros(np, np)]
+        perm = [1:nf; (nf + 4):(nf + 3 + np); (nf + 1):(nf + 3)]
+        @test norm(M[perm, perm] - K, 1) <= 1e-12 * norm(K, 1)
+        @test norm(K - K', 1) <= 1e-14 * norm(K, 1)
+        # the slip on the plate's normal motion is zero: M_t â_n = 0
+        an = sparse(scene.q_d[:top])[:, 1]
+        @test norm(Mt * an) <= 1e-14 * norm(Mt, 1)
+
+        # one solve at the initial geometry
+        rhs = zeros(size(K, 1)); rhs[(nf + np + 1):end] = Fs[:, 1]
+        x = K \ rhs
+        a = sparse([sparse(scene.C_uc) sparse(scene.q_d[:top])]) * x[[1:nf; nf + np + 1]]
+        Ut = x[(nf + np + 2):(nf + np + 3)]
+        # force balance from the momentum rows: the bottom carries what the plate pushes
+        Ub = spzeros(size(b, 1), 2)
+        for i in 1:2, m in btm
+            Ub[ID[i, m], i] = 1.0
+        end
+        @test β * (Ub' * Mb * a) ≈ Fs[2:3, 1] rtol=1e-8
+        @test βt * (U' * Mt * (U * Ut - a)) ≈ Fs[2:3, 1] rtol=1e-10
+
+        @testset "slip limits" begin
+            # A stiff top slip layer drags the top fluid with the plate, in M_t's sense: with 2×2
+            # Gauss points on 9-node faces M_t is singular (rank 144 of 169 here), so the
+            # nodal gap levels off at ~2 % while the slip traction it leaves vanishes like 1/β_t.
+            gaps = map((1e2, 1e4, 1e6)) do βs
+                SQ._assemble_squeeze_system!(sys, model, cache, η, β, βs)
+                y = sys.K \ rhs
+                ay = sparse([sparse(scene.C_uc) sparse(scene.q_d[:top])]) * y[[1:nf; nf + np + 1]]
+                norm(Mt * (U * y[(nf + np + 2):end] - ay)) / norm(Mt * U * y[(nf + np + 2):end])
+            end
+            @test gaps[2] < 2e-2 * gaps[1] && gaps[3] < 2e-2 * gaps[2]
+            # no shear force on a symmetric mesh: the plate does not slide
+            SQ._assemble_squeeze_system!(sys, model, cache, η, β, βt)
+            r0 = copy(rhs); r0[(nf + np + 2):end] .= 0.0
+            y = sys.K \ r0
+            @test maximum(abs.(y[(nf + np + 2):end])) <= 1e-10 * abs(y[nf + np + 1])
+        end
+
+        @testset "three unit responses = one direct solve" begin
+            out = simulate(model, scene, conditions)
+            @test out[10][:, 1] ≈ x[(nf + np + 1):end] * dt rtol=1e-8
+            @test out[1] == out[10][1, :]
+            @test size(out[7][end]) == (3, size(model.mesh_x.NodeList, 2), 3)
+        end
+
+        @testset "homogeneity in (η, β_t, β_b)" begin
+            SQ._assemble_squeeze_system!(sys, model, cache, 1.0, 0.0, 0.0)
+            K10 = copy(sys.K)
+            SQ._assemble_squeeze_system!(sys, model, cache, 0.0, 0.0, 0.0)
+            Ā = K10 - sys.K
+            SQ._assemble_squeeze_system!(sys, model, cache, η, β, βt)
+            x = sys.K \ rhs
+            sη = sys.K \ -(Ā * x)
+            st = sys.K \ -(sys.dKdβ_top * x)
+            sb = sys.K \ -(sys.dKdβ_btm * x)
+            expected = -copy(x); expected[(nf + 1):(nf + np)] .= 0.0
+            @test norm(η * sη + βt * st + β * sb - expected) <= 1e-10 * norm(expected)
+        end
+
+        @testset "mixed control replays the force-controlled run" begin
+            out_f = simulate(model, scene, conditions)
+            v = out_f[10] ./ dt
+            for control in (["force", "velocity", "velocity"], ["velocity", "force", "velocity"],
+                            fill("velocity", 3))
+                c = [control[d] == "force" ? Fs[d, k] : v[d, k] for d in 1:3, k in 1:nsteps]
+                m2, s2 = shear(c, control)
+                out_m = simulate(m2, s2, conditions)
+                @test out_m[10] ≈ out_f[10] rtol=1e-8
+                for t in eachindex(out_f[4])
+                    @test out_m[4][t] ≈ out_f[4][t] rtol=1e-8
+                end
+            end
+        end
+
+        @testset "sensitivities vs finite differences" begin
+            _, _, _, _, _, _, grad3D = simulate(model, scene, conditions)
+            Δ = 1e-3
+            fd(θset!) = begin
+                θset!(+Δ); p = simulate(model, scene, conditions)[4]
+                θset!(-Δ); m = simulate(model, scene, conditions)[4]
+                θset!(0.0)
+                (p[2] - m[2]) / (2Δ)                      # after one step, where they are exact
+            end
+            @test grad3D[2][:, :, 1] ≈ fd(d -> (model.η = [η + d])) atol=1e-8 rtol=1e-4
+            @test grad3D[2][:, :, 2] ≈ fd(d -> (scene.β_top = [βt + d])) atol=1e-8 rtol=1e-4
+            @test grad3D[2][:, :, 3] ≈ fd(d -> (scene.β = [β + d])) atol=1e-8 rtol=1e-4
+        end
+
+        @testset "input checks" begin
+            # no top slip: nothing holds a force-controlled plate tangentially
+            @test_throws ArgumentError simulate(shear(Fs, "force"; βtop=[0.0])..., conditions)
+            @test_throws DimensionMismatch shear(Fs[1:2, :], "force")
+            @test !shear_active(problem(F, "force")[2])
+            @test problem(F, "force")[2].control == ["force", "velocity", "velocity"]
+        end
+    end
 end
