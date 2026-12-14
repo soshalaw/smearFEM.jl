@@ -3656,3 +3656,23 @@ Fx 30 N, Fy −15 N, 1 s in 10 steps: plate z −0.827 mm, x 8.82, y −4.41; to
 (slip); bottom face 0.18 mm in x; volume +0.10 %. Squeeze alone with the same slip: z −0.544 mm. Step 1 is identical
 with and without shear (−0.05512 mm: decoupled on the symmetric start, M_t â_n = 0); later steps sink up to 2× faster
 as the column tilts: coupling through the geometry only.
+
+## 2026-12-14 (later) — verification of the force-controlled shear (branch features/force_controlled_shear)
+
+New tests in test/squeeze_system_test.jl (185 checks, all pass, ~2 min): zero shear [F;0;0] = vector F on the
+structured hex (positions 1e-12; ∂/∂β_t + ∂/∂β_b = tied ∂/∂β to 1e-8); energy (F·U = viscous + top slip + bottom slip
+dissipation, 1e-10, each > 0); simple shear of a thin block vs U = τ(1/β_t + h/η + 1/β_b) (error first order in h/L:
+L/h 4 → 5.2 %, 8 → 2.2 %, extrapolated ~0); 90° rotation and x-mirror of the force map the run (1e-12, sensitivities
+1e-10); code paths under shear (repeatable, prediction-only, per-step η/β_top histories = scalars, contour sensitivities
+of a 45° view vs FD 1e-5, UMFPACK = Pardiso).
+Scripts only (scratch, not kept):
+- Tet P2/P1 Gmsh (2555 nodes): FD after step 1 ≤ 1.4e-8 for η, β_t, β_b; mixed-control replays 7e-12; UMFPACK 2e-11.
+  Zero shear on this unsymmetric mesh: the free plate slides ≤ 3.9e-6 mm/step (vs 0.0515 sinking), positions 7e-7,
+  sensitivities ≤ 7.5e-4 from the plate-held vector run (held vs free plate, a mesh effect).
+- Convergence (cylinder r 25 h 40, β_b 100, β_t 20, F = [-9518.61, 30000, -15000], 1 s): mesh ne 4/6/8/10 changes
+  z 5.1e-3 / 2.3e-3 / 1.3e-3 mm (order ~1.3), x 2.5e-2 / 9.5e-3 / 4.9e-3; dt 0.2/0.1/0.05/0.025 first order, dt 0.1 is
+  ~3.6 % off the extrapolated sinking: the time step dominates the mesh error.
+- **Frozen-geometry sensitivities degrade fast under shear** (FD of whole runs, same case, ne 6, dt 0.1), rel. error after
+  1 / 10 / 25 steps: no shear η 1e-8 / 1.2 % / 3.2 %, β_t 0.9 % / 2.4 %, β_b 1.7 % / 4.6 %; with shear η 3.5 % / 9.5 %,
+  β_t 12 % / 40 %, β_b 3.1 % / 11 %. The tilting column is what the frozen geometry misses. Matters for the 3-parameter
+  fit (short windows, or FD / geometry-consistent sensitivities) — owner's decision.
