@@ -246,6 +246,16 @@ along the node normal; residual/Jacobian as `GatedClosestPointCost`. `volume_upd
 required; `cap` is gone); `gate` is now only the probe's patch test. Fill bit-identical (18-case A/B). On the 3D fit on
 φ_s fields it fails the same 4 checks as the gated cost (η ~83, β ~6300 vs 100/100; memory.md 2026-12-07 in the
 occlusion-fill worktree).
+**Mesh quality is measured by the Jacobian only (owner, 2026-12-10):** shape = the signed mean ratio 3 det(J)^(2/3) / ‖J‖²_F
+(on the corner tet for flips and corner moves, at the 14 points / quadrature points for the monitor), validity of curved Tet10 =
+det J (exact Bézier bound). No height or edge-length ratios as quality measures in src/ or in the run diagnostics.
+**Sliver flips (2026-12-10, owner's 3a; occlusion-fill 9d5b4b7..2e90690, not pushed):** `improve_slivers!(mdl; threshold=0.2)`
+(`src/optimization/sliver_flips.jl`), called after `volume_update!`: local 2-3 / 3-2 / edge-removal flips of interior faces and
+edges; boundary nodes and 6-node faces never change;
+observed Tet10 only. Since rev 5 (2e90690) the trigger is every element whose corner mean ratio (`_corner_quality`) < threshold.
+**Interior connectivity and the node set may change during a run (owner):** after a flip use the returned
+`node_map` / `added` / `elem_map` for every per-node or per-element array; solver caches keyed by the mesh are dropped; a Stokes
+solve on a flipped mesh throws (`_TOPOLOGY_CHANGED`; the Stokes remap is not built). On the 15 mm STL path (rev 5): steps with an inverted element 126 -> 5; memory.md 2026-12-10 (late).
 **Series files are numbered from 1: step n is `fill_{n+1}.vtu`** (write_scene; `fill.pvd` maps them). Scripts that read
 the .vtu files directly must add 1; fill_view.py is safe (it picks steps by the series' time).
 **The volume update does not conserve volume (owner, 2026-12-03): the material is assumed compressible.** A volume
@@ -614,6 +624,7 @@ plain `@threads`/`pmap`.
   in one and not the other decided whether the fill ran through.
 - A fold on a P2 mesh is traced to the node that moved (corner or mid-node) before it is called a sliver problem: the
   folds blamed on slivers were mid-node moves, three of four on elements of quality 0.28–0.70.
+- Caches keyed by a mesh or model object (WeakKeyDict) are dropped when that object's IEN/node set changes in place.
 - A script that reads a run's series files by step checks its step-to-file map against a number the run recorded
   (e.g. `inside_indentor` per step): the 3 Dec residue scripts read `fill_{n}.vtu` as step n (it is n - 1), which put
   node positions one step behind the sphere and changed the touched/untouched split (2026-12-04).

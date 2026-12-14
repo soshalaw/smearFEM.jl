@@ -5,10 +5,12 @@
 #   B: corner tet valid; its surface mid-nodes put on their chords make it valid (curved surface mid-nodes),
 #   C: not B; its interior mid-nodes put on their chords also make it valid,
 #   D: none of these.
+# --remesh=gmsh: Gmsh re-tetrahedralises the interior when needed (every element is then new and gets a fresh id,
+# `from_flip` marks it) in place of the flips; per_step gets remeshed, remesh_ms and n_invalid_after.
 # Also per element: touches the surface (a boundary face / boundary edge / boundary node) and whether a flip made it.
 #
 # usage: julia -O3 --threads=auto --project=<repo> classify_inversions.jl <field.h5> <indentor_samples.csv>
-#        <trajectory.csv> <mesh_dir> <out_dir> [matched|curved] [--slivers=D]
+#        <trajectory.csv> <mesh_dir> <out_dir> [matched|curved] [--slivers=D] [--remesh=gmsh]
 include(joinpath(@__DIR__, "trace_fold.jl"))
 
 """
@@ -25,23 +27,29 @@ function classify_element(Y, IEN, e, Gs, o, boundary)
 end
 
 """
-    classify_replay(mesh, grid, steps, probe_samples; edges, slivers) -> (; per_step, per_element)
+    classify_replay(mesh, grid, steps, probe_samples; edges, slivers, remesh) -> (; per_step, per_element)
 
 Replays steps 2…end and classifies every inverted element after each step. `per_element` rows carry `id`, the
 element's identity across steps (kept through flips, new for an element a flip made) and `from_flip`.
 """
-function classify_replay(mesh, grid, steps, probe_samples; edges::Symbol=:curved, slivers=nothing)
+function classify_replay(mesh, grid, steps, probe_samples; edges::Symbol=:curved, slivers=nothing,
+                         remesh::Symbol=:smooth)
     λ, μ = lame_parameters(1.0, 0.3)
     mdl = LinearElasticity(; mesh=deepcopy(mesh), λ, μ)
     Gq, Gs = get_volume_basis_functions(mdl.mesh)[2], smearFEM._tet2_jacobian_gradients()
     o = smearFEM._orientation(mdl.mesh.NodeList, mdl.mesh.IEN, Gq)
     ids, from_flip, next_id = collect(1:mdl.mesh.ne), falses(mdl.mesh.ne), mdl.mesh.ne
     per_step, per_element = NamedTuple[], NamedTuple[]
+    remesh == :gmsh && retetrahedralize_interior!(LinearElasticity(; mesh=deepcopy(mdl.mesh), λ, μ))   # compile
     for n in 2:length(steps)
         step = steps[n]
-        volume_update!(mdl, (; phi=step.phi, grid); gate=GATE, probe=(; probe_samples..., pose=step.probe_pose),
-                       contact=step.contact == 1, match=MATCH, partial_patch=PARTIAL_PATCH,
-                       quality_threshold=QUALITY_FLOOR, edges)
+        r = volume_update!(mdl, (; phi=step.phi, grid); gate=GATE, probe=(; probe_samples..., pose=step.probe_pose),
+                           contact=step.contact == 1, match=MATCH, partial_patch=PARTIAL_PATCH,
+                           quality_threshold=QUALITY_FLOOR, edges, remesh)
+        if !isnothing(r.topology)        # every element is new
+            ids, from_flip = collect(next_id + 1:next_id + mdl.mesh.ne), trues(mdl.mesh.ne)
+            next_id += mdl.mesh.ne
+        end
         if !isnothing(slivers)
             flips = improve_slivers!(mdl; threshold=slivers)
             if !isnothing(flips.elem_map)
@@ -78,7 +86,9 @@ function classify_replay(mesh, grid, steps, probe_samples; edges::Symbol=:curved
         count_class(c) = count(r -> r.class == c, rows)
         push!(per_step, (; step=n, contact=step.contact, n_inverted=length(rows), n_A=count_class(:A),
                          n_B=count_class(:B), n_C=count_class(:C), n_D=count_class(:D),
-                         n_touching_surface=count(r -> r.node, rows), n_from_flips=count(r -> r.from_flip, rows)))
+                         n_touching_surface=count(r -> r.node, rows), n_from_flips=count(r -> r.from_flip, rows),
+                         remeshed=Int(!isnothing(r.topology)), remesh_ms=round(1000r.topology_seconds, digits=1),
+                         n_invalid_after=count(!(>(0)), smearFEM._bezier_ratios(X, IEN, o))))
         @info "step $n: inverted $(length(rows)), A/B/C/D = $(count_class(:A))/$(count_class(:B))/$(count_class(:C))/$(count_class(:D))"
     end
     return (; per_step, per_element)
@@ -91,17 +101,17 @@ end
 
 function classify_main(args)
     flags, args = filter(startswith("--"), args), filter(!startswith("--"), args)
-    length(args) in (5, 6) && all(startswith("--slivers="), flags) ||
+    length(args) in (5, 6) && all(f -> startswith(f, "--slivers=") || f == "--remesh=gmsh", flags) ||
         error("usage: classify_inversions.jl <field.h5> <indentor_samples.csv> <trajectory.csv> <mesh_dir> " *
-              "<out_dir> [matched|curved] [--slivers=D]")
-    slivers = isempty(flags) ? nothing : parse(Float64, split(last(flags), "="; limit=2)[2])
+              "<out_dir> [matched|curved] [--slivers=D] [--remesh=gmsh]")
+    slivers, remesh = flag_options(flags)
     field_path, samples_path, trajectory_path, mesh_dir, out_dir = args[1:5]
     edges = Symbol(length(args) == 6 ? args[6] : "curved")
     field, probe_samples = read_stl_field(field_path), read_probe_samples(samples_path)
     r = median(norm.(eachcol(probe_samples.points)))
     steps = trajectory_steps(field, read_trajectory(trajectory_path), r)
     mesh = read_saved_mesh(mesh_dir, field.phi, field.grid; elem_size=ELEM_SIZE)
-    res = classify_replay(mesh, field.grid, steps, probe_samples; edges, slivers)
+    res = classify_replay(mesh, field.grid, steps, probe_samples; edges, slivers, remesh)
     mkpath(out_dir)
     write_csv(joinpath(out_dir, "per_step.csv"), res.per_step)
     isempty(res.per_element) || write_csv(joinpath(out_dir, "per_element.csv"), res.per_element)

@@ -3705,3 +3705,89 @@ fixes 7781a49, NOT pushed or merged.
   - **Every unresolved element (20) has a valid straight corner tet** (0.06-0.72); the inversion is at the Tet10's 14 points (corners and mid-edges, not only quadrature). The LP sees only corner tets, so for all of them it reports "nothing to gain" (move 0-0.3 mm) or its move lowers the worst corner mean ratio and is refused.
   - Straightening the element's surface mid-nodes onto their chords makes 19 of 20 valid (= the corner tet value); straightening the interior mid-nodes changes nothing for them (already on chords). **The curved surface mid-nodes (`:curved`) invert them.** Exception: element 327 at step 90, fixed by straightening its interior mid-nodes (an interior mid-node off its chord, which the remesh only straightens next to a corner it moved).
   - Inferred, not traced: the rounds accept corner moves by corner-tet quality, which ignores the curved faces, so moving an apex can invert a neighbouring curved element (90 and 169 got worse).
+
+## 2026-12-10 (afternoon) — Thinning replay; owner picks option 3a (local flips); `improve_slivers!` built (Claude Code)
+
+- **Slivers are made by the press, not by Gmsh:** at t = 0 (mesh_a, conformed) no element is below corner quality 0.35 and the
+  thinnest 3-surface-corner tet has apex height / face mean edge 0.33. Thinning replay (`experiments/occlusion_fill/thinning_replay.jl`,
+  STL path 15 mm, `:curved`, monitor + Laplacian remesh): contact from step 7, element 411 1.40 -> 0.16 (step 17) -> 0.025 (step 20),
+  ~0.1 per step; first tet through the surface at step 20 (2673), at most 3 through, steps 20-30; all back above 0.2 by step 34.
+- **Owner (2026-12-10):** option 3 (change connectivity); 3a local flips first, 3b re-tetrahedralise only as fallback; "the internal
+  connectivity is not assumed to be constant"; trigger 0.2. Plan `claud_docs/plans/2026-12-10-sliver-flips.md` rev 4 (three Level-1
+  opencode rounds: 12, 9, 7 issues, all taken in), page a8a80eab (Sliver fix options), approved "go ahead".
+- Library check: no Julia package does tet flips; Mmg (MMG_jll), TetGen, Stellar, Gmsh optimise are global, file-based, linear-tet
+  and renumber nodes. Mmg is the 3b candidate.
+- Code check: every solver cache is keyed by the mesh/model object (`_VOLUME_SYSTEMS`, `_SQUEEZE_PLATES`, `_SQUEEZE_SYSTEMS`):
+  a stale entry after an in-place IEN change gives a BoundsError or a silently wrong K. `mesh_p` is derived once from the P2 corners.
+- Built (occlusion-fill 9d5b4b7, 2f8a94e, e83db52, 3cb9f57, a9ca30e; not pushed): `improve_slivers!(mdl; threshold=0.2,
+  flip_rounds=3, stick=nothing)` in `src/optimization/sliver_flips.jl`, a separate call after `volume_update!`; observed Tet10 only;
+  2-3, 3-2, edge removal (rings 4-7) on interior faces/edges; accept = o·det > 0, same cavity boundary as 6-node faces, cavity volume
+  from its boundary faces (`_chain_volume`; cannot fail when the chains match, kept as a round-off check), no duplicate edge, worst
+  corner mean ratio rises, exact Bézier check; mid-nodes reused through a global edge map; compaction with `node_map`, `added`,
+  `elem_map`; caches dropped; `_TOPOLOGY_CHANGED` makes a Stokes solve refuse a flipped mesh. `write_scene` takes one IEN per step.
+  Drivers `--slivers=D`; `_TET_FACES6` is the 6-node face table (`_TET_FACES` in plotting.jl stays corners only).
+- Tests: sliver_flips_test.jl 112/112; Pkg.test only the 9 known failures (Aqua 1, fit_model_3d gated 4 + NormalSearchCost 4).
+  Mutations 6/6 caught (the boundary one only after T1b; the three cavity checks overlap, any one alone survives). Level-1 code
+  review (opencode best-live): 5 minor, fixed in a9ca30e. Test files needing ReadVTK run only through Pkg.test or a scratch env.
+- **Result (196 steps, `:curved`, mesh_a): flips fix the through-surface slivers, not the inversions.** Steps with a tet through the
+  surface 123 -> 10; steps with an inverted element (14 points) 126 -> 114; thinnest ratio -0.689 -> -0.069; 40 flips (max 5/step),
+  up to 9 slivers left; ms median 139 -> 143, p95 198 -> 502. Inferred, not traced: most remaining inversions are the curved
+  surface mid-node kind (19 of 20 at steps 21/90/169 this morning).
+- **Gotcha: mesh_a and mesh_b's observed.msh are byte-identical**, so the "second Gmsh mesh" check ran the same mesh twice.
+  Not run: render_fill.jl / stl_fill.jl end to end, lp_untangle.jl (JuMP env).
+
+## 2026-12-10 (evening) — Remaining inversions with flips on are NOT the curved mid-nodes (Claude Code)
+
+- Owner: "Trace whether the remaining inversions come from the curved mid-nodes." `experiments/occlusion_fill/classify_inversions.jl`
+  (2d40bf4, local; `straightened` moved into trace_fold.jl): replay as the `--slivers=0.2`, `:curved`, mesh_a run; every element
+  inverted at the 14 points classed A corner tet inverted / B fixed by straightening its surface mid-nodes / C also its interior
+  mid-nodes / D none. CSV columns `element` = index at that step, `id` = original element (through elem_map; indices shift after flips).
+- 203 element-steps: A 187, B 8 (steps 83, 85, 169-171), C 7, D 1. Fixing every B clears 0 of the 114 steps.
+- **One element does it: original element 327** (no boundary face or edge, a corner on the surface): class C at step 83, corner tet
+  inverted from step 85 to the end (o·det -11 at 85, -251 at 89, -121 at 197). It is the only inverted element on 86 of the 114 steps.
+  Neither the flips (surface-face tets only) nor the interior remesh repairs it. 327 is also this morning's exception (step 90 in the
+  LP run, fixed there by straightening an interior mid-node). Not traced: what inverts its corners between steps 83 and 85.
+- **Element 327 traced** (`experiments/occlusion_fill/trace_element.jl`, eabc1ff, local; CSV in the session scratchpad trace_327/):
+  corner o·det per stage: step 83 start 165 -> fill 121 -> interior remesh 69 (the remesh moved interior corners 1868 0.90 mm, 1946
+  1.88 mm and made it inverted at the 14 points through mid 2524); step 84 fill 20 -> remesh 22; **step 85 fill -29** (surface corner
+  467 moves ~1.0 mm a step, the sphere's speed; reverting 467 alone makes the corner tet valid), remesh -11; step 86 -65. So it thins
+  over steps like the surface slivers, but only one corner is on the surface, so `improve_slivers!` (surface-face tets) never looks at it.
+  Afterwards (86, 90, 120) in bad set + unresolved; every Laplacian move of its interior corners (1868, 1946, 2012) is refused (327 is the
+  limiting element). A single-corner grid search (±6-7 mm, 1.4 mm steps) finds valid places 2-5 mm away at steps 86 and 120 (best
+  worst-of-elements +0.19..+0.27), at step 90 for 2012 (+0.14) but not 1868 (-0.20). Flips touched neighbours at steps 84 and 86, not 327.
+
+## 2026-12-10 (late) — Rev 5: flip trigger over every element by the corner mean ratio (Claude Code)
+
+- Owner: "consider all elements of the domain for the flip trigger"; "can't this be checked by the jacobian?"; "the jacobian should be
+  the only metric that measures the mesh quality" (rule now in CLAUDE.md); approved rev 5 ("yes").
+- occlusion-fill 2e90690 (local): `_slivers(X, IEN, o, threshold)` over every element on `_corner_quality` (the acceptance measure too),
+  worst first; `_best_move` already tried all 4 faces / 6 edges of an interior tet. thinning_replay.jl reports the corner mean ratio
+  (`--track=E1,E2`). Tests 141 in sliver_flips_test.jl (T15 interior sliver, T16 the 327 case, T17 trigger == `_corner_quality`;
+  T4 assertion and T11 fixture adjusted for the new measure); Pkg.test only the 9 known failures; 2 mutations caught. Level 1
+  (opencode best-live, second try; Spike's model drops out of `opencode models` now and then): PASS.
+- mesh_a at t = 0: lowest corner mean ratio 0.347, so nothing fires on the clean mesh (the min-height draft flagged 4).
+- **196 steps, :curved, mesh_a, --slivers=0.2: steps with an inverted element 114 -> 5** (element-steps A/B/C/D 187/8/7/1 -> 4/1/0/0);
+  flips 44 (max 4/step); slivers left max 2; ms median / p95 130 / 480. Element 327 flipped at step 84 (worst 0.81), never inverts.
+  Left: 1764 at step 87 (B), 2287 at steps 91-95 (A). Outputs: session scratchpad rev5_runs/. Not run: a second, different Gmsh mesh.
+
+## 2026-12-11: the two inversions left after rev 5, traced (no code change)
+
+`trace_element.jl` (eabc1ff), mesh_a, :curved, --slivers=0.2; logs in the session scratchpad trace_rem/. Both share interior corner 1946, next to surface nodes 463-467 (the 327 hot spot).
+- **1810 (index 1764, step 87, class B):** the fill bends its curved surface face over steps 84-87 (worst14 0.71 -> 0.14, corner fine). At step 87 the interior remesh moves 1946 by 2.4 mm for another element, and this one goes to -0.18 at the 14 points (corner 0.54). Cause: `interior_remesh.jl` accepts a move by the worst *corner-tet* quality of the ring, so it cannot see the curved inversion it makes. The next step's fill undoes it.
+- **2353 (index 2287, steps 91-95, class A):** the fill moves surface corners 463/466 (~0.6 mm/step), and the corner det J goes 56 -> 43 -> 20 -> -2.7 (steps 88-90). The surface then stops; the 14-point value flickers around 0 with interior mid-node 2142. The Laplacian move of 1946 worsens it (refused); a grid search finds positions 1.5 mm away (ring worst 0.17). The flips accept no move on steps 90-95 (why: not traced).
+- Options put to the owner (page a8a80eab #trace): (1) remesh acceptance by the 14 points / Bezier bound (Jacobian rule); (2) remesh optimises the node position (maximise ring worst ratio) instead of only the Laplacian point; (3) trace why the flips refuse 2353.
+
+## 2026-12-11 (later): Gmsh interior remesh built (uncommitted), second dough, graded-mesh trial
+
+- `retetrahedralize_interior!` (src/optimization/gmsh_interior.jl) + `volume_update!(...; remesh=:gmsh, gmsh_threshold=0.2)`,
+  shared `_replace_topology!` with the flips; test/gmsh_interior_test.jl 31/31; Pkg.test only the 9 known failures.
+  Not committed, no Level-1 review yet. Gmsh in-process 21 ms on mesh_a (TetGen 9 ms but slivers; same time at equal quality).
+  After a Gmsh error it finalize/initialize's Gmsh (conflicts with the `_GMSH_INITIALIZED` heap-corruption comment).
+- Second dough (dough_20112026.stl): SSD stl_dough_20112026/ (field.h5, mesh_a 4850 nodes, trajectory_d15 199 frames,
+  106 contact; defaults of make_indentor_run.py, 24 Nov parameters were not recorded). Inverted steps (none / flips /
+  gmsh): 24 Nov 126 / 5 / 29, 20 Nov 185 / 0 / 39. Gmsh leaves only class B (thin tets under curved faces).
+- Conform moves on the doughs: median 0.03 mm; the largest 5 % all within 2 mm of the table (the contact rim).
+- Graded mesh (4 mm surface -> 10 mm inside, >= 6.667 within 3 mm of the table; scratch template, scratchpad graded/):
+  1.5x nodes, worse everywhere: none 185 / 186, flips 24 / 88, gmsh 33 / 43, steps 2-3x slower; the first Gmsh remesh
+  grows the interior 1.5x whatever its size cap (sizes extend from the 4 mm surface). Dropped.
+- SOFA research report: smear-modules/reports/SOFA Framework fit for smearFEM.md (no replacement; contact baseline at most).

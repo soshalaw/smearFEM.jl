@@ -4,33 +4,57 @@
 # whose revert makes the element valid at all 14 points are its culprits. One line per bad element.
 #
 # usage: julia -O3 --threads=auto --project=<repo> trace_fold.jl <field.h5> <indentor_samples.csv>
-#        <trajectory.csv> <mesh_dir> <N|all> [matched|curved] [--slivers=D]
+#        <trajectory.csv> <mesh_dir> <N|all> [matched|curved] [--slivers=D] [--remesh=gmsh]
 # N = all: replays every step with the monitor on and prints one CSV row per step. --slivers=D: after every
 # `volume_update!` (not after raw step N of a single trace) `improve_slivers!` with threshold D; nodes and
-# elements then change between steps, and a single trace reports the mesh as step N - 1 left it.
+# elements then change between steps, and a single trace reports the mesh as step N - 1 left it. --remesh=gmsh:
+# `volume_update!(...; remesh=:gmsh)` in place of the monitor's smoothing, no `improve_slivers!` (columns remeshed,
+# remesh_ms, n_invalid_after: elements whose Bézier bound of det J is not above 0).
 include(joinpath(@__DIR__, "stl_fill.jl"))
 
 """
-    trace_step(mesh, field, steps, probe_samples, N; edges=:matched, slivers=nothing) -> NamedTuple
+    trace_step(mesh, field, steps, probe_samples, N; edges=:matched, slivers=nothing, remesh=:smooth)
+        -> NamedTuple
 
 Replays steps 2…N-1 of `steps` (`trajectory_steps`) with the monitor on (and `improve_slivers!` with threshold
-`slivers`, if given), then step N with the monitor off and no flips. Returns the
+`slivers`, if given; `remesh` as in `volume_update!`), then step N with the monitor off and no flips. Returns the
 mesh, its nodes before and after step N, and that step's raw `volume_update!` result `r`.
 """
-function trace_step(mesh, grid, steps, probe_samples, N::Int; edges::Symbol=:matched, slivers=nothing)
+function trace_step(mesh, grid, steps, probe_samples, N::Int; edges::Symbol=:matched, slivers=nothing,
+                    remesh::Symbol=:smooth)
     λ, μ = lame_parameters(1.0, 0.3)
     mdl = LinearElasticity(; mesh=deepcopy(mesh), λ, μ)
-    fill_step!(step; quality_threshold) =
+    fill_step!(step; quality_threshold, remesh=:smooth) =
         volume_update!(mdl, (; phi=step.phi, grid); gate=GATE, probe=(; probe_samples..., pose=step.probe_pose),
                        contact=step.contact == 1, match=MATCH, partial_patch=PARTIAL_PATCH, quality_threshold,
-                       edges)
+                       edges, remesh)
     for step in steps[2:N-1]
-        fill_step!(step; quality_threshold=QUALITY_FLOOR)
+        fill_step!(step; quality_threshold=QUALITY_FLOOR, remesh)
         isnothing(slivers) || improve_slivers!(mdl; threshold=slivers)
     end
     X_before = copy(mdl.mesh.NodeList)
     r = fill_step!(steps[N]; quality_threshold=nothing)
     return (; mesh=mdl.mesh, X_before, X_after=copy(mdl.mesh.NodeList), r, step=steps[N])
+end
+
+# The drivers' flags: `--slivers=D` -> D (or nothing), `--remesh=gmsh` -> :gmsh (else :smooth). The sliver flips
+# and the Gmsh remesh are alternatives.
+function flag_options(flags)
+    sliver_flag = filter(startswith("--slivers="), flags)
+    slivers = isempty(sliver_flag) ? nothing : parse(Float64, split(last(sliver_flag), "="; limit=2)[2])
+    remesh = "--remesh=gmsh" in flags ? :gmsh : :smooth
+    remesh == :gmsh && !isnothing(slivers) && error("--remesh=gmsh and --slivers=D are alternatives")
+    return slivers, remesh
+end
+
+# Per-node values `A` on the mesh after a Gmsh remesh (`node_map`: old node -> new, 0 dropped): the kept nodes'
+# columns where they went, NaN for the new nodes.
+function carry_kept(A, node_map, n_new)
+    B = fill(NaN, size(A, 1), n_new)
+    for (old, new) in enumerate(node_map)
+        new == 0 || (B[:, new] = A[:, old])
+    end
+    return B
 end
 
 # The worst mean ratio of element e at the 14 sample points `Gs`, as `_element_quality!` takes it.
@@ -125,52 +149,64 @@ function surface_flips(t)
 end
 
 """
-    replay_all(mesh, grid, steps, probe_samples; edges=:matched, slivers=nothing) -> Vector{NamedTuple}
+    replay_all(mesh, grid, steps, probe_samples; edges=:matched, slivers=nothing, remesh=:smooth)
+        -> Vector{NamedTuple}
 
 Replays steps 2…end with the monitor and the interior remesh on and, per step, what the monitor and the remesh did
 and what is inside out afterwards: elements at the 14 points (`inverted_14`) and at the quadrature points
 (`inverted_q`), the surface faces whose normal turned past 90° (`faces_flipped`) or 45° (`faces_turned`) in the
 step, and the smallest cosine. With `slivers` (a threshold) `improve_slivers!` follows each `volume_update!`;
 `ms` times both, `flips` and `slivers_left` are columns, and the element arrays are made again each step.
+With `remesh=:gmsh` the monitor is off and `volume_update!` re-tetrahedralises the interior when the worst mean
+ratio is below 0.2 (`remeshed`, `remesh_ms`); `n_invalid_after` counts the elements the Bézier bound of det J
+cannot certify, every step.
 """
-function replay_all(mesh, grid, steps, probe_samples; edges::Symbol=:matched, slivers=nothing)
+function replay_all(mesh, grid, steps, probe_samples; edges::Symbol=:matched, slivers=nothing,
+                    remesh::Symbol=:smooth)
     λ, μ = lame_parameters(1.0, 0.3)
     mdl = LinearElasticity(; mesh=deepcopy(mesh), λ, μ)
     Gq, Gs = get_volume_basis_functions(mdl.mesh)[2], smearFEM._tet2_jacobian_gradients()
     o = smearFEM._orientation(mdl.mesh.NodeList, mdl.mesh.IEN, Gq)
     rows = NamedTuple[]
+    # the first Gmsh call compiles: keep it out of the timed steps
+    remesh == :gmsh && retetrahedralize_interior!(LinearElasticity(; mesh=deepcopy(mdl.mesh), λ, μ))
     for n in 2:length(steps)
         step = steps[n]
         X_before = copy(mdl.mesh.NodeList)
         seconds = @elapsed begin
             r = volume_update!(mdl, (; phi=step.phi, grid); gate=GATE,
                                probe=(; probe_samples..., pose=step.probe_pose), contact=step.contact == 1,
-                               match=MATCH, partial_patch=PARTIAL_PATCH, quality_threshold=QUALITY_FLOOR, edges)
+                               match=MATCH, partial_patch=PARTIAL_PATCH, quality_threshold=QUALITY_FLOOR, edges,
+                               remesh)
             flips = isnothing(slivers) ? nothing : improve_slivers!(mdl; threshold=slivers)
         end
         isnothing(flips) || (X_before = smearFEM._remap_nodes(X_before, flips, mdl.mesh))
+        isnothing(r.topology) || (X_before = carry_kept(X_before, r.topology.node_map, mdl.mesh.nNodes))
         IEN = mdl.mesh.IEN
         q, qs = zeros(size(IEN, 2)), zeros(size(IEN, 2))
         smearFEM._element_quality!(q, qs, mdl.mesh.NodeList, IEN, Gq, Gs, o)
         faces = surface_flips((; mesh=mdl.mesh, X_before, X_after=mdl.mesh.NodeList))
-        push!(rows, (; step=n, contact=step.contact, monitor_bad=length(r.quality.bad),
-                     tripped=r.quality.tripped, remesh_rounds=isnothing(r.remesh) ? 0 : r.remesh.rounds,
+        push!(rows, (; step=n, contact=step.contact, monitor_bad=isnothing(r.quality) ? 0 : length(r.quality.bad),
+                     tripped=!isnothing(r.quality) && r.quality.tripped, remesh_rounds=isnothing(r.remesh) ? 0 : r.remesh.rounds,
                      unresolved=isnothing(r.remesh) ? 0 : length(r.remesh.unresolved),
                      inverted_14=count(!(>(0)), qs), inverted_q=count(!(>(0)), q), worst_14=minimum(qs),
                      faces_flipped=count(f -> f.min_cos < 0, faces), faces_turned=count(f -> f.min_cos < 0.7, faces),
                      min_cos=minimum(f.min_cos for f in faces),
                      flips=isnothing(flips) ? 0 : flips.flips,
-                     slivers_left=isnothing(flips) ? 0 : flips.slivers_left, ms=round(1000seconds, digits=1)))
+                     slivers_left=isnothing(flips) ? 0 : flips.slivers_left, remeshed=Int(!isnothing(r.topology)),
+                     remesh_ms=round(1000r.topology_seconds, digits=1),
+                     n_invalid_after=count(!(>(0)), smearFEM._bezier_ratios(mdl.mesh.NodeList, IEN, o)),
+                     ms=round(1000seconds, digits=1)))
     end
     return rows
 end
 
 function trace_main(args)
     flags, args = filter(startswith("--"), args), filter(!startswith("--"), args)
-    length(args) in (5, 6) && all(startswith("--slivers="), flags) ||
+    length(args) in (5, 6) && all(f -> startswith(f, "--slivers=") || f == "--remesh=gmsh", flags) ||
         error("usage: trace_fold.jl <field.h5> <indentor_samples.csv> <trajectory.csv> <mesh_dir> <N|all> " *
-              "[matched|curved] [--slivers=D]")
-    slivers = isempty(flags) ? nothing : parse(Float64, split(last(flags), "="; limit=2)[2])
+              "[matched|curved] [--slivers=D] [--remesh=gmsh]")
+    slivers, remesh = flag_options(flags)
     field_path, samples_path, trajectory_path, mesh_dir = args[1:4]
     if args[5] == "all"
         edges = Symbol(length(args) == 6 ? args[6] : "matched")
@@ -178,7 +214,7 @@ function trace_main(args)
         r = median(norm.(eachcol(probe_samples.points)))
         steps = trajectory_steps(field, read_trajectory(trajectory_path), r)
         mesh = read_saved_mesh(mesh_dir, field.phi, field.grid; elem_size=ELEM_SIZE)
-        rows = replay_all(mesh, field.grid, steps, probe_samples; edges, slivers)
+        rows = replay_all(mesh, field.grid, steps, probe_samples; edges, slivers, remesh)
         println(join(keys(rows[1]), ","))
         foreach(row -> println(join(values(row), ",")), rows)
         return
@@ -189,7 +225,7 @@ function trace_main(args)
     r = median(norm.(eachcol(probe_samples.points)))
     steps = trajectory_steps(field, read_trajectory(trajectory_path), r)
     mesh = read_saved_mesh(mesh_dir, field.phi, field.grid; elem_size=ELEM_SIZE)
-    t = trace_step(mesh, field.grid, steps, probe_samples, N; edges, slivers)
+    t = trace_step(mesh, field.grid, steps, probe_samples, N; edges, slivers, remesh)
     centre = t.step.probe_pose[1:3, 4]
     @info "step $N: sphere centre $(round.(centre, digits=2)), r $(round(r, digits=2)) mm, " *
           "contact $(t.step.contact), top of the dough z = $(round(maximum(t.X_before[3, :]), digits=2))"

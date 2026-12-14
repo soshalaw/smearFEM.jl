@@ -468,31 +468,49 @@ function _commit!(mdl::LinearElasticity, st::_FlipState, flips::Int, left::Int, 
     added = node_map_all[c.n_old + 1:end][c.keep[c.n_old + 1:end]]
     new_IEN = node_map_all[st.IEN]
     initial = _remap_nodes(mesh.initial_state, node_map, added, new_IEN)
+    x0 = isnothing(stick) || isempty(stick.x0) ? nothing : _remap_nodes(stick.x0, node_map, added, new_IEN)
+    quality = _replace_topology!(mdl, node_map, st.X[:, c.keep], new_IEN, initial, stick, x0, Gq, st.o)
+    return (; flips, slivers_left=left, node_map, added, quality, elem_map=st.origin)
+end
+
+"""
+    _replace_topology!(mdl, node_map, NodeList, IEN, initial_state, stick, stick_x0, Gq, o) -> (; q, qs)
+
+Writes a new Tet10 mesh over the model's: `NodeList` and `IEN` (new numbering), `initial_state` already on the
+new nodes, `node_map` (old node -> new, 0 dropped) for the boundary lists, the stick state (`stick_x0` already
+on the new nodes, or `nothing` to leave `stick` alone; held flags follow `node_map`, a new node is not held),
+and drops what is cached for the old mesh. `Gq`: the mesh's quadrature gradients, `o` its orientation.
+Returns the mean ratio of every new element at the quadrature points and at the 14 points.
+"""
+function _replace_topology!(mdl::LinearElasticity, node_map::AbstractVector{Int}, NodeList::Matrix{Float64},
+                            IEN::Matrix{Int}, initial_state::AbstractMatrix, stick,
+                            stick_x0::Union{Nothing,AbstractMatrix}, Gq, o::Float64)
+    mesh = mdl.mesh
     boundary_zero = any(iszero, node_map[vec(mesh.IEN_free)]) || any(iszero, node_map[vec(mesh.IEN_bottom)])
-    boundary_zero && error("improve_slivers! dropped a boundary node: a bug")
-    if !isnothing(stick) && !isempty(stick.x0)
-        held = falses(size(initial, 2))
+    boundary_zero && error("the new mesh dropped a boundary node: a bug")
+    if !isnothing(stick_x0)
+        held = falses(size(initial_state, 2))
         for (old, new) in enumerate(node_map)
             new == 0 || (held[new] = stick.held[old])
         end
-        stick.x0 = _remap_nodes(stick.x0, node_map, added, new_IEN)
+        stick.x0 = stick_x0
         stick.held = held
     end
-    mesh.NodeList = st.X[:, c.keep]
+    mesh.NodeList = NodeList
     mesh.IEN_free = node_map[mesh.IEN_free]
     mesh.IEN_bottom = node_map[mesh.IEN_bottom]
     mesh.free_nodes = node_map[mesh.free_nodes]
     mesh.bottom_nodes = node_map[mesh.bottom_nodes]
-    mesh.IEN = new_IEN
-    mesh.nNodes = size(mesh.NodeList, 2)
-    mesh.ne = size(new_IEN, 2)
+    mesh.IEN = IEN
+    mesh.nNodes = size(NodeList, 2)
+    mesh.ne = size(IEN, 2)
     mesh.ID = _dof_ids(3, mesh.nNodes)
-    mesh.initial_state = initial
+    mesh.initial_state = initial_state
     delete!(_VOLUME_SYSTEMS, mesh)
     delete!(_SQUEEZE_PLATES, mesh)
     _TOPOLOGY_CHANGED[mesh] = true
     Gs = _tet2_jacobian_gradients()
     q, qs = zeros(mesh.ne), zeros(mesh.ne)
-    _element_quality!(q, qs, mesh.NodeList, mesh.IEN, Gq, Gs, st.o)
-    return (; flips, slivers_left=left, node_map, added, quality=(; q, qs), elem_map=st.origin)
+    _element_quality!(q, qs, mesh.NodeList, mesh.IEN, Gq, Gs, o)
+    return (; q, qs)
 end

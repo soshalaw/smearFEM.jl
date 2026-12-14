@@ -395,8 +395,9 @@ end
 """
     volume_update!(mdl::LinearElasticity, field; gate, match, nodes, probe=nothing, contact=false,
                    partial_patch=10.0, interior=:elastic, β_table=0.0, quality_threshold=0.1,
-                   remesh_rounds=20, edges=:matched, curve_floor=0.1, stick=nothing)
-                   -> (; u, nodes, v, quality, remesh, curve, stick)
+                   remesh_rounds=20, edges=:matched, curve_floor=0.1, stick=nothing, remesh=:smooth,
+                   gmsh_threshold=0.2)
+                   -> (; u, nodes, v, quality, remesh, curve, stick, worst_ratio, topology, topology_seconds)
 
 Volume update of a window start with hole filling (owner's four steps, spec
 `claud_docs/specs/2026-12-01-occlusion-fill-design.md`): (1) each candidate node gets a visibility v from the
@@ -452,6 +453,11 @@ step 1, never the filled nodes.
   back where it was before contact. In step 1 a held node that no camera matches moves toward that place as
   far as the probe lets it, and is fixed there (v = 1) in place of a probe match; the probe's pose is used
   with `contact` on or off.
+- `remesh::Symbol`: `:smooth` (default) the monitor's interior smoothing above; `:gmsh` (owner, 2026-12-11) no
+  monitor: after the fill, when the worst signed mean ratio at the 14 points over all elements (Jacobian only)
+  is below `gmsh_threshold`, the interior is re-tetrahedralised by Gmsh (`retetrahedralize_interior!`, with
+  `stick`). Tet10 only. `u`, `nodes`, `v` and `curve` then describe the mesh as it came, and the mesh changes.
+- `gmsh_threshold::Real`: `[not decided]` `:gmsh`: the worst mean ratio below which the interior is remeshed.
 
 # Returns
 - `u::Matrix{Float64}`: Nodal displacements (3 × nNodes).
@@ -473,6 +479,9 @@ step 1, never the filled nodes.
   corner; a warning names them).
 - `stick`: `nothing` without `stick`, else `(; held, released, moved_max)`: the nodes held after the step, the
   nodes let go in it, and the rule's largest move in mm (0 when it moved none).
+- `worst_ratio`: `nothing` unless `remesh=:gmsh`, else the worst mean ratio at the 14 points after the fill.
+- `topology`: `nothing` unless `remesh=:gmsh` triggered, else `retetrahedralize_interior!`'s result.
+- `topology_seconds`: Time `retetrahedralize_interior!` took (0.0 when not triggered).
 """
 function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCost, match::NormalSearchCost,
                         nodes::AbstractVector{Int}=_free_surface_nodes(mdl.mesh), probe=nothing,
@@ -480,7 +489,14 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
                         interior::Symbol=:elastic, β_table::Real=0.0,
                         quality_threshold::Union{Nothing,Real}=0.1, remesh_rounds::Int=20,
                         edges::Symbol=:matched,
-                        curve_floor::Real=0.1, stick::Union{Nothing,StickState}=nothing)
+                        curve_floor::Real=0.1, stick::Union{Nothing,StickState}=nothing,
+                        remesh::Symbol=:smooth, gmsh_threshold::Real=0.2)
+    remesh in (:smooth, :gmsh) || throw(ArgumentError("remesh must be :smooth or :gmsh, got $remesh"))
+    remesh == :gmsh && size(mdl.mesh.IEN, 1) != 10 &&
+        throw(ArgumentError("remesh=:gmsh needs a Tet2 (10-node) mesh, this one has " *
+                            "$(size(mdl.mesh.IEN, 1))-node elements"))
+    # :gmsh checks after the fill, not in the monitor
+    remesh == :gmsh && (quality_threshold = nothing)
     interior in (:poisson, :elastic) ||
         throw(ArgumentError("interior must be :poisson or :elastic, got $interior"))
     isempty(nodes) && throw(ArgumentError("no candidate nodes"))
@@ -542,7 +558,8 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
     solve_interior = _interior_solver(mdl, nodes; interior, β_table)
     solve = edges == :matched ? solve_interior :
             _straight_inside(solve_interior, X, filter(p -> !haskey(chords, first(p)), all_edges))
-    Gq = !isnothing(quality_threshold) || edges == :curved ? get_volume_basis_functions(mesh)[2] : nothing
+    needs_gradients = !isnothing(quality_threshold) || edges == :curved || remesh == :gmsh
+    Gq = needs_gradients ? get_volume_basis_functions(mesh)[2] : nothing
     u = solve(u_surface)
 
     curve = nothing
@@ -572,10 +589,10 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
                  limit.skipped, limit.unresolved)
     end
     edges == :matched || (u = (X - X_mesh) + u)       # from the mesh as it came, 0 at every corner
-    quality = remesh = nothing
+    quality = smoothing = nothing
     if !isnothing(quality_threshold)
-        (; u, quality, remesh) = _monitor_and_remesh(mesh, X_mesh, u, Gq; threshold=quality_threshold,
-                                                     rounds=remesh_rounds)
+        monitored = _monitor_and_remesh(mesh, X_mesh, u, Gq; threshold=quality_threshold, rounds=remesh_rounds)
+        u, quality, smoothing = monitored.u, monitored.quality, monitored.remesh
     end
     mesh.NodeList = X_mesh + u      # a new array: callers may hold the old one
     stick_report = nothing
@@ -584,5 +601,17 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
         stick_report = (; _stick_update!(stick, nodes[matched], mesh.NodeList, seen, contact, probe_world)...,
                         moved_max=isempty(moves) ? 0.0 : maximum(norm, eachcol(moves)))
     end
-    return (; u, nodes, v, quality, remesh, curve, stick=stick_report)
+    worst_ratio = topology = nothing
+    topology_seconds = 0.0
+    if remesh == :gmsh
+        o = _orientation(X_mesh, mesh.IEN, Gq)
+        qs = zeros(mesh.ne)
+        _element_quality!(zeros(mesh.ne), qs, mesh.NodeList, mesh.IEN, Gq, _tet2_jacobian_gradients(), o)
+        worst_ratio = minimum(qs)
+        if worst_ratio < gmsh_threshold
+            topology_seconds = @elapsed topology = retetrahedralize_interior!(mdl; stick)
+        end
+    end
+    return (; u, nodes, v, quality, remesh=smoothing, curve, stick=stick_report, worst_ratio, topology,
+            topology_seconds)
 end
