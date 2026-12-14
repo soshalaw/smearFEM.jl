@@ -85,6 +85,7 @@ include("solver/volume_update.jl")
 include("fem/geometries.jl")   # after io/perception_link.jl: ObservedCylinder holds a PerceptionGrid
 include("solver/stokes_solver.jl")
 include("solver/squeeze_system.jl")
+include("solver/shape_sensitivity.jl")
 include("solver/stokes_setup.jl")
 include("solver/run_example.jl")
 

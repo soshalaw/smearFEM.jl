@@ -2,6 +2,7 @@ using smearFEM
 using Test
 using LinearAlgebra
 using SparseArrays
+using Random
 
 # Internals of the fixed-pattern solver behind `simulate` (src/solver/squeeze_system.jl).
 const SQ = smearFEM
@@ -422,6 +423,62 @@ const SQ = smearFEM
             @test all(isapprox(b[4][k], a[4][k]; rtol=1e-8) for k in eachindex(a[4]))
             @test all(isapprox(b[7][k], a[7][k]; rtol=1e-6, atol=1e-12) for k in eachindex(a[7]))
             @test b[10] ≈ a[10] rtol=1e-8
+        end
+
+        @testset "exact sensitivities over a whole run" begin
+            # (∂K/∂X · W) x, matrix-free, vs a central difference of the assembled matrix
+            for cparam in (F, Fs)
+                model, s = shear(cparam, "force")
+                cache_s = smearFEM.StokesBasisCache(model)
+                sys_s = SQ._squeeze_system(model, s)
+                X0 = copy(model.mesh_x.NodeList)
+                ztop, zbtm = maximum(X0[3, :]), minimum(X0[3, :])
+                W = randn(MersenneTwister(3), size(X0)...)
+                W[3, abs.(X0[3, :] .- ztop) .< 1e-9] .= 0.3        # the top stays flat, the bottom on the table
+                W[3, abs.(X0[3, :] .- zbtm) .< 1e-9] .= 0.0
+                xs = randn(MersenneTwister(4), size(sys_s.K, 1))
+                y = [zeros(size(sys_s.K, 1))]
+                SQ._assemble_squeeze_system!(sys_s, model, cache_s, η, β, βt)
+                SQ._shape_products!(y, sys_s, model, cache_s, [W], xs, η, β, βt, SQ.ShapeProductBuffers(sys_s, model, 1))
+                ε = 1e-5 / maximum(abs, W)
+                Kpm = map((1, -1)) do sgn
+                    model.mesh_x.NodeList = X0 + sgn * ε * W
+                    SQ._assemble_squeeze_system!(sys_s, model, cache_s, η, β, βt)
+                    copy(sys_s.K)
+                end
+                model.mesh_x.NodeList = X0
+                fdK = (Kpm[1] - Kpm[2]) * xs / (2ε)
+                @test norm(y[1] - fdK) <= 1e-7 * norm(fdK)
+            end
+            # whole-run sensitivities vs central differences of whole runs, force and mixed control
+            for (cparam, ctrl) in ((Fs, "force"), ([-0.5; 30000.0; -15000.0] .* ones(3, nsteps), ["velocity", "force", "force"]))
+                θ0 = [η, βt, β]
+                runθ(θ; kw...) = begin
+                    m, sc = def_problem(Cylinder(r, h), 6, θ[1], :Hex, 2, 3, :Hex, 1, 1, :Hex, 2, θ[3], cparam, ctrl,
+                                        "constant", sim_time, dt; GMESH_MESH=false, β_top=[θ[2]])
+                    simulate(m, sc, conditions; kw...)
+                end
+                ex = runθ(θ0)
+                fr = runθ(θ0; frozen_geometry=true)
+                for i in 1:3
+                    δ = 1e-4 * θ0[i]
+                    tp = copy(θ0); tp[i] += δ; tm = copy(θ0); tm[i] -= δ
+                    P = runθ(tp; sensitivities=false)[4]; M = runθ(tm; sensitivities=false)[4]
+                    for k in 2:(nsteps + 1)
+                        fdk = (P[k] - M[k]) / (2δ)
+                        @test norm(ex[7][k][:, :, i] - fdk) <= 1e-6 * norm(fdk)
+                    end
+                    @test fr[7][2][:, :, i] == ex[7][2][:, :, i]         # one step: the same
+                    fdN = (P[end] - M[end]) / (2δ)
+                    @test norm(fr[7][end][:, :, i] - fdN) > 1e-3 * norm(fdN)   # frozen is not exact later
+                end
+            end
+            # UMFPACK gives the same exact sensitivities
+            model, s = shear(Fs, "force")
+            a = simulate(model, s, conditions)
+            SQ._cached_squeeze_system(model, s).lu = SQ._Umfpack(nothing)
+            b = simulate(model, s, conditions)
+            @test all(isapprox(b[7][k], a[7][k]; rtol=1e-6, atol=1e-12) for k in eachindex(a[7]))
         end
 
         @testset "zero shear force = the old model on a symmetric mesh" begin

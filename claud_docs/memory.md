@@ -3686,3 +3686,19 @@ Scripts only (scratch, not kept):
   block (80×80×10, same stresses, 19 % strain): 1.3 / 4.0 / 0.4 %. Shape data identifies β_t weakly; plate sensitivities
   (already in the solve) would be needed for a fit with the measured plate pose. Write-up: Section 9.9 of the
   formulation document (force_controlled_shear.md, outside the repo).
+
+## 2026-12-14 (late) — exact sensitivities (owner: "Exact shape term"; "test this heavily I need a full report")
+
+- `simulate` adds ∂v/∂X·S each step by default: `src/solver/shape_sensitivity.jl` computes (∂K/∂X·W)x matrix-free
+  (volume: δdetJ = detJ trG, δ∇N = −Gᵀ∇N, δ∇v = −∇v G; slip faces: δ|t1×t2| only; top-plate rows −β_t∫s), threaded,
+  all parameters in one pass; then one `_lagged_solve!` per parameter on the step's factorization (own extrapolation
+  history). `frozen_geometry=true` = the old approximation, bit-identical to 86d9f04 (4 cases, all 10 outputs).
+- Checks: shape product vs central FD of assembled K 4.4e-10…2.5e-9; whole-run FD ≤ 1e-7 in 12 cases (hex and Gmsh tet,
+  force/velocity/mixed, tied/separate β, bulk viscosity, time-varying forces, 25 steps; frozen 0.7 %…40 %).
+- Timing (cloud container, 4 cores, ms/step, none/frozen/exact): hex squeeze 13.2/18.7/30.9, hex shear 46.9/80.9/105.1,
+  tet squeeze 11.0/16.7/28.1, tet shear 40.6/82.4/110.7.
+- Tests: squeeze_system 260 (new testset "exact sensitivities over a whole run"). Pkg.test 98422/98432: the known
+  Aqua(1), fit_model φ_s (4; now η 89, β 6043) and observed-mesh (4) failures, plus the Tet1 cap-area check once
+  (2639.9 < 2642.1; passed on a rerun: Gmsh run-to-run variation, no solver involved).
+- Assumes flat plates (global tangential directions); the curved indentor needs δP_t too.
+- Report: exact_sensitivities_report.{md,pdf} (outside the repo, /home/user in the cloud session).

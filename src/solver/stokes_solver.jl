@@ -769,6 +769,10 @@ for ParaView scenes, `ANIMATE` for GIFs of the deforming mesh.
   an `ArgumentError`.
 - `sensitivities::Bool`: Compute the parameter sensitivities. `false` skips their solve — for
   prediction only — and leaves `gradList_3d` holding only its initial entry.
+- `frozen_geometry::Bool`: `false` (default) gives the exact sensitivities of the node positions:
+  each step also accounts for the velocity changing because the parameters changed the shape
+  (one extra solve per parameter and step). `true` drops that term, as paper 1 did: exact after
+  the first step only; under shear it is off by ~10 % after 1 s.
 
 # Returns
 - `output::Vector{Float64}`: Top-plate displacement per time step.
@@ -787,7 +791,8 @@ for ParaView scenes, `ANIMATE` for GIFs of the deforming mesh.
   the first row equals `output`, the others are zero without shear.
 """
 function simulate(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
-                  μu_btm::Real=0.0, μu_side::Real=0.0, sensitivities::Bool=true)
+                  μu_btm::Real=0.0, μu_side::Real=0.0, sensitivities::Bool=true,
+                  frozen_geometry::Bool=false)
 
     reset_model!(mdl)
 
@@ -886,6 +891,16 @@ function simulate(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
     dsoldη = zeros(Float64, n)
     dsoldη_v = zeros(Float64, n)
     dsoldβ = [zeros(Float64, n) for _ in 1:nβ]
+    # Exact sensitivities (default): the velocity also changes because the parameters changed the
+    # shape, K ∂x/∂X·S = -(∂K/∂X·S) x with S = dX/dθ so far (shape_sensitivity.jl). One solve per
+    # parameter and step; `frozen_geometry=true` drops it (paper 1's approximation).
+    geometric = sensitivities && !frozen_geometry
+    nθ = 1 + nβ
+    shape_bufs = geometric ? ShapeProductBuffers(sys, mdl, nθ) : nothing
+    rhs_g = [zeros(Float64, n) for _ in 1:nθ]
+    geo_sol = [zeros(Float64, n) for _ in 1:nθ]
+    g_hist = [[zeros(Float64, n) for _ in 1:4] for _ in 1:nθ]
+    n_ghist = 0
     dvdη = zeros(Float64, size(sys.node_dofs))
     dvdβ = zeros(Float64, size(sys.node_dofs))
     # z's velocity part scales as η^(a-1) and its pressure as η^a, w = ∂z/∂β one power of η
@@ -977,6 +992,22 @@ function simulate(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
                 dsoldη .+= dsoldη_v
             else
                 _dsol_dη!(dsoldη, grp_sol[g1], grp_dβ[g1], βs, η_t, prange, g1 == 2)
+            end
+            if geometric && iter > 1          # S = 0 before the first step
+                Ws = [dNodeList_dη, dNodeList_dβ...]
+                _shape_products!(rhs_g, sys, mdl, cache, Ws, sol, η_t, β_t, tied_β ? β_t : βtop_t, shape_bufs)
+                for j in 1:nθ
+                    rhs_g[j] .*= -1
+                    rhs_g[j][prescribed] .= 0.0
+                    _extrapolate!(geo_sol[j], g_hist[j], min(n_ghist, 4))
+                    _lagged_solve!(sys, geo_sol[j], rhs_g[j])
+                    _push_history!(g_hist[j], geo_sol[j])
+                end
+                n_ghist += 1
+                dsoldη .+= geo_sol[1]
+                for b in 1:nβ
+                    dsoldβ[b] .+= geo_sol[1 + b]
+                end
             end
 
             _nodal_velocity!(dvdη, dsoldη, sys)

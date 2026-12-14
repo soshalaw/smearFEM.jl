@@ -30,6 +30,11 @@ tangentially; bit-identical outputs). `simulate` returns a 10th output `plate` (
 (slip-traction plate rows, symmetric). Tests: `test/squeeze_system_test.jl` 140. The Hex2 surface
 quadrature (2×2 on 9 nodes) leaves the slip mass matrices singular: see memory.md 2026-12-14.
 `fit_model` does not take β_top yet.
+**Exact sensitivities (2026-12-14, owner's "Exact shape term"):** `simulate` now adds the geometric term ∂v/∂X·S
+each step (`src/solver/shape_sensitivity.jl`: matrix-free (∂K/∂X·W)x, threaded, one extra solve per parameter on the
+reused factorization), so dX/dθ equals whole-run finite differences to ~1e-7 at every step (frozen was off by up to 40 %
+for β_top under shear). `simulate(...; frozen_geometry=true)` is the old approximation, bit-identical to 86d9f04.
+The top plate's tangential directions are global (flat plate): the shape term does not move P_t with a tilted top face.
 The 3D GIFs of `simulate` (`3D_grid`, `surface3D_grid`) draw the top plate as a translucent slab (`plate_frames`, exported; it follows `plate`, not the fluid's top nodes, which trail it under slip)
 and the fixed bottom plate under the specimen (`bottom_plate_frame`, exported, same size). `animate_fields(...; plate)` takes one or a vector.
 
@@ -721,7 +726,7 @@ How `simulate` solves now:
   (`_lagged_solve!`): cubic extrapolation in time (history kept at unit viscosity), iterative
   refinement against the reused factorization to STATE_TOL 1e-9 / SENS_TOL 1e-8. ∂/∂η comes
   from ∂/∂β by homogeneity (η∂x/∂η + β∂x/∂β = −[u;0] force, [0;p;0] velocity). Sensitivities
-  remain the frozen-geometry approximation the old code used (exact at step 1 only).
+  were the frozen-geometry approximation (exact at step 1 only) until 2026-12-14; now exact by default (see the shear section).
 - Refactorization: step 1 of every call (results never depend on earlier calls); Pardiso again
   at the start of the step after one shows staleness (`_stale`, ρ > 0.05); UMFPACK only after
   > 5 rounds. `simulate(...; sensitivities=false)` for prediction only.
