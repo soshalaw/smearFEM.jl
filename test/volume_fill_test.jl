@@ -750,6 +750,22 @@ end
                 @test all(==(1.0), r.scale[[12, 13, 14]]) && r.scale[9] < 1
             end
 
+            @testset "S6 curve_floor=nothing: the limiter is not called" begin
+                c = volume_update!(model(), dent; gate=wide, match=wide_match, edges=:curved)
+                @test !isempty(c.curve.acted)                      # on this dent it acts
+                explicit = volume_update!(model(), dent; gate=wide, match=wide_match, edges=:curved,
+                                          curve_floor=0.1)
+                @test explicit.u == c.u && explicit.curve.scale == c.curve.scale
+                off = volume_update!(model(), dent; gate=wide, match=wide_match, edges=:curved,
+                                     curve_floor=nothing)
+                @test isempty(off.curve.acted) && all(==(1.0), off.curve.scale)
+                @test off.curve.rounds == 0 && off.curve.flattened == 0 && isempty(off.curve.unresolved)
+                # the asked offsets are the same; the limiter only scaled them
+                @test off.curve.offsets == c.curve.offsets
+                @test off.u ≈ c.u + c.curve.offsets .* (1 .- c.curve.scale') atol = 1e-12
+                @test norm(off.u - c.u) > 1e-4                     # so it did change the result
+            end
+
             @testset "step 2 moves no corner; the inside mid-nodes follow the curving" begin
                 c = volume_update!(model(), dent; gate=wide, match=wide_match, edges=:curved)
                 curving = c.curve.offsets .* c.curve.scale'

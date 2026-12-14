@@ -24,4 +24,5 @@ using Aqua
     include("write_scene_test.jl")
     include("sliver_flips_test.jl")
     include("gmsh_interior_test.jl")
+    include("interior_stiffening_test.jl")
 end

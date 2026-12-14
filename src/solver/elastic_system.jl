@@ -193,13 +193,16 @@ function _element_matrices!(KK, KL, coords::Matrix{Float64}, dN::Array{Float64,3
 end
 
 """
-    _assemble!(sys::ElasticSystem, X::Matrix{Float64}, IEN::Matrix{Int}, λ, μ, β; sensitivities=false)
+    _assemble!(sys::ElasticSystem, X::Matrix{Float64}, IEN::Matrix{Int}, λ, μ, β; sensitivities=false,
+               elem_scale=nothing)
 
 Fill `sys.K = μA + λL + βb` and `sys.dKdβ = b` at the geometry `X`, and with `sensitivities`
-also `sys.nz_L = L`.
+also `sys.nz_L = L`. With `elem_scale` (one factor per element) element e's `μA + λL` and `L` are
+multiplied by `elem_scale[e]` (the volume fill's stiffening of poor elements); the slip term `βb` is not.
+`nothing` leaves the matrices exactly as without the keyword.
 """
 function _assemble!(sys::ElasticSystem, X::Matrix{Float64}, IEN::Matrix{Int}, λ::Real, μ::Real, β::Real;
-                    sensitivities::Bool=false)
+                    sensitivities::Bool=false, elem_scale::Union{Nothing,Vector{Float64}}=nothing)
     ΔN_gp, wpoints = sys.cache.ΔN, sys.cache.w
     nN, ne = size(IEN)
     ngp = length(wpoints)
@@ -212,6 +215,10 @@ function _assemble!(sys::ElasticSystem, X::Matrix{Float64}, IEN::Matrix{Int}, λ
         Threads.@spawn for e in chunk
             _element_matrices!(view(sys.Ke, :, e), view(sys.Ke_L, :, e), coords, dN, wdN, e,
                                X, IEN, ΔN_gp, wpoints, Float64(λ), Float64(μ))
+            if !isnothing(elem_scale)
+                rmul!(view(sys.Ke, :, e), elem_scale[e])
+                rmul!(view(sys.Ke_L, :, e), elem_scale[e])
+            end
         end
     end
 

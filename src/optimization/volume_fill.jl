@@ -319,16 +319,17 @@ function _probe_in_world(probe)
 end
 
 """
-    _interior_solver(mdl, nodes; interior, β_table) -> solve
+    _interior_solver(mdl, nodes; interior, β_table, χ=0.0, measure=:shape) -> solve
 
 Step 4 as a function: `solve(U)` returns the displacement of every node (3 × nNodes) with the candidates
 `nodes` displaced by `U` (3 × length(nodes)) exactly and the table nodes' u_z = 0 (the table wins over the
 fill at the rim), the interior following at the mesh's current nodes, which it does not move. `:elastic` is
 the pseudo-elastic solve of `volume_update!(mdl, nodes, normals, d)` with every candidate fully prescribed,
 factorized here once, so each call costs one solve; `:poisson` solves Laplace's equation per component at
-every call.
+every call. `χ > 0` stiffens the elastic solve by element quality (`_stiffening_scale`, `measure`).
 """
-function _interior_solver(mdl::LinearElasticity, nodes::AbstractVector{Int}; interior::Symbol, β_table::Real)
+function _interior_solver(mdl::LinearElasticity, nodes::AbstractVector{Int}; interior::Symbol, β_table::Real,
+                          χ::Real=0.0, measure::Symbol=:shape)
     mesh = mdl.mesh
     nN::Int = mesh.nNodes
     X::Matrix{Float64} = mesh.NodeList
@@ -343,7 +344,7 @@ function _interior_solver(mdl::LinearElasticity, nodes::AbstractVector{Int}; int
         return u
     end
     interior == :poisson && return U -> _laplace_extend(mesh, X, prescribed(U), fixed)
-    ps = _prescribed_system(mdl, vec(fixed); β_table)
+    ps = _prescribed_system(mdl, vec(fixed); β_table, χ, measure)
     return U -> reshape(_solve_prescribed(ps, vec(prescribed(U))[ps.P]), 3, nN)
 end
 
@@ -393,10 +394,42 @@ function _element_quality!(q::AbstractVector{Float64}, qs::Union{Nothing,Abstrac
 end
 
 """
+    _stiffening_scale(X, IEN, G14, χ; cap=1e4, measure=:shape) -> Vector{Float64}
+
+Each element's stiffness factor `clamp(r^(-χ), 1, cap)` for the volume fill's interior solve: an element that
+is already poor is stiffened, so the healthy ones absorb the motion. `r` is a size-free quality at the 14
+sample points `G14` (`_tet2_jacobian_gradients`), 1 or more for a good element: `:shape` the worst signed mean
+ratio 3 det(J)^(2/3) / ‖J‖²_F over the points (the trigger's measure; unmoved by a uniform scaling or a
+uniform volume change), `:global` the smallest det J of the element over the median of the positive ones
+(Stein 2004; depends on size). `r <= 0` or not finite (inverted, flat, NaN) gives `cap`. Never below 1, never
+NaN. `χ = 0` gives ones; with `:global` and no positive det J anywhere, ones and a warning.
+"""
+function _stiffening_scale(X::AbstractMatrix{Float64}, IEN::AbstractMatrix{Int}, G14::Vector{Matrix{Float64}},
+                           χ::Real; cap::Real=1e4, measure::Symbol=:shape)
+    ne = size(IEN, 2)
+    χ == 0 && return ones(ne)
+    o = _orientation(X, IEN, G14)
+    if measure == :shape
+        r = _element_quality!(zeros(ne), nothing, X, IEN, G14, G14, o)
+    elseif measure == :global
+        jmin = [minimum(G -> o * _jacobian_det_norm(X, IEN, e, G)[1], G14) for e in 1:ne]
+        positive = filter(>(0), jmin)
+        if isempty(positive)
+            @warn "stiffen_measure=:global: no element has a positive Jacobian, so nothing is stiffened"
+            return ones(ne)
+        end
+        r = jmin ./ median(positive)
+    else
+        throw(ArgumentError("measure must be :shape or :global, got $measure"))
+    end
+    return [isfinite(re) && re > 0 ? clamp(re^(-χ), 1.0, Float64(cap)) : Float64(cap) for re in r]
+end
+
+"""
     volume_update!(mdl::LinearElasticity, field; gate, match, nodes, probe=nothing, contact=false,
                    partial_patch=10.0, interior=:elastic, β_table=0.0, quality_threshold=0.1,
                    remesh_rounds=20, edges=:matched, curve_floor=0.1, stick=nothing, remesh=:smooth,
-                   gmsh_threshold=0.2)
+                   gmsh_threshold=0.2, stiffen=0.0, stiffen_measure=:shape)
                    -> (; u, nodes, v, quality, remesh, curve, stick, worst_ratio, topology, topology_seconds)
 
 Volume update of a window start with hole filling (owner's four steps, spec
@@ -446,8 +479,9 @@ step 1, never the filled nodes.
   came), the inside mid-nodes follow by step 1's interior solve with every corner then put back, and the
   curving is limited so that no element is inside out anywhere (`_limit_curving`). Needs every candidate
   mid-node's corners among the candidates, else an `ArgumentError`.
-- `curve_floor::Real`: `[not decided]` `:curved`: the limiter's floor on an element's smallest Bézier
-  coefficient of det J over its corner tet's det J, in (0, 1) (a straight element's is 1, up to rounding).
+- `curve_floor`: `[not decided]` `:curved`: the limiter's floor on an element's smallest Bézier
+  coefficient of det J over its corner tet's det J, in (0, 1) (a straight element's is 1, up to rounding);
+  `nothing` turns the limiter off (`curve.acted` empty, `curve.scale` all 1).
 - `stick`: `nothing` (default: no sticking) or a [`StickState`](@ref) kept by the caller from step to step:
   the owner's sticking rule (2026-12-03), the dough the probe touched sticks to it on the way out until it is
   back where it was before contact. In step 1 a held node that no camera matches moves toward that place as
@@ -458,6 +492,11 @@ step 1, never the filled nodes.
   is below `gmsh_threshold`, the interior is re-tetrahedralised by Gmsh (`retetrahedralize_interior!`, with
   `stick`). Tet10 only. `u`, `nodes`, `v` and `curve` then describe the mesh as it came, and the mesh changes.
 - `gmsh_threshold::Real`: `[not decided]` `:gmsh`: the worst mean ratio below which the interior is remeshed.
+- `stiffen::Real`: `[not decided]` χ ≥ 0, the exponent of the interior solve's quality stiffening: element e's
+  stiffness is multiplied by `clamp(r_e^(-χ), 1, 1e4)` (`_stiffening_scale`), computed at the step's start
+  nodes. 0 is today's solve. `interior=:elastic` and Tet10 meshes only.
+- `stiffen_measure::Symbol`: `[not decided]` `r_e` of the stiffening: `:shape` (default) the element's worst mean
+  ratio at the 14 points, `:global` its smallest det J over the median of the positive ones.
 
 # Returns
 - `u::Matrix{Float64}`: Nodal displacements (3 × nNodes).
@@ -489,8 +528,9 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
                         interior::Symbol=:elastic, β_table::Real=0.0,
                         quality_threshold::Union{Nothing,Real}=0.1, remesh_rounds::Int=20,
                         edges::Symbol=:matched,
-                        curve_floor::Real=0.1, stick::Union{Nothing,StickState}=nothing,
-                        remesh::Symbol=:smooth, gmsh_threshold::Real=0.2)
+                        curve_floor::Union{Nothing,Real}=0.1, stick::Union{Nothing,StickState}=nothing,
+                        remesh::Symbol=:smooth, gmsh_threshold::Real=0.2, stiffen::Real=0.0,
+                        stiffen_measure::Symbol=:shape)
     remesh in (:smooth, :gmsh) || throw(ArgumentError("remesh must be :smooth or :gmsh, got $remesh"))
     remesh == :gmsh && size(mdl.mesh.IEN, 1) != 10 &&
         throw(ArgumentError("remesh=:gmsh needs a Tet2 (10-node) mesh, this one has " *
@@ -507,8 +547,16 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
     edges != :matched && size(mesh.IEN, 1) != 10 &&
         throw(ArgumentError("edges=:$edges needs a Tet2 (10-node) mesh, this one has " *
                             "$(size(mesh.IEN, 1))-node elements"))
-    edges == :curved && !(0 < curve_floor < 1) &&
+    edges == :curved && !isnothing(curve_floor) && !(0 < curve_floor < 1) &&
         throw(ArgumentError("curve_floor must be in (0, 1), got $curve_floor"))
+    stiffen >= 0 || throw(ArgumentError("stiffen must not be negative, got $stiffen"))
+    stiffen_measure in (:shape, :global) ||
+        throw(ArgumentError("stiffen_measure must be :shape or :global, got $stiffen_measure"))
+    stiffen > 0 && interior != :elastic &&
+        throw(ArgumentError("stiffen > 0 needs interior=:elastic, got $interior"))
+    stiffen > 0 && size(mesh.IEN, 1) != 10 &&
+        throw(ArgumentError("stiffen > 0 needs a Tet2 (10-node) mesh, this one has " *
+                            "$(size(mesh.IEN, 1))-node elements"))
     if !isnothing(quality_threshold)
         size(mesh.IEN, 1) == 10 ||
             throw(ArgumentError("the quality monitor needs a Tet2 (10-node) mesh, this one has " *
@@ -555,12 +603,14 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
         _on_chords!(u_surface, ones(length(nodes)), X, chords, Dict(a => k for (k, a) in enumerate(nodes)))
     end
 
-    solve_interior = _interior_solver(mdl, nodes; interior, β_table)
+    solve_interior = _interior_solver(mdl, nodes; interior, β_table, χ=stiffen, measure=stiffen_measure)
     solve = edges == :matched ? solve_interior :
             _straight_inside(solve_interior, X, filter(p -> !haskey(chords, first(p)), all_edges))
     needs_gradients = !isnothing(quality_threshold) || edges == :curved || remesh == :gmsh
     Gq = needs_gradients ? get_volume_basis_functions(mesh)[2] : nothing
     u = solve(u_surface)
+    # the refinement reads a NaN residual as converged
+    all(isfinite, u) || error("the interior solve returned a non-finite displacement")
 
     curve = nothing
     if edges == :curved
@@ -580,7 +630,10 @@ function volume_update!(mdl::LinearElasticity, field; gate::GatedClosestPointCos
         U[:, indexin(mids, nodes)] = Δ
         offsets = solve_interior(U)
         offsets[:, unique(vec(mesh.IEN[1:4, :]))] .= 0.0
-        limit = _limit_curving(Y, offsets, mesh.IEN, _orientation(X, mesh.IEN, Gq); floor=curve_floor,
+        all(isfinite, offsets) || error("the interior solve returned a non-finite displacement")
+        limit = isnothing(curve_floor) ?
+                (; scale=ones(nN), acted=Int[], rounds=0, flattened=0, skipped=Int[], unresolved=Int[]) :
+                _limit_curving(Y, offsets, mesh.IEN, _orientation(X, mesh.IEN, Gq); floor=curve_floor,
                                rounds=_CURVE_ROUNDS)
         isempty(limit.unresolved) ||
             @warn "edges=:curved: elements below curve_floor with straight edges" elements=limit.unresolved

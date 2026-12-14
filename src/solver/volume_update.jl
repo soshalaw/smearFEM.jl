@@ -207,18 +207,22 @@ struct _PrescribedSystem
 end
 
 """
-    _prescribed_system(mdl, fixed; β_table=0.0) -> _PrescribedSystem
+    _prescribed_system(mdl, fixed; β_table=0.0, χ=0.0, measure=:shape) -> _PrescribedSystem
 
 Assemble the stiffness at the mesh's current nodes (table slip `β_table`, kPa/mm) and factorize it with the
 unknowns where `fixed` (length 3nNodes, unknown 3(a−1)+i = component i of node a) is true turned into identity
 rows. Unlike the 4-argument `volume_update!`, nodes are not rotated: every constraint here is a component.
+With `χ > 0` each element's stiffness is multiplied by `_stiffening_scale(...; measure)` at these nodes
+(Tet10 meshes only); `χ = 0` is the plain solve.
 """
-function _prescribed_system(mdl::LinearElasticity, fixed::AbstractVector{Bool}; β_table::Real=0.0)
+function _prescribed_system(mdl::LinearElasticity, fixed::AbstractVector{Bool}; β_table::Real=0.0,
+                            χ::Real=0.0, measure::Symbol=:shape)
     mesh = mdl.mesh
     X::Matrix{Float64} = mesh.NodeList
     vs = _cached_volume_system(mesh)
     sys, K = vs.sys, vs.sys.K
-    _assemble!(sys, X, mesh.IEN, mdl.λ, mdl.μ, β_table)
+    elem_scale = χ > 0 ? _stiffening_scale(X, mesh.IEN, _tet2_jacobian_gradients(), χ; measure) : nothing
+    _assemble!(sys, X, mesh.IEN, mdl.λ, mdl.μ, β_table; elem_scale)
     P = findall(fixed)
     KP = K[:, P]
     for c in P, p in K.colptr[c]:(K.colptr[c+1] - 1)
