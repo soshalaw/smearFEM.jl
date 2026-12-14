@@ -3646,3 +3646,13 @@ Same day, owner: "plot the bottom plate as well". `bottom_plate_frame(X0, bottom
 (exported): a fixed slab whose upper face is the specimen's bottom face, sized as the top plate; the slabs
 carry `below` (top false, bottom true). `animate_fields`/`_animate_3d` take one plate or a vector; `simulate`
 passes both.
+
+Same day, owner: "add the plates to the 2D projection GIFs too". `project_contours(...; plate=nothing)`: with
+ANIMATE it projects both slabs (`_slab_corners`, `back_project` as the contours, `_hull_2d` silhouette + the
+12 edges) per view and frame and `_animate_2d(...; plates_2d)` draws them behind the points. Without `plate`
+the top plate follows the top face's height (exact without shear); `write_sim_data` passes simulate's `plate`.
+**Forward run with shear (owner asked to see it):** cylinder r 25 h 40, Hex2, η 100, β_b 100, β_t 20, Fn −9.5 N,
+Fx 30 N, Fy −15 N, 1 s in 10 steps: plate z −0.827 mm, x 8.82, y −4.41; top face trails the plate by ~0.8/0.4 mm
+(slip); bottom face 0.18 mm in x; volume +0.10 %. Squeeze alone with the same slip: z −0.544 mm. Step 1 is identical
+with and without shear (−0.05512 mm: decoupled on the symmetric start, M_t â_n = 0); later steps sink up to 2× faster
+as the column tilts: coupling through the geometry only.

@@ -61,12 +61,14 @@ Function to animate the fields as a gif
 - `q::Vector{Float64}`: y coordinates of the extracted convex hull
 - `plate`: plates to draw in the 3D animations: one from `plate_frames` or `bottom_plate_frame`, or a
   vector of them; `nothing` draws none.
+- `plates_2d`: plates to draw in the 2D animations, projected per view and frame (`project_contours`
+  builds them); `nothing` draws none.
 """
 function animate_fields(; filepath::String="None", Nodes=nothing, SurfaceNodes3D=nothing, IEN=nothing,
                         sim_border_nodes_2d=nothing, obs_border_nodes_2d=nothing, sim_pts_2d=nothing,
                         p=nothing, q=nothing, pObs=nothing, qObs=nothing, pgt=nothing, qgt=nothing,
                         cam_pose::Union{Nothing,Vector{Float64}}=nothing, h::Union{Nothing,Float64}=nothing,
-                        plate=nothing)
+                        plate=nothing, plates_2d=nothing)
     set_file(filepath)
     if isnothing(Nodes) && isnothing(sim_pts_2d) && isnothing(sim_border_nodes_2d) && isnothing(IEN) &&
        isnothing(p) && isnothing(q) && isnothing(pObs) && isnothing(qObs)
@@ -74,7 +76,8 @@ function animate_fields(; filepath::String="None", Nodes=nothing, SurfaceNodes3D
     elseif isnothing(Nodes) && isnothing(SurfaceNodes3D)
         _animate_2d(border_nodes_2d=sim_border_nodes_2d, sim_pts_2d=sim_pts_2d,
                     obs_border_nodes_2d=obs_border_nodes_2d,
-                    p=p, q=q, pObs=pObs, qObs=qObs, pgt=pgt, qgt=qgt, filepath=filepath)
+                    p=p, q=q, pObs=pObs, qObs=qObs, pgt=pgt, qgt=qgt, filepath=filepath,
+                    plates_2d=plates_2d)
         return
     elseif isnothing(sim_pts_2d) && isnothing(sim_border_nodes_2d) && isnothing(p) && isnothing(q)
         _animate_3d(fields=Nodes, IEN=IEN, filepath=filepath, cam_pose=cam_pose, height=h, plate=plate)
@@ -87,7 +90,8 @@ function animate_fields(; filepath::String="None", Nodes=nothing, SurfaceNodes3D
         end
         _animate_2d(border_nodes_2d=sim_border_nodes_2d, sim_pts_2d=sim_pts_2d,
                     obs_border_nodes_2d=obs_border_nodes_2d,
-                    p=p, q=q, pObs=pObs, qObs=qObs, pgt=pgt, qgt=qgt, filepath=filepath)
+                    p=p, q=q, pObs=pObs, qObs=qObs, pgt=pgt, qgt=qgt, filepath=filepath,
+                    plates_2d=plates_2d)
     end
 end 
 
@@ -104,7 +108,7 @@ Function to animate the 2D fields as a gif
 """
 function _animate_2d(; border_nodes_2d=nothing, sim_pts_2d=nothing, obs_border_nodes_2d=nothing,
                      p=nothing, q=nothing, pObs=nothing, qObs=nothing, pgt=nothing, qgt=nothing,
-                     filepath="images/2D_grid.gif")
+                     filepath="images/2D_grid.gif", plates_2d=nothing)
 
     if isnothing(border_nodes_2d) && isnothing(sim_pts_2d) && isnothing(p) && isnothing(pObs)
         throw(AssertionError("No fields provided"))
@@ -144,6 +148,13 @@ function _animate_2d(; border_nodes_2d=nothing, sim_pts_2d=nothing, obs_border_n
 
             animation = @animate for i in 1:sz
                 plt = set_plot(12, frame=true, bottom_margin=0mm)
+                if !isnothing(plates_2d)
+                    for (outline, edges) in plates_2d[a][min(i, length(plates_2d[a]))]
+                        Plots.plot!(plt, Plots.Shape(outline[1, :], outline[2, :]); fillcolor=:slategray,
+                                    fillalpha=0.35, linecolor=:dimgray, lw=1.5, label="")
+                        Plots.plot!(plt, edges[1, :], edges[2, :]; color=:dimgray, lw=1, label="")
+                    end
+                end
                 if !isnothing(pObs) && !isnothing(p) && !isnothing(pgt)
                     Plots.plot!(plt, p[i],q[i], labels=L"\mathrm{Lagrange basis}",
                                 aspect_ratio=:equal, dpi=:400, lw=2, color=:darkorange)
@@ -299,6 +310,39 @@ end
 # z range of a plate slab: above its centre (top plate) or below it (bottom plate)
 _slab_z(plate, c) = get(plate, :below, false) ? (c[3] - plate.thickness, c[3]) :
                                                  (c[3], c[3] + plate.thickness)
+
+# The slab's 8 corners at frame i (3 × 8: lower face, then upper face, each counter-clockwise).
+function _slab_corners(plate, i::Int)
+    c = plate.centres[min(i, length(plate.centres))]
+    a = plate.half
+    z0, z1 = _slab_z(plate, c)
+    sq = ((-1, -1), (1, -1), (1, 1), (-1, 1))
+    return reduce(hcat, [[c[1] + a * p[1], c[2] + a * p[2], z] for z in (z0, z1) for p in sq])
+end
+
+const _SLAB_EDGES = ((1, 2), (2, 3), (3, 4), (4, 1), (5, 6), (6, 7), (7, 8), (8, 5), (1, 5), (2, 6), (3, 7), (4, 8))
+
+# Closed convex hull of 2D points (2 × n), by the monotone chain: a projected box is convex, so its
+# hull is its silhouette.
+function _hull_2d(P::AbstractMatrix)
+    pts = sort([(P[1, j], P[2, j]) for j in axes(P, 2)])
+    cross(o, a, b) = (a[1] - o[1]) * (b[2] - o[2]) - (a[2] - o[2]) * (b[1] - o[1])
+    chain(seq) = foldl(seq; init=Tuple{Float64,Float64}[]) do h, p
+        while length(h) >= 2 && cross(h[end-1], h[end], p) <= 0
+            pop!(h)
+        end
+        push!(h, p)
+    end
+    lower, upper = chain(pts), chain(reverse(pts))
+    hull = [lower[1:end-1]; upper[1:end-1]; lower[1:1]]
+    return [first.(hull) last.(hull)]'
+end
+
+# A projected slab: its silhouette and its 12 edges as one NaN-separated path, from its 2D corners.
+function _slab_2d(P::AbstractMatrix)
+    edges = reduce(hcat, [[P[:, a] P[:, b] [NaN, NaN]] for (a, b) in _SLAB_EDGES])
+    return (_hull_2d(P), edges)
+end
 
 # The plate as a translucent slab with dark edges.
 function _draw_plate!(plt, plate, i::Int)

@@ -589,8 +589,9 @@ function write_sim_data(_model::AbstractModel, _scene::AbstractScenario, camera_
         rm(string(filepath), recursive=true, force=true) # remove the previous results folder if it exists
     end
     t_start = Dates.now()
-    h_, displacement, surface_pts_3D, pos3D, velocity, pressure, _, volume, quality = simulate(model, scene, conditions)
-    borderPts2DList, _, pos2D = project_contours(model, pos3D, conditions)
+    h_, displacement, surface_pts_3D, pos3D, velocity, pressure, _, volume, quality, plate = simulate(model, scene,
+                                                                                                    conditions)
+    borderPts2DList, _, pos2D = project_contours(model, pos3D, conditions; plate=plate)
     t_end = Dates.now()
     elapsed_time = t_end - t_start
     t_per_step = elapsed_time.value/length(pos3D)

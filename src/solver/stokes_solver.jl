@@ -1053,12 +1053,27 @@ function _dsol_dη!(out, s, dβ, βs, η, prange, velocity::Bool)
     return out
 end
 
+# Both plates in every view and frame, as `_animate_2d` draws them: [view][frame] -> [(outline, edges)].
+function _projected_plates(mdl::Stokes, pos3D::AbstractVector, conditions::Conditions, h::Float64,
+                           plate::Union{Nothing,AbstractMatrix})
+    X0 = pos3D[1]
+    top = unique(vec(mdl.mesh_x.IEN_top))
+    if isnothing(plate)
+        z = [maximum(X[3, top]) for X in pos3D]
+        plate = [diff(z)'; zeros(2, length(z) - 1)]
+    end
+    plates = (plate_frames(X0, top, plate), bottom_plate_frame(X0, vec(mdl.mesh_x.IEN_bottom)))
+    @unpack camera_matrix, obj_pose, viewing_angles = conditions
+    return [[[_slab_2d(back_project(_slab_corners(pl, t), camera_matrix, obj_pose, h, Float64(angle)))
+              for pl in plates] for t in eachindex(pos3D)] for angle in viewing_angles]
+end
+
 # Worst and median element of a `mesh_quality` result: what `simulate` keeps per step.
 _quality_summary(q) = (min_mean_ratio=minimum(q.mean_ratio), median_mean_ratio=median(q.mean_ratio),
                        min_scaled_jacobian=minimum(q.scaled_jacobian))
 
 """
-    project_contours(mdl, pos3D, conditions; grad3D=nothing)
+    project_contours(mdl, pos3D, conditions; grad3D=nothing, plate=nothing)
 
 Project every state of a simulation into each camera view and extract the object's border
 contour: what `fit_model` compares with measured contours. With `grad3D`, the contours'
@@ -1073,6 +1088,8 @@ Output written to `conditions.filepath` is controlled by the flags on `condition
 - `conditions::Conditions`: Camera model, viewing angles and output flags.
 - `grad3D`: Nodal sensitivities per time step (`gradList_3d` from `simulate`), or `nothing` to
   skip the contour sensitivities.
+- `plate`: Top-plate displacement per step (`simulate`'s 10th output), for the plates drawn in the
+  `ANIMATE` GIFs. `nothing` follows the top face's height, exact without shear.
 
 # Returns
 - `borderPts2DList`: Border points per time step, one entry per view.
@@ -1080,7 +1097,8 @@ Output written to `conditions.filepath` is controlled by the flags on `condition
 - `pos2D`: Projected side-surface points per time step, one entry per view.
 """
 function project_contours(mdl::Stokes, pos3D::AbstractVector, conditions::Conditions;
-                          grad3D::Union{Nothing,AbstractVector}=nothing)
+                          grad3D::Union{Nothing,AbstractVector}=nothing,
+                          plate::Union{Nothing,AbstractMatrix}=nothing)
     GRAD = !isnothing(grad3D)
     GRAD && length(grad3D) != length(pos3D) && throw(DimensionMismatch(
         "grad3D has $(length(grad3D)) time steps, pos3D $(length(pos3D)): was simulate run with sensitivities=false?"))
@@ -1106,7 +1124,9 @@ function project_contours(mdl::Stokes, pos3D::AbstractVector, conditions::Condit
         write_2d_data(string(conditions.filepath,"/data/sim_data/contour_data"), obs_border_pts)
     end
     if conditions.ANIMATE
-        animate_fields(filepath = string(conditions.filepath,"/Results/images/"), sim_border_nodes_2d=borderPts2DList, sim_pts_2d=pos2D)
+        plates_2d = _projected_plates(mdl, pos3D, conditions, h, plate)
+        animate_fields(filepath = string(conditions.filepath,"/Results/images/"), sim_border_nodes_2d=borderPts2DList,
+                       sim_pts_2d=pos2D, plates_2d=plates_2d)
     end
     return borderPts2DList, gradList, pos2D
 end
