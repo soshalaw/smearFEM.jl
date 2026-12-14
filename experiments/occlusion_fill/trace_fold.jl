@@ -4,12 +4,15 @@
 # whose revert makes the element valid at all 14 points are its culprits. One line per bad element.
 #
 # usage: julia -O3 --threads=auto --project=<repo> trace_fold.jl <field.h5> <indentor_samples.csv>
-#        <trajectory.csv> <mesh_dir> <N|all> [matched|curved] [--slivers=D] [--remesh=gmsh]
+#        <trajectory.csv> <mesh_dir> <N|all> [matched|curved] [--slivers=D] [--remesh=gmsh] [--stiffen=χ]
+#        [--measure=shape|global] [--no-limit] [--nu=ν]
 # N = all: replays every step with the monitor on and prints one CSV row per step. --slivers=D: after every
 # `volume_update!` (not after raw step N of a single trace) `improve_slivers!` with threshold D; nodes and
 # elements then change between steps, and a single trace reports the mesh as step N - 1 left it. --remesh=gmsh:
 # `volume_update!(...; remesh=:gmsh)` in place of the monitor's smoothing, no `improve_slivers!` (columns remeshed,
-# remesh_ms, n_invalid_after: elements whose Bézier bound of det J is not above 0).
+# remesh_ms, n_invalid_after: elements whose Bézier bound of det J is not above 0). --stiffen=χ (default 0),
+# --measure (default shape): `volume_update!`'s interior stiffening (columns scale_max, n_capped); --no-limit:
+# `curve_floor=nothing` (no curving limiter); --nu=ν: Poisson's ratio (default 0.3). fill_ms = ms without the remesh.
 include(joinpath(@__DIR__, "stl_fill.jl"))
 
 """
@@ -21,13 +24,14 @@ Replays steps 2…N-1 of `steps` (`trajectory_steps`) with the monitor on (and `
 mesh, its nodes before and after step N, and that step's raw `volume_update!` result `r`.
 """
 function trace_step(mesh, grid, steps, probe_samples, N::Int; edges::Symbol=:matched, slivers=nothing,
-                    remesh::Symbol=:smooth)
-    λ, μ = lame_parameters(1.0, 0.3)
+                    remesh::Symbol=:smooth, stiffen::Real=0.0, measure::Symbol=:shape, no_limit::Bool=false,
+                    ν::Real=0.3)
+    λ, μ = lame_parameters(1.0, ν)
     mdl = LinearElasticity(; mesh=deepcopy(mesh), λ, μ)
     fill_step!(step; quality_threshold, remesh=:smooth) =
         volume_update!(mdl, (; phi=step.phi, grid); gate=GATE, probe=(; probe_samples..., pose=step.probe_pose),
                        contact=step.contact == 1, match=MATCH, partial_patch=PARTIAL_PATCH, quality_threshold,
-                       edges, remesh)
+                       edges, remesh, stiffen, stiffen_measure=measure, curve_floor=no_limit ? nothing : 0.1)
     for step in steps[2:N-1]
         fill_step!(step; quality_threshold=QUALITY_FLOOR, remesh)
         isnothing(slivers) || improve_slivers!(mdl; threshold=slivers)
@@ -45,6 +49,26 @@ function flag_options(flags)
     remesh = "--remesh=gmsh" in flags ? :gmsh : :smooth
     remesh == :gmsh && !isnothing(slivers) && error("--remesh=gmsh and --slivers=D are alternatives")
     return slivers, remesh
+end
+
+# The fill options of the flags: `--stiffen=χ`, `--measure=shape|global`, `--no-limit`, `--nu=ν`, as the keywords
+# of `trace_step`, `replay_all` and `classify_replay`.
+function fill_options(flags)
+    value(name, default) = (f = filter(startswith("--$name="), flags);
+                            isempty(f) ? default : split(last(f), "="; limit=2)[2])
+    return (; stiffen=parse(Float64, value("stiffen", "0")), measure=Symbol(value("measure", "shape")),
+            no_limit="--no-limit" in flags, ν=parse(Float64, value("nu", "0.3")))
+end
+
+# Whether `flag` is one the drivers know.
+known_flag(flag) = any(startswith(flag, p) for p in ("--slivers=", "--stiffen=", "--measure=", "--nu=")) ||
+                   flag in ("--remesh=gmsh", "--no-limit")
+
+# The largest stiffness factor of the interior solve at nodes `X` and how many elements sit at its cap, as
+# `volume_update!` computes them at the step's start (it does not return them).
+function stiffening_summary(X, IEN, Gs, stiffen, measure; cap=1e4)
+    scale = smearFEM._stiffening_scale(X, IEN, Gs, stiffen; cap, measure)
+    return (; scale_max=maximum(scale), n_capped=count(>=(cap), scale))
 end
 
 # Per-node values `A` on the mesh after a Gmsh remesh (`node_map`: old node -> new, 0 dropped): the kept nodes'
@@ -149,8 +173,8 @@ function surface_flips(t)
 end
 
 """
-    replay_all(mesh, grid, steps, probe_samples; edges=:matched, slivers=nothing, remesh=:smooth)
-        -> Vector{NamedTuple}
+    replay_all(mesh, grid, steps, probe_samples; edges=:matched, slivers=nothing, remesh=:smooth,
+               stiffen=0.0, measure=:shape, no_limit=false, ν=0.3) -> Vector{NamedTuple}
 
 Replays steps 2…end with the monitor and the interior remesh on and, per step, what the monitor and the remesh did
 and what is inside out afterwards: elements at the 14 points (`inverted_14`) and at the quadrature points
@@ -160,10 +184,14 @@ step, and the smallest cosine. With `slivers` (a threshold) `improve_slivers!` f
 With `remesh=:gmsh` the monitor is off and `volume_update!` re-tetrahedralises the interior when the worst mean
 ratio is below 0.2 (`remeshed`, `remesh_ms`); `n_invalid_after` counts the elements the Bézier bound of det J
 cannot certify, every step.
+`stiffen`, `measure` as `volume_update!`'s `stiffen`, `stiffen_measure`; `no_limit`: `curve_floor=nothing`; `ν`:
+Poisson's ratio. `scale_max`, `n_capped`: the stiffness factors' maximum and the elements at their cap, recomputed
+at the step's start nodes; `fill_ms`: `ms` less the remesh.
 """
 function replay_all(mesh, grid, steps, probe_samples; edges::Symbol=:matched, slivers=nothing,
-                    remesh::Symbol=:smooth)
-    λ, μ = lame_parameters(1.0, 0.3)
+                    remesh::Symbol=:smooth, stiffen::Real=0.0, measure::Symbol=:shape, no_limit::Bool=false,
+                    ν::Real=0.3)
+    λ, μ = lame_parameters(1.0, ν)
     mdl = LinearElasticity(; mesh=deepcopy(mesh), λ, μ)
     Gq, Gs = get_volume_basis_functions(mdl.mesh)[2], smearFEM._tet2_jacobian_gradients()
     o = smearFEM._orientation(mdl.mesh.NodeList, mdl.mesh.IEN, Gq)
@@ -173,11 +201,12 @@ function replay_all(mesh, grid, steps, probe_samples; edges::Symbol=:matched, sl
     for n in 2:length(steps)
         step = steps[n]
         X_before = copy(mdl.mesh.NodeList)
+        stiffness = stiffening_summary(X_before, mdl.mesh.IEN, Gs, stiffen, measure)
         seconds = @elapsed begin
             r = volume_update!(mdl, (; phi=step.phi, grid); gate=GATE,
                                probe=(; probe_samples..., pose=step.probe_pose), contact=step.contact == 1,
                                match=MATCH, partial_patch=PARTIAL_PATCH, quality_threshold=QUALITY_FLOOR, edges,
-                               remesh)
+                               remesh, stiffen, stiffen_measure=measure, curve_floor=no_limit ? nothing : 0.1)
             flips = isnothing(slivers) ? nothing : improve_slivers!(mdl; threshold=slivers)
         end
         isnothing(flips) || (X_before = smearFEM._remap_nodes(X_before, flips, mdl.mesh))
@@ -196,17 +225,20 @@ function replay_all(mesh, grid, steps, probe_samples; edges::Symbol=:matched, sl
                      slivers_left=isnothing(flips) ? 0 : flips.slivers_left, remeshed=Int(!isnothing(r.topology)),
                      remesh_ms=round(1000r.topology_seconds, digits=1),
                      n_invalid_after=count(!(>(0)), smearFEM._bezier_ratios(mdl.mesh.NodeList, IEN, o)),
-                     ms=round(1000seconds, digits=1)))
+                     ms=round(1000seconds, digits=1), stiffness...,
+                     fill_ms=round(1000 * (seconds - r.topology_seconds), digits=1)))
     end
     return rows
 end
 
 function trace_main(args)
     flags, args = filter(startswith("--"), args), filter(!startswith("--"), args)
-    length(args) in (5, 6) && all(f -> startswith(f, "--slivers=") || f == "--remesh=gmsh", flags) ||
+    length(args) in (5, 6) && all(known_flag, flags) ||
         error("usage: trace_fold.jl <field.h5> <indentor_samples.csv> <trajectory.csv> <mesh_dir> <N|all> " *
-              "[matched|curved] [--slivers=D] [--remesh=gmsh]")
+              "[matched|curved] [--slivers=D] [--remesh=gmsh] [--stiffen=χ] [--measure=shape|global] " *
+              "[--no-limit] [--nu=ν]")
     slivers, remesh = flag_options(flags)
+    fill = fill_options(flags)
     field_path, samples_path, trajectory_path, mesh_dir = args[1:4]
     if args[5] == "all"
         edges = Symbol(length(args) == 6 ? args[6] : "matched")
@@ -214,7 +246,7 @@ function trace_main(args)
         r = median(norm.(eachcol(probe_samples.points)))
         steps = trajectory_steps(field, read_trajectory(trajectory_path), r)
         mesh = read_saved_mesh(mesh_dir, field.phi, field.grid; elem_size=ELEM_SIZE)
-        rows = replay_all(mesh, field.grid, steps, probe_samples; edges, slivers, remesh)
+        rows = replay_all(mesh, field.grid, steps, probe_samples; edges, slivers, remesh, fill...)
         println(join(keys(rows[1]), ","))
         foreach(row -> println(join(values(row), ",")), rows)
         return
@@ -225,7 +257,7 @@ function trace_main(args)
     r = median(norm.(eachcol(probe_samples.points)))
     steps = trajectory_steps(field, read_trajectory(trajectory_path), r)
     mesh = read_saved_mesh(mesh_dir, field.phi, field.grid; elem_size=ELEM_SIZE)
-    t = trace_step(mesh, field.grid, steps, probe_samples, N; edges, slivers, remesh)
+    t = trace_step(mesh, field.grid, steps, probe_samples, N; edges, slivers, remesh, fill...)
     centre = t.step.probe_pose[1:3, 4]
     @info "step $N: sphere centre $(round.(centre, digits=2)), r $(round(r, digits=2)) mm, " *
           "contact $(t.step.contact), top of the dough z = $(round(maximum(t.X_before[3, :]), digits=2))"
