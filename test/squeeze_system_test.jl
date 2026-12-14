@@ -243,6 +243,15 @@ const SQ = smearFEM
         end
         @test β * (Ub' * Mb * a) ≈ Fs[2:3, 1] rtol=1e-8
         @test βt * (U' * Mt * (U * Ut - a)) ≈ Fs[2:3, 1] rtol=1e-10
+        # energy: the plate's power is dissipated in the fluid and in the two slip layers
+        # (Bᵀa = 0, so the pressure does no work); every part is positive
+        power = dot(Fs[:, 1], x[(nf + np + 1):end])
+        d_visc = η * dot(a, A * a)
+        d_top = βt * dot(U * Ut - a, Mt * (U * Ut - a))
+        d_btm = β * dot(a, Mb * a)
+        @test norm(B' * a) <= 1e-10 * norm(B, 1) * norm(a)
+        @test d_visc > 0 && d_top > 0 && d_btm > 0
+        @test d_visc + d_top + d_btm ≈ power rtol=1e-10
 
         @testset "slip limits" begin
             # A stiff top slip layer drags the top fluid with the plate, in M_t's sense: with 2×2
@@ -333,6 +342,86 @@ const SQ = smearFEM
             @test_throws DimensionMismatch shear(Fs[1:2, :], "force")
             @test !shear_active(problem(F, "force")[2])
             @test problem(F, "force")[2].control == ["force", "velocity", "velocity"]
+        end
+
+        @testset "simple shear of a thin block: closed-form plate speed" begin
+            # An infinite layer sheared by τ = F/L² moves its plate at τ (1/β_t + h/η + 1/β_b). A
+            # finite block's free sides add an error ~ h/L: it halves as the block widens, toward 0.
+            hb, βs = 10.0, (50.0, 200.0)
+            err = map((40.0, 80.0)) do L
+                m, s = def_problem(Cuboid(L, L, hb), 8, η, :Hex, 2, 3, :Hex, 1, 1, :Hex, 2, βs[2],
+                                   [0.0; 2.0e4; 0.0;;], "force", "constant", dt, dt; GMESH_MESH=false,
+                                   β_top=[βs[1]])
+                o = simulate(m, s, conditions; sensitivities=false)
+                @test maximum(abs, o[10][[1, 3], 1]) <= 1e-12 * abs(o[10][2, 1])   # no other motion
+                (o[10][2, 1] / dt) / (2.0e4 / L^2 * (1 / βs[1] + hb / η + 1 / βs[2])) - 1
+            end
+            @test 0 < err[2] < 0.03
+            @test 1.7 < err[1] / err[2] < 2.6                 # first order in h/L
+            @test abs(2 * err[2] - err[1]) < 0.01             # extrapolated to L/h → ∞
+        end
+
+        @testset "rotating or mirroring the shear force maps the run" begin
+            # The structured cylinder mesh is invariant under a 90° turn and x -> -x, so the run
+            # driven by the turned (mirrored) force is the turned (mirrored) run, sensitivities too.
+            Fsym = [F[1]; 30000.0; -15000.0] .* ones(3, nsteps)
+            model, s0 = shear(Fsym, "force")
+            X0 = model.mesh_x.NodeList
+            run(s) = (o = simulate(model, s, conditions); (pos=o[4], grad=o[7], plate=o[10]))
+            A = run(s0)
+            for (f, Fmap) in ((x -> [-x[2], x[1], x[3]], [1 0 0; 0 0 -1; 0 1 0]),
+                              (x -> [-x[1], x[2], x[3]], [1 0 0; 0 -1 0; 0 0 1]))
+                P = [findmin(norm(X0[:, i] - f(X0[:, j])) for i in axes(X0, 2)) for j in axes(X0, 2)]
+                @test maximum(first, P) <= 1e-9                # the mesh maps onto itself
+                P = last.(P)
+                X = run(shear(Fmap * Fsym, "force")[2])
+                mapped(Y) = reduce(hcat, f.(eachcol(Y)))
+                @test norm(X.plate - Fmap * A.plate) <= 1e-12 * norm(A.plate)
+                @test all(norm(X.pos[k][:, P] - mapped(A.pos[k])) <= 1e-12 * norm(A.pos[k]) for k in 1:nsteps)
+                @test all(norm(X.grad[k][:, P, l] - mapped(A.grad[k][:, :, l])) <= 1e-10 * norm(A.grad[k][:, :, l])
+                          for k in 2:nsteps for l in 1:3)
+            end
+        end
+
+        @testset "code paths under shear" begin
+            model, s = shear(Fs, "force")
+            a = simulate(model, s, conditions)
+            # repeatable, and prediction-only moves the nodes the same way
+            @test all(a[k] == simulate(model, s, conditions)[k] for k in eachindex(a))
+            c = simulate(model, s, conditions; sensitivities=false)
+            @test all(isapprox(c[4][k], a[4][k]; rtol=1e-8) for k in eachindex(a[4]))
+            @test c[10] ≈ a[10] rtol=1e-8
+            # per-step histories holding one value = the scalars
+            _, s_hist = def_problem(Cylinder(r, h), 6, η, :Hex, 2, 3, :Hex, 1, 1, :Hex, 2, β, Fs, "force",
+                                    "bulk_viscosity", sim_time, dt; viscosity_model="constant",
+                                    GMESH_MESH=false, β_top=fill(βt, nsteps))
+            model_h, _ = shear(Fs, "force")
+            model_h.η = fill(η, nsteps)
+            d = simulate(model_h, s_hist, conditions)
+            @test all(isapprox(d[4][k], a[4][k]; rtol=1e-12) for k in eachindex(a[4]))
+            @test all(isapprox(d[7][k], a[7][k]; rtol=1e-10, atol=1e-14) for k in eachindex(a[7]))
+            # contour sensitivities of a rotated view (45°) after one step, vs finite differences
+            borders, grads, _ = project_contours(model, a[4], conditions; grad3D=a[7])
+            fd(set!, Δ) = begin
+                set!(+Δ); bp = project_contours(model, simulate(model, s, conditions)[4], conditions)[1]
+                set!(-Δ); bm = project_contours(model, simulate(model, s, conditions)[4], conditions)[1]
+                set!(0.0)
+                [(bp[2][v] - bm[2][v]) / (2Δ) for v in eachindex(conditions.viewing_angles)]
+            end
+            dη = fd(δ -> (model.η = [η + δ]), 1e-3)
+            dβt = fd(δ -> (s.β_top = [βt + δ]), 1e-3)
+            for v in eachindex(conditions.viewing_angles)
+                @test grads[2][v][1:2, :, 1] ≈ dη[v] rtol=1e-5 atol=1e-9
+                @test grads[2][v][1:2, :, 2] ≈ dβt[v] rtol=1e-5 atol=1e-9
+            end
+            # UMFPACK (every Mac) = Pardiso
+            sys = SQ._cached_squeeze_system(model, s)
+            sys.lu = SQ._Umfpack(nothing)
+            b = simulate(model, s, conditions)
+            @test sys.lu isa SQ._Umfpack
+            @test all(isapprox(b[4][k], a[4][k]; rtol=1e-8) for k in eachindex(a[4]))
+            @test all(isapprox(b[7][k], a[7][k]; rtol=1e-6, atol=1e-12) for k in eachindex(a[7]))
+            @test b[10] ≈ a[10] rtol=1e-8
         end
 
         @testset "zero shear force = the old model on a symmetric mesh" begin
