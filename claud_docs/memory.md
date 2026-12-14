@@ -3792,7 +3792,7 @@ fixes 7781a49, NOT pushed or merged.
   grows the interior 1.5x whatever its size cap (sizes extend from the 4 mm surface). Dropped.
 - SOFA research report: smear-modules/reports/SOFA Framework fit for smearFEM.md (no replacement; contact baseline at most).
 
-## 2026-12-14 (night): stage A built and replayed: the stiffening has no effect
+## 2026-12-14 (night): stage A built and replayed: the stiffening does not reduce inverted steps
 
 - Built (plan claud_docs/plans/2026-12-14-stiffened-interior-solve.md, owner-approved, decision S = (c) :shape):
   6fdb0f0 `_stiffening_scale` + `elem_scale` in `_assemble!` + `volume_update!(...; stiffen, stiffen_measure)` +
@@ -3800,16 +3800,25 @@ fixes 7781a49, NOT pushed or merged.
   one-element scale locality; measure checked before χ=0); e0af5ce drivers (`--stiffen --measure --no-limit --nu`,
   columns scale_max/n_capped/fill_ms; the driver recomputes the factors at step-start nodes). Pkg.test: 9 known only.
   Mutation "scale on the squeeze path" is caught only by linear_elasticity_test.jl, not the new tests.
-- Replays (SSD stl_dough_*/stiffen_20261214/<tag>/, script run_replays.sh + summarize.py in the 24 Nov dir; STL 15 mm,
-  :curved, --remesh=gmsh at 0.2, no flips, no depth correction involved). Inverted steps (14 points) 24 Nov / 20 Nov:
+- Replays (SSD stl_dough_*/stiffen_20261214/<tag>/, script run_replays.sh + summarize.py in the 24 Nov dir, HEAD
+  e0af5ce, one deterministic run per setting): STL 15 mm (24 Nov trajectory_d15_20261203, 196 rows; 20 Nov
+  trajectory_d15, 198 rows), :curved, --remesh=gmsh at 0.2, no flips. Inverted steps (14 points) 24 Nov / 20 Nov:
   limiter off χ=0,1,2,3: 169,169,169,170 / 59,58,61,62. Limiter on χ=0: 29 / 39 (= the 11 Dec Gmsh numbers);
-  limiter on χ=2: 29 / 41. :global χ=2: 169 / 56. ν=0.45 χ=2: 171 / 59. Timing repeats χ=2: identical counts.
-  Remeshes: limiter off 176 / ~75, on 105 / 70. Fill ms median 24 Nov ~257 (p95 ~380-440), 20 Nov ~105-120.
-- Why no effect: every element left inverted is class B in every run (A/C/D = 0 already at χ=0: the Gmsh remesh
-  handles interior distortion). Class B corners are healthy (corner det J ~110); the 14-point value goes negative
-  under a curved surface face, whose nodes the interior solve cannot move. Capped elements = the previous step's
-  inverted ones (193/195 steps), so the stiffening only stiffens already-broken elements.
-- So the limiter is what controls class B (169 -> 29, 59 -> 39); stages B (substeps) and C (barrier) target interior
-  distortion and would not help. Open for the owner: drop the stiffening (default 0, unused), keep the limiter, stage D
-  (class-B mid-node rule / curved interior mid-nodes / accept). Fill ms on 24 Nov is above a 100 ms per-step budget
-  (budget [not decided]).
+  limiter on χ=2: 29 / 41. :global χ=2: 169 / 56. ν=0.45 χ=2: 171 / 59. χ=2 repeated 3x: identical counts
+  (deterministic). Total inverted elements move a little with χ (24 Nov 726, 729, 732, 742; 20 Nov 203, 198, 210, 210).
+  Remeshes: limiter off 176-177 / 71-76, on 105-106 / 69-70.
+- Fill ms (median over steps 3+, contact and non-contact together): 24 Nov 252-282 (p95 344-437), 20 Nov 105-120
+  (p95 329-409); 20 Nov contact steps ~246 ms vs non-contact ~95. Recorded budget (median < 60, p95 < 100 ms,
+  [not decided]) is missed on both doughs. The 3 Dec :curved figure (111-126 ms) had no Gmsh trigger and the limiter on;
+  why the fill is now ~2x slower is not traced.
+- Classification: in every run (all with the Gmsh remesh) every inverted element is class B (A/C/D = 0, already at
+  χ=0). Class B = straightening the surface mid-nodes makes the element valid; corner det J > 0 by definition (medians
+  ~100 on 24 Nov, ~155 on 20 Nov; range 3.7-3435). That the interior solve cannot fix them (surface nodes prescribed)
+  is reasoning, not measured. Without Gmsh (11 Dec) a class-A element did occur.
+- n_capped is near the previous step's inverted count (e.g. 24 Nov χ=2: 193/195 steps; 101-196 of 195-197 across
+  runs), but this is built in: both come from the same 14-point quality (r <= 0 gives the cap). Elements with
+  0 < r < 1 also get factors (10-100 at r 0.1-0.3, χ=2); their distribution is not recorded.
+- Limiter on vs off: 169 -> 29, 59 -> 39 inverted steps, but remesh counts change too; a correlation across two
+  settings, not a controlled test of the mechanism. Stages B (substeps) and C (barrier) act on the interior; given
+  class B only, they are not expected to help (not tested). Open for the owner: drop the stiffening (default 0),
+  keep the limiter, stage D (class-B mid-node rule / curved interior mid-nodes / accept), the fill time.
