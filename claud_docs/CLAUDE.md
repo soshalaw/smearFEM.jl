@@ -30,6 +30,7 @@ tangentially; bit-identical outputs). `simulate` returns a 10th output `plate` (
 (slip-traction plate rows, symmetric). Tests: `test/squeeze_system_test.jl` 140. The Hex2 surface
 quadrature (2×2 on 9 nodes) leaves the slip mass matrices singular: see memory.md 2026-12-14.
 `fit_model` does not take β_top yet.
+The 3D GIFs of `simulate` (`3D_grid`, `surface3D_grid`) draw the top plate as a translucent slab (`plate_frames`, exported; it follows `plate`, not the fluid's top nodes, which trail it under slip).
 
 ## Two documentation layers (user, 2026-10-14)
 

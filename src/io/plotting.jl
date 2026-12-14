@@ -48,7 +48,7 @@ end
     animate_fields(; filepath="None", Nodes=nothing, SurfaceNodes3D=nothing, IEN=nothing,
                    sim_border_nodes_2d=nothing, obs_border_nodes_2d=nothing, sim_pts_2d=nothing,
                    p=nothing, q=nothing, pObs=nothing, qObs=nothing, pgt=nothing, qgt=nothing,
-                   cam_pose=nothing, h=nothing)
+                   cam_pose=nothing, h=nothing, plate=nothing)
 
 Function to animate the fields as a gif
 
@@ -59,11 +59,13 @@ Function to animate the fields as a gif
 - `IEN::Matrix{Float64}{nElem, nNodes}`: IEN array
 - `p::Vector{Float64}`: x coordinates of the extracted convex hull
 - `q::Vector{Float64}`: y coordinates of the extracted convex hull
+- `plate`: the top plate to draw in the 3D animations, from `plate_frames`; `nothing` draws none.
 """
 function animate_fields(; filepath::String="None", Nodes=nothing, SurfaceNodes3D=nothing, IEN=nothing,
                         sim_border_nodes_2d=nothing, obs_border_nodes_2d=nothing, sim_pts_2d=nothing,
                         p=nothing, q=nothing, pObs=nothing, qObs=nothing, pgt=nothing, qgt=nothing,
-                        cam_pose::Union{Nothing,Vector{Float64}}=nothing, h::Union{Nothing,Float64}=nothing)
+                        cam_pose::Union{Nothing,Vector{Float64}}=nothing, h::Union{Nothing,Float64}=nothing,
+                        plate=nothing)
     set_file(filepath)
     if isnothing(Nodes) && isnothing(sim_pts_2d) && isnothing(sim_border_nodes_2d) && isnothing(IEN) &&
        isnothing(p) && isnothing(q) && isnothing(pObs) && isnothing(qObs)
@@ -74,13 +76,13 @@ function animate_fields(; filepath::String="None", Nodes=nothing, SurfaceNodes3D
                     p=p, q=q, pObs=pObs, qObs=qObs, pgt=pgt, qgt=qgt, filepath=filepath)
         return
     elseif isnothing(sim_pts_2d) && isnothing(sim_border_nodes_2d) && isnothing(p) && isnothing(q)
-        _animate_3d(fields=Nodes, IEN=IEN, filepath=filepath, cam_pose=cam_pose, height=h)
+        _animate_3d(fields=Nodes, IEN=IEN, filepath=filepath, cam_pose=cam_pose, height=h, plate=plate)
         return
     else 
         if !isnothing(SurfaceNodes3D)
-            _animate_3d(surface_pts=SurfaceNodes3D, filepath=filepath, cam_pose=cam_pose, height=h)
+            _animate_3d(surface_pts=SurfaceNodes3D, filepath=filepath, cam_pose=cam_pose, height=h, plate=plate)
         else
-            _animate_3d(fields=Nodes, IEN=IEN, filepath=filepath, cam_pose=cam_pose, height=h)
+            _animate_3d(fields=Nodes, IEN=IEN, filepath=filepath, cam_pose=cam_pose, height=h, plate=plate)
         end
         _animate_2d(border_nodes_2d=sim_border_nodes_2d, sim_pts_2d=sim_pts_2d,
                     obs_border_nodes_2d=obs_border_nodes_2d,
@@ -231,6 +233,61 @@ function _tet_boundary_paths(IEN::Matrix{Int})
 end
 
 """
+    plate_frames(X0, top_nodes, plate; overhang=0.25, thickness=nothing)
+
+The top plate of a squeeze run, frame by frame, for `animate_fields(...; plate)`.
+
+The plate's lower face starts on the specimen's top face (`X0[3, top_nodes]`, centred over those
+nodes) and moves by the plate displacement of each step (`simulate`'s `plate`, rows n, x, y). It
+follows the plate, not the fluid: under slip the top nodes trail it.
+
+# Arguments
+- `X0::AbstractMatrix`: Node positions at the first frame (3 × nodes).
+- `top_nodes::AbstractVector{Int}`: Nodes on the top face.
+- `plate::AbstractMatrix`: Plate displacement per step, 3 × n_steps (`simulate`'s 10th output).
+- `overhang::Real`: How far the plate reaches past the specimen on each side, as a fraction of
+  the specimen's width.
+- `thickness`: Plate thickness in mm; `nothing` = 5 % of the specimen's width.
+
+# Returns
+- A named tuple `(; centres, half, thickness)`: the lower face's centre at each frame (n_steps + 1
+  of them, the first before any step), the half-width of the square plate and its thickness.
+"""
+function plate_frames(X0::AbstractMatrix, top_nodes::AbstractVector{<:Integer}, plate::AbstractMatrix;
+                      overhang::Real=0.25, thickness=nothing)
+    size(plate, 1) == 3 || throw(DimensionMismatch("plate must be 3 × n_steps (n, x, y)"))
+    top = unique(top_nodes)
+    width = max(maximum(X0[1, :]) - minimum(X0[1, :]), maximum(X0[2, :]) - minimum(X0[2, :]))
+    c0 = [sum(X0[1, top]) / length(top), sum(X0[2, top]) / length(top), maximum(X0[3, top])]
+    # rows are (n, x, y) and n is z
+    moved = cumsum(plate[[2, 3, 1], :]; dims=2)
+    centres = [c0 + (k == 0 ? zeros(3) : moved[:, k]) for k in 0:size(plate, 2)]
+    t = isnothing(thickness) ? 0.05width : float(thickness)
+    return (; centres, half=(0.5 + overhang) * width, thickness=t)
+end
+
+# The plate as a translucent slab with dark edges.
+function _draw_plate!(plt, plate, i::Int)
+    c = plate.centres[min(i, length(plate.centres))]
+    a, t = plate.half, plate.thickness
+    xs, ys = [c[1] - a, c[1] + a], [c[2] - a, c[2] + a]
+    for z in (c[3], c[3] + t)
+        Plots.surface!(plt, xs, ys, fill(z, 2, 2); color=cgrad([:slategray, :slategray]), alpha=0.35,
+                       colorbar=false, label="")
+    end
+    sq = [(-1, -1), (1, -1), (1, 1), (-1, 1), (-1, -1)]
+    edge(k, z) = k == 1 ? [c[1] + a * p[1] for p in sq] : k == 2 ? [c[2] + a * p[2] for p in sq] : fill(z, 5)
+    for z in (c[3], c[3] + t)
+        Plots.plot!(plt, edge(1, z), edge(2, z), edge(3, z); color=:dimgray, lw=1.5, label="")
+    end
+    for p in sq[1:4]
+        Plots.plot!(plt, [c[1] + a * p[1], c[1] + a * p[1]], [c[2] + a * p[2], c[2] + a * p[2]],
+                    [c[3], c[3] + t]; color=:dimgray, lw=1.5, label="")
+    end
+    return plt
+end
+
+"""
     _animate_3d(fields)
 
 Function to animate the 3D fields as a gif
@@ -239,7 +296,8 @@ Function to animate the 3D fields as a gif
 - `fields::Vector{Vector{Float64}}`: solution vector
 """
 function _animate_3d(; fields=nothing, surface_pts=nothing, IEN=nothing, filepath="images/3D_grid.gif",
-                     cam_pose::Union{Nothing,Vector{Float64}}=nothing, height::Union{Nothing,Float64}=nothing)
+                     cam_pose::Union{Nothing,Vector{Float64}}=nothing, height::Union{Nothing,Float64}=nothing,
+                     plate=nothing)
     
     if !isnothing(fields)
         sz = length(fields)
@@ -268,6 +326,16 @@ function _animate_3d(; fields=nothing, surface_pts=nothing, IEN=nothing, filepat
         ymin = min(ymin, cam_y*1.1)
         zmax = max(zmax, cam_z*1.1)
         zmin = min(zmin, cam_z*1.1)
+    end
+
+    if !isnothing(plate)
+        # room for the plate over the whole run: it overhangs the specimen and may slide
+        a = plate.half
+        xmin = min(xmin, minimum(c[1] for c in plate.centres) - a)
+        xmax = max(xmax, maximum(c[1] for c in plate.centres) + a)
+        ymin = min(ymin, minimum(c[2] for c in plate.centres) - a)
+        ymax = max(ymax, maximum(c[2] for c in plate.centres) + a)
+        zmax = max(zmax, maximum(c[3] for c in plate.centres) + plate.thickness)
     end
 
     fz = 12
@@ -338,6 +406,8 @@ function _animate_3d(; fields=nothing, surface_pts=nothing, IEN=nothing, filepat
                     end
                 end
             end
+
+            isnothing(plate) || _draw_plate!(plt, plate, i)
 
             if !isnothing(cam_pose)
                 cam_frame = _set_cam_frame(cam_pose, height/2)

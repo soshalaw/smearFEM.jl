@@ -312,6 +312,18 @@ const SQ = smearFEM
             @test grad3D[2][:, :, 3] ≈ fd(d -> (scene.β = [β + d])) atol=1e-8 rtol=1e-4
         end
 
+        @testset "plate drawn in the animations" begin
+            out = simulate(model, scene, conditions; sensitivities=false)
+            X0 = out[4][1]
+            top = vec(model.mesh_x.IEN_top)
+            pl = plate_frames(X0, top, out[10])
+            @test length(pl.centres) == length(out[4]) == nsteps + 1
+            @test pl.centres[1] ≈ [0.0, 0.0, h] atol=1e-9          # on the cylinder's top face
+            @test pl.centres[end] - pl.centres[1] ≈ vec(sum(out[10]; dims=2))[[2, 3, 1]]
+            @test pl.half > r && pl.thickness > 0
+            @test_throws DimensionMismatch plate_frames(X0, top, out[10][1:2, :])
+        end
+
         @testset "input checks" begin
             # no top slip: nothing holds a force-controlled plate tangentially
             @test_throws ArgumentError simulate(shear(Fs, "force"; βtop=[0.0])..., conditions)

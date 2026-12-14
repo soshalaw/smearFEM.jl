@@ -1012,8 +1012,12 @@ function simulate(mdl::Stokes, scene::SqueezeFlow, conditions::Conditions;
     end
 
     if conditions.ANIMATE
-        animate_fields(filepath = string(conditions.filepath,"/Results/images/"), Nodes=pos3D , IEN=IEN_u_cached)
-        animate_fields(filepath = string(conditions.filepath,"/Results/images/surface"), Nodes=surface_pts_3D)
+        plate_drawn = plate_frames(pos3D[1], vec(mdl.mesh_x.IEN_top), plate)
+        animate_fields(filepath = string(conditions.filepath,"/Results/images/"), Nodes=pos3D , IEN=IEN_u_cached,
+                       plate=plate_drawn)
+        # surface_pts_3D holds one point per row; the animation takes one per column
+        animate_fields(filepath = string(conditions.filepath,"/Results/images/surface"),
+                       Nodes=[permutedims(p) for p in surface_pts_3D], plate=plate_drawn)
     end
 
     return output, displacement, surface_pts_3D, pos3D, velocity, pressure, gradList_3d, volume, quality,

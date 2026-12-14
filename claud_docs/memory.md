@@ -3628,3 +3628,17 @@ the slip layer does not see), while the slip traction itself vanishes like 1/β_
 has always had the same property. 3×3 points would fix it but change every result; for the owner.
 
 **Not done yet:** `fit_model` with the 3-parameter θ (it still sees `[η, β]` without β_top).
+
+## 2026-12-14 (later) — The top plate in the 3D animations
+
+Owner: "the indentor is also in the visuals, in this case the top plate". `plate_frames(X0, top_nodes,
+plate; overhang=0.25, thickness=nothing)` (plotting.jl, exported) gives the plate's lower-face centre per
+frame (n_steps + 1, from `simulate`'s `plate`), a square half-width (0.5 + overhang) × specimen width and a
+thickness (5 % of the width); `animate_fields(...; plate)` → `_animate_3d` draws it as a translucent slab
+with dark edges (`_draw_plate!`) and widens the axis limits to hold the plate over the whole run.
+`simulate` passes it whenever ANIMATE is on, with or without shear (without shear it only moves down).
+The plate follows `plate`, not the top nodes: under slip they trail it.
+**Found and fixed:** the side-surface GIF (`Results/images/surface3D_grid.gif`) drew three dots on every
+branch since it was added: `surface_pts_3D` holds one point per ROW (nside × 3) and `_animate_3d` reads
+one per column. Transposed at the call; `simulate`'s returned `surface_pts_3D` is unchanged.
+The 2D camera-projection GIFs do not show the plate (not asked).
