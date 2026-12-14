@@ -334,5 +334,27 @@ const SQ = smearFEM
             @test !shear_active(problem(F, "force")[2])
             @test problem(F, "force")[2].control == ["force", "velocity", "velocity"]
         end
+
+        @testset "zero shear force = the old model on a symmetric mesh" begin
+            # [F; 0; 0] frees the plate tangentially with no force; the vector F holds it. On this
+            # symmetric mesh a normal force pushes nothing sideways, so the two agree to round-off.
+            # (On an unsymmetric Tet mesh they differ by ~1e-6 relative: held vs free plate.)
+            model, s_vec = problem(F, "force")
+            _, s_tied = problem([F'; zeros(2, nsteps)], "force")
+            mB, s_sep = shear([F'; zeros(2, nsteps)], "force"; βtop=[β])
+            @test mB.mesh_u.NodeList == model.mesh_u.NodeList && mB.mesh_u.IEN == model.mesh_u.IEN
+            run(s) = (o = simulate(model, s, conditions); (pos=o[4], grad=o[7], plate=o[10]))   # one model
+            A = run(s_vec)
+            rel(a, b) = norm(b) == 0 ? norm(a) : norm(a - b) / norm(b)
+            for (s, tol) in ((s_tied, 1e-12), (s_sep, 1e-8))
+                X = run(s)
+                @test maximum(abs, X.plate[2:3, :]) <= 1e-12 * maximum(abs, A.plate[1, :])
+                @test all(rel(X.pos[k], A.pos[k]) <= 1e-12 for k in eachindex(A.pos))
+                @test all(rel(X.grad[k][:, :, 1], A.grad[k][:, :, 1]) <= tol for k in eachindex(A.grad))
+                # with β_top given separately, ∂/∂β_t + ∂/∂β_b is the tied ∂/∂β
+                gβ(G) = size(G, 3) == 3 ? G[:, :, 2] + G[:, :, 3] : G[:, :, 2]
+                @test all(rel(gβ(X.grad[k]), A.grad[k][:, :, 2]) <= tol for k in eachindex(A.grad))
+            end
+        end
     end
 end
