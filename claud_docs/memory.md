@@ -3737,3 +3737,28 @@ sensitivities (default). θ = [η, β₂ top, β₁ bottom]; "2p" = the old tied
 - Truth ne 16, fit ne 10, θ_gt [100, 50, 150]: noise-free 3p [101.8, 53.3, 160.0] (1.8 / 6.5 / 6.6 %); 2p [102.3, 94.3].
   σ 1 px (3 seeds): 3p η ≤ 0.9 %, β₂ 6.6–11 %, β₁ 1.3–6.6 %; 2p η ≤ 1.5 %, β 87–89. σ 2 px: 3p η ≤ 1.4 %, β₂ 1.5–7 %,
   β₁ 2.1–7 %; 2p β 81–90. Fits 12–16 iterations, ~2 min each (3p), ~1.5 min (2p).
+
+## 2026-12-15 (evening) — paper-1 Class A replicated on paper 1's OWN ground truth (4TU dataset)
+
+Owner: "replicate the experiments on paper 1 with input force [0 0 cparam]" and "download data from
+https://data.4tu.nl/datasets/46ad260b-c6ee-4fdc-8b8c-9f13aae55c9b". Only the needed members were pulled out of the zips
+with HTTP range requests (scratch `tools/remote_zip.py`; SMEAR_ground_truth.zip is 16.6 GB):
+`ground_truth/sim_data/Stokes/force/constant/Hex2_16/cylinder/{1..6}/data/{sim_params.jld2, h.csv,
+sim_data/view_1/contour_data/000..050.csv, sim_data/node_points/000.csv}` and paper 1's estimates
+`experiments/sim_data/optimization/.../cylinder/{1..6}/Hex2_6/simtime_5.0/noise_*/dt_0.1/gn/view_1/data/{η,β,eta_est,beta_est}.csv`.
+Three set-up facts every replication needs (each one alone ruins the fit):
+1. **Camera: use `sim_params["camera_matrix"]` = [2396.43 0 1004.29; 0 2405.65 757.03; 0 0 1], NOT `get_camera_matrix()`**
+   (that is a generic sensor model, f 2317, centre (1024, 768): 4 % smaller and 20/12 px off). With it the projection of the
+   ne 6 model matches paper 1's frames 1–50 to 0.3 px in width; physics agrees (h at 5 s 37.519 vs 37.513).
+   Pose: the stored 4×4 and the vector [150, 0, 20] give the same projection.
+2. **Skip frame 0: `fit_model(...; outliers=[1])`, as paper 1's pipeline (`outlier_frames = Int[1]`).** Paper 1's GT
+   contour at t = 0 is corrupted in all six cases (spline through mis-ordered hull points, loops through the interior; curve
+   length / hull perimeter 2.53; frames 1–50 are clean, ratio < 1.05). It costs ~547 and wrecks the relative stop rule.
+3. Observations are the dense `fit_curve` spline (1301 points/frame), not raw hull points (see the entry above).
+GT mesh is 4096 Hex2 elements, 40953 nodes (today's Gmsh ne 16 is 2832/24717). Forces per case: −8341.05, −9126.09,
+−9371.415, −9518.61, −9714.87, −9813.0 (β 0.01, 10, 50, 100, 500, 1000).
+Noise-free, fit ne 6, start 0.7·θ_gt, :gn, force [−F; 0; 0] (scratch `p1_4tu.jl`), η / β (2p) vs paper 1's published:
+I 99.994 / 0.008 (100.06 / 0.001); II 99.970 / 10.003 (99.97 / 10.007); III 99.763 / 50.98 (99.76 / 51.01);
+IV 99.642 / 105.07 (99.64 / 105.15); V 99.491 / 633.97 (99.49 / 634.94); VI 99.496 / 1304.9 (99.49 / 1315.7).
+Costs 0.035–0.038 (paper 0.035 on IV). 3p [η, β_top, β_b]: I 99.98 / 0.005 / 0.0001; II 99.97 / 9.99 / 10.02;
+III 99.76 / 50.90 / 51.06; IV 99.64 / 104.8 / 105.3; V 99.49 / 625.7 / 637.2; VI 99.50 / 1237.8 / 1326.8.
