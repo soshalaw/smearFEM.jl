@@ -3715,3 +3715,16 @@ Scripts only (scratch, not kept):
 - Tests: fit_model_3d_test.jl new testset (24 checks, ~35 s): gn and lm, shear and squeeze, 2-parameter tie on a
   β_top scene, estimate_window with 3 parameters, a 4-vector throws. tikhonov + stokes_optimization + cost_functions
   93993/93993. The φ_s testset still fails as known (η 89.2, β 6043).
+
+## 2026-12-15 (later) — three-parameter fit on paper-1 style 2D contours (owner: "the 2d contour projection")
+
+Script: scratch `p1_fit3.jl` (not committed). Paper-1 synthetic setup from features/tet_mesh write_gt_stokes/pipeline:
+Hex2 cylinder r 25 h 40, truth on Gmsh ne 16 (24717 velocity nodes), F = 9.813e3·0.97, 5 s at dt 0.1, camera
+get_camera_matrix(), obj_pose [150, 0, 20], view 0°, contours in pixels (~815 × 700 px), start 0.7·θ_gt, :gn, exact
+sensitivities (default). θ = [η, β₂ top, β₁ bottom]; "2p" = the old tied fit started at 0.7·[η, β₁].
+- Same mesh (truth and fit ne 6), θ_gt [100, 50, 150]: 3p exact (≤ 4e-10); 2p η 0.24 %, β 80.7 (misspecified).
+- Truth ne 16, fit ne 6: slips diverge, also on paper 1's own case [100, 100, 100] with the 2p fit (β 11136, η 1.4 %);
+  3p [108, 7381, 8.5]. Cost floor ~12.4. Mesh error of ne 6 dominates the slips; η stays within 1.4–8 %.
+- Truth ne 16, fit ne 10, θ_gt [100, 50, 150]: noise-free 3p [101.8, 53.3, 160.0] (1.8 / 6.5 / 6.6 %); 2p [102.3, 94.3].
+  σ 1 px (3 seeds): 3p η ≤ 0.9 %, β₂ 6.6–11 %, β₁ 1.3–6.6 %; 2p η ≤ 1.5 %, β 87–89. σ 2 px: 3p η ≤ 1.4 %, β₂ 1.5–7 %,
+  β₁ 2.1–7 %; 2p β 81–90. Fits 12–16 iterations, ~2 min each (3p), ~1.5 min (2p).
