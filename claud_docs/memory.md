@@ -3762,3 +3762,19 @@ I 99.994 / 0.008 (100.06 / 0.001); II 99.970 / 10.003 (99.97 / 10.007); III 99.7
 IV 99.642 / 105.07 (99.64 / 105.15); V 99.491 / 633.97 (99.49 / 634.94); VI 99.496 / 1304.9 (99.49 / 1315.7).
 Costs 0.035–0.038 (paper 0.035 on IV). 3p [η, β_top, β_b]: I 99.98 / 0.005 / 0.0001; II 99.97 / 9.99 / 10.02;
 III 99.76 / 50.90 / 51.06; IV 99.64 / 104.8 / 105.3; V 99.49 / 625.7 / 637.2; VI 99.50 / 1237.8 / 1326.8.
+
+## 2026-12-15 (night) — paper-1 Class A replication: identity and noisy comparison (owner: "how identical")
+
+Report: `/home/user/paper1_replication_report.md` (outside the repo). Ground truth and paper 1's results from 4TU.
+- Noise-free, paper 1's starts (η₀ 70; β₀ 0.7β, or 10 / 50 at the slip limits) and `frozen_geometry=true`: every
+  iterate of all 6 cases matches paper 1's saved η.csv / β.csv / cost_iter.csv (η ≤ 7e-10, β ≤ 2e-8, cost ≤ 8e-9
+  relative; same iteration counts; start cost to 1e-9). Vector cParam and [−F; 0; 0] bit-identical. Exact
+  sensitivities: different path, same end to ≤ 0.1 % in β except VI (1301 vs 1316).
+- Noisy (10 draws per cell, σ 0.5–2, my draws): η agrees everywhere. β agrees at σ 0.5 (I–V) and for V at every σ.
+  II–IV at σ ≥ 1 are low against paper 1 in all 9 cells (Welch t −2.0…−4.4; like paper 1 at ~1.4σ). Not the
+  sensitivities (frozen refit on the same draws: means within 1 %), not the start (same for II–IV), not the noise
+  law or θ reuse (paper 1 rebinds θ). Open: paper 1's draws vs an earlier code version for its noisy runs (zip dates:
+  4TU answered 429). VI σ 0.5 high (1100 vs 908): likely my start 700 vs paper 1's 50 on a flat cost.
+- 3 params: equal slips recovered at σ 0.5; at higher σ β_top low, β_b high (VI σ 2: 133 / 565).
+Scripts and CSVs: scratchpad p1_identity.jl/.csv, p1_4tu.jl, p1_4tu_v2.jl (FROZEN, P1START), p1_4tu_noise_{a..d}.csv,
+p1_frozen_{a,b}.csv (not committed).
