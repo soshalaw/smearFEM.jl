@@ -3789,3 +3789,8 @@ on Classes B (β ≥ 10), C view 0°, D.I (paper's 6 windows), E.I, physical tri
 not identical (paper used older code, 20-iteration cap; start cost differs 3–4e-4). Exact sensitivities: η within ~1 %
 (synthetic), β moves along flat directions; E.I windows 2–5 β 9.4–9.9 (truth 10; paper 0.45–593). 3p: β_top runs high
 (thousands), β_b near the 2p value: β_top not identifiable from squeeze-only contours. D.I beyond 30 s diverges (not traced).
+Class C rerun (same night, owner's "Rerun Class C views"): heights recomputed as paper 1's pipeline (est_h one bulk run with
+per-window estimates; pred_h chained k-1 → k); reproduces paper 1's saved est_h/pred_h to ≤ 3e-9 mm from its own estimates.
+Corrected gradient (frozen = paper's method): 15°/30°/45° η error 9.6→8.9, 10.6→9.1, 7.0→4.3 %; est_h error −12…−43 %,
+pred_h −10…−31 %; lower cost. 5°: negligible change (window 4 path differs, cost 18.80 vs 18.60). Exact ≈ corrected frozen
+(≤ ~1 %). Files: /home/user/paper1_classC_corrected/, report §5 of /home/user/paper1_replication_other_classes.md.
