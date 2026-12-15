@@ -3794,3 +3794,8 @@ per-window estimates; pred_h chained k-1 → k); reproduces paper 1's saved est_
 Corrected gradient (frozen = paper's method): 15°/30°/45° η error 9.6→8.9, 10.6→9.1, 7.0→4.3 %; est_h error −12…−43 %,
 pred_h −10…−31 %; lower cost. 5°: negligible change (window 4 path differs, cost 18.80 vs 18.60). Exact ≈ corrected frozen
 (≤ ~1 %). Files: /home/user/paper1_classC_corrected/, report §5 of /home/user/paper1_replication_other_classes.md.
+Figures for every paper-1 experiment (same night, owner: "Need plots for all runs replicate all experiments in paper 1"):
+`/home/user/paper1_replication_plots/` (A_direct_noisefree, A_noise, A_rendered, B/C/DE/P_windows, height_errors.csv, README).
+Heights recomputed as paper 1 (scratch `p1_heights2.jl`) reproduce paper 1's saved est_h/pred_h to ≤ 8e-9 mm for all 18 multi-window runs.
+D.II/D.III not replicable: the 4TU appendices zip has only Carreau/2 surface nodes + sim_params, no contours, nothing for Carreau/3.
+Class A β_gt is 0.01, 10, 50, 100, 500, 1000 (cases I–VI); the rendered table in the replication report had them shifted, fixed.
