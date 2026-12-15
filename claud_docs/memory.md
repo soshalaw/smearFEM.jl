@@ -3702,3 +3702,16 @@ Scripts only (scratch, not kept):
   (2639.9 < 2642.1; passed on a rerun: Gmsh run-to-run variation, no solver involved).
 - Assumes flat plates (global tangential directions); the curved indentor needs δP_t too.
 - Report: exact_sensitivities_report.{md,pdf} (outside the repo, /home/user in the cloud session).
+
+## 2026-12-15 — three-parameter fit (owner: "Start 3-parameter fit")
+
+- `_set_params!(model, scene, θ)` (smearOptimize.jl) replaces every `model.η = …; scene.β = …` pair in GN, GN-Tikhonov,
+  LM and both line searches; `_θ_str` for logs; `_warn_ill_conditioned` uses the weakest slip diagonal; `_val_check`
+  bounds every index ≥ 2 as a slip. A 2-parameter θ now EMPTIES `scene.β_top` (before: left as it was).
+- Synthetic fits (cylinder r 25 h 40, Hex Q2 ne 6, 1 s at dt 0.1, θ_gt [100, 50, 150] from [70, 80, 110], 3D side
+  nodes): noise-free gn/lm recover to ≤ 1.3e-8 (shear 20 N / −10 N, and squeeze only), 6–9 iterations, 4–17 s.
+  σ = 0.05 mm, seeds 1–5, lm: shear η ≤ 1.0e-3, β_top 3.1–10 %, β_b 0.5–6.1 %; squeeze only η ≤ 4.4e-3, β_top
+  1.9–15 %, β_b 1.6–55 % (seed 4: β_b 233). Hessian κ ~1e4 (raw parameter scales), the fit still converges.
+- Tests: fit_model_3d_test.jl new testset (24 checks, ~35 s): gn and lm, shear and squeeze, 2-parameter tie on a
+  β_top scene, estimate_window with 3 parameters, a 4-vector throws. tikhonov + stokes_optimization + cost_functions
+  93993/93993. The φ_s testset still fails as known (η 89.2, β 6043).

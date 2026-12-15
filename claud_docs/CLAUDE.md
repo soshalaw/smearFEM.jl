@@ -29,7 +29,10 @@ tangentially; bit-identical outputs). `simulate` returns a 10th output `plate` (
 β_top set, sensitivities `[η, β_top, β]`. Formulation: the owner's notes pp. 14–18 as corrected
 (slip-traction plate rows, symmetric). Tests: `test/squeeze_system_test.jl` 140. The Hex2 surface
 quadrature (2×2 on 9 nodes) leaves the slip mass matrices singular: see memory.md 2026-12-14.
-`fit_model` does not take β_top yet.
+**Three-parameter fit (2026-12-15):** `fit_model`/`estimate_window`/`predict_window` take θ = [η, β] (slips tied:
+`_set_params!` empties `scene.β_top`) or θ = [η, β_top, β_b] (sets `β_top`, `β`); stats add "θ", "θList", "β_top"
+("β" = bottom slip). Synthetic 3D side-node fits recover θ to ~1e-8 noise-free (gn, lm; shear and squeeze). With 0.05 mm
+noise, 5 seeds, 1 s: shear η ≤ 0.1 %, β_b ≤ 6 %, β_top ≤ 10 %; squeeze only η ≤ 0.4 %, β_top ≤ 15 %, β_b ≤ 55 %.
 **Exact sensitivities (2026-12-14, owner's "Exact shape term"):** `simulate` now adds the geometric term ∂v/∂X·S
 each step (`src/solver/shape_sensitivity.jl`: matrix-free (∂K/∂X·W)x, threaded, one extra solve per parameter on the
 reused factorization), so dX/dθ equals whole-run finite differences to ~1e-7 at every step (frozen was off by up to 40 %

@@ -85,3 +85,37 @@ end
     @test isapprox(first(st["η"]), θ_gt[1]; rtol=1e-2)
     @test isapprox(first(st["β"]), θ_gt[2]; rtol=1e-2)
 end
+
+# θ = [η, β_top, β_b]: top and bottom slip fitted apart, under a shear force (rows n, x, y), and
+# without shear (the top slip then shows only through the squeeze).
+@testset "fit_model with three parameters [η, β_top, β_b]" begin
+    θ3_gt, θ3_0 = [100.0, 50.0, 150.0], [70.0, 80.0, 110.0]
+    Fs = [F'; 20000.0 * ones(length(F))'; -10000.0 * ones(length(F))']
+    for (label, cp) in (("shear", Fs), ("squeeze", F))
+        mk(θ) = def_problem(geom, ne, θ[1], fem..., θ[3], cp, control, visc, sim_time, t_steps; β_top=[θ[2]])
+        m_gt, s_gt = mk(θ3_gt)
+        obs3 = Vector{AbstractArray}([x[:, side] for x in simulate(m_gt, s_gt, cond; sensitivities=false)[4]])
+        for method in (:gn, :lm)
+            m, s = mk(θ3_0)
+            st = fit_model(m, s, cond, obs3, copy(θ3_0); method=method)
+            @test length(st["θ"]) == 3
+            @test isapprox(st["θ"], θ3_gt; rtol=1e-3)
+            @test st["β_top"] == st["θ"][2] && st["β"] == st["θ"][3]
+            @test s.β_top == [st["θ"][2]] && s.β == [st["θ"][3]]
+            @test all(length(t) == 3 for t in st["θList"]) && length(st["θList"]) == length(st["cost_list"])
+        end
+    end
+    # a two-parameter fit ties the slips again, even on a scene made with β_top
+    m, s = def_problem(geom, ne, θ0[1], fem..., θ0[2], F, control, visc, sim_time, t_steps; β_top=[300.0])
+    st = fit_model(m, s, cond, obs, copy(θ0))
+    @test isempty(s.β_top) && !haskey(st, "β_top")
+    @test isapprox(st["θ"], θ_gt; rtol=1e-3)
+    # window estimation carries all three parameters
+    m, s = def_problem(geom, ne, 70.0, fem..., 110.0, F, control, visc, sim_time, t_steps; β_top=[80.0])
+    m_gt, s_gt = def_problem(geom, ne, 100.0, fem..., 150.0, F, control, visc, sim_time, t_steps; β_top=[50.0])
+    obs3 = Vector{AbstractArray}([x[:, side] for x in simulate(m_gt, s_gt, cond; sensitivities=false)[4]])
+    θw = [70.0, 80.0, 110.0]
+    estimate_window(m, s, cond, obs3, θw; method=:lm)
+    @test isapprox(θw, [100.0, 50.0, 150.0]; rtol=1e-3)
+    @test_throws ArgumentError fit_model(m, s, cond, obs3, [70.0, 80.0, 110.0, 1.0])
+end

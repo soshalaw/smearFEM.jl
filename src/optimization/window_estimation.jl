@@ -138,21 +138,21 @@ pre-fit state must copy it first.
 - `scene::SqueezeFlow`: scenario supplying the control history and this window's timing.
 - `conditions::Conditions`: camera model and output flags.
 - `obs`: observed border points for this window, `{B_{k,j}}`.
-- `θ::Vector{Float64}`: initial guess, overwritten with the converged estimate.
+- `θ::Vector{Float64}`: initial guess `[η, β]` or `[η, β_top, β_b]`, overwritten with the
+  converged estimate.
 - `outliers::Vector{Int}`: frame indices excluded from the cost.
 - `method::Symbol`: `:gn`, `:lm` or `:gn_tikhonov`.
 - `kwargs...`: forwarded to `fit_model`.
 
 # Returns
-- `stats::Dict`: as `fit_model` returns — `"η"`, `"β"`, `"cost_list"`, `"iterList"`, and the
+- `stats::Dict`: as `fit_model` returns — `"η"`, `"β"`, `"θ"`, `"cost_list"`, `"iterList"`, and the
   method's own extra keys.
 """
 function estimate_window(model::Stokes, scene::SqueezeFlow, conditions::Conditions,
                          obs, θ::Vector{Float64};
                          outliers::Vector{Int}=Int[], method::Symbol=:gn, kwargs...)
     stats = fit_model(model, scene, conditions, obs, θ; outliers=outliers, method=method, kwargs...)
-    θ[1] = stats["η"]
-    θ[2] = stats["β"]
+    θ .= stats["θ"]
     update_model!(model)
     return stats
 end
@@ -171,7 +171,8 @@ prediction left it.
 - `model::Stokes`: model used for prediction; mutated in place.
 - `scene::SqueezeFlow`: scenario; its `sim_time` and `cParam` must already describe this window.
 - `conditions::Conditions`: camera model and output flags.
-- `θ_prev`: the preceding window's converged `(η, β)` — a 2-tuple or a vector.
+- `θ_prev`: the preceding window's converged `(η, β)` — a 2-tuple or a vector — or
+  `[η, β_top, β_b]`.
 
 # Returns
 - the full `simulate` tuple, so callers take only what they need; `project_contours` turns it
@@ -180,7 +181,6 @@ prediction left it.
 function predict_window(model::Stokes, scene::SqueezeFlow, conditions::Conditions,
                         θ_prev::Union{AbstractVector{<:Real},Tuple{Real,Real}})
     reset_model!(model)
-    model.η = [float(θ_prev[1])]
-    scene.β = [float(θ_prev[2])]
+    _set_params!(model, scene, collect(float.(θ_prev)))
     return simulate(model, scene, conditions)
 end

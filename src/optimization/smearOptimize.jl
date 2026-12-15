@@ -20,6 +20,20 @@ function _simulate_contours(model::Stokes, scene::SqueezeFlow, conditions::Condi
     return μ_list, simBorderPts, gradList
 end
 
+# θ = [η, β] ties the top slip to the bottom's (β_top emptied, so `simulate` returns ∂/∂[η, β]);
+# θ = [η, β_top, β_b] sets them apart (`simulate` returns ∂/∂[η, β_top, β] in that order).
+function _set_params!(model::Stokes, scene::SqueezeFlow, θ::AbstractVector{<:Real})
+    @argcheck length(θ) in (2, 3) "θ must be [η, β] or [η, β_top, β_b]"
+    model.η = [θ[1]]
+    scene.β = [θ[end]]
+    scene.β_top = length(θ) == 3 ? [θ[2]] : Float64[]
+    return nothing
+end
+
+_θ_str(θ) = length(θ) == 3 ?
+    "η = $(round(θ[1], sigdigits=4)), β_top = $(round(θ[2], sigdigits=4)), β_b = $(round(θ[3], sigdigits=4))" :
+    "η = $(round(θ[1], sigdigits=4)), β = $(round(θ[2], sigdigits=4))"
+
 # 2 for contours, 3 for surface points.
 _point_dim(obs::AbstractVector) = size(_as_points(first(obs)), 1)
 
@@ -122,8 +136,7 @@ function _armijo_line_search(model::Stokes, scene::SqueezeFlow, conditions::Cond
         θ_trial = θ_prev - α * p_damped
         _val_check(θ_trial)
         
-        model.η = [θ_trial[1]]
-        scene.β = [θ_trial[2]]
+        _set_params!(model, scene, θ_trial)
         μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions, obsBorderPts)
         
         # Use cost-only version during line search (fast)
@@ -153,8 +166,7 @@ function _armijo_line_search(model::Stokes, scene::SqueezeFlow, conditions::Cond
     end
     
     # Fallback: compute gradients/Hessians for final trial (even if rejected)
-    model.η = [θ_trial[1]]
-    scene.β = [θ_trial[2]]
+    _set_params!(model, scene, θ_trial)
     μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions, obsBorderPts)
     d_trial, ∂d, ∂2d, pairs = contour_cost(simBorderPts, obsBorderPts, gradList, outliers=outliers, cost=cost)
     simBorderPts_accepted = simBorderPts
@@ -205,8 +217,7 @@ function _backtrack_line_search(model::Stokes, scene::SqueezeFlow, conditions::C
     @debug "      Trying α = 1.0 (full step)..."
     θ_trial = θ_prev - p_damped
     _val_check(θ_trial)
-    model.η = [θ_trial[1]]
-    scene.β = [θ_trial[2]]
+    _set_params!(model, scene, θ_trial)
     μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions, obsBorderPts)
     
     # Use cost-only version first (fast)
@@ -227,8 +238,7 @@ function _backtrack_line_search(model::Stokes, scene::SqueezeFlow, conditions::C
     @debug "      Trying α = 0.5 (half step)..."
     θ_trial = θ_prev - 0.5 * p_damped
     _val_check(θ_trial)
-    model.η = [θ_trial[1]]
-    scene.β = [θ_trial[2]]
+    _set_params!(model, scene, θ_trial)
     μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions, obsBorderPts)
     
     # Use cost-only version first (fast)
@@ -287,7 +297,7 @@ the two parameters, which is what makes a step unreliable.
 function _warn_ill_conditioned(t∂2d::Matrix{Float64})
     condition_number::Float64 = cond(t∂2d)
     H_η::Float64 = abs(t∂2d[1, 1])
-    H_β::Float64 = abs(t∂2d[2, 2])
+    H_β::Float64 = minimum(abs, diag(t∂2d)[2:end])   # the weakest slip direction
     H_ratio::Float64 = H_η / (H_β + 1e-12)
     if condition_number > 1e2 || H_ratio > 1e2
         @warn "Hessian: κ=$(round(condition_number, sigdigits=3)), H_β=$H_β, H_η=$H_η, ratio=$(round(H_ratio, sigdigits=3))"
@@ -312,7 +322,7 @@ not an implementation detail of either.
 """
 function _check_stop(iter::Int, c_grad::Float64, c_grad_rel::Float64, θ::Vector{Float64})
     if c_grad_rel < 1e-3 && c_grad < 1e-3
-        @info "Converged: relative cost change = $(round(c_grad_rel, sigdigits=3)), η = $(round(θ[1], sigdigits=4)), β = $(round(θ[2], sigdigits=4))"
+        @info "Converged: relative cost change = $(round(c_grad_rel, sigdigits=3)), $(_θ_str(θ))"
         return true
     end
     if iter ≥ 100
@@ -323,7 +333,7 @@ function _check_stop(iter::Int, c_grad::Float64, c_grad_rel::Float64, θ::Vector
 end
 
 """
-    _fit_stats(θ, ηpList, βpList, cost_list, iterList, simBorderPtsList)
+    _fit_stats(θ, ηpList, βpList, cost_list, iterList, simBorderPtsList, θList)
 
 Assemble the result dictionary every `fit_model` variant returns.
 
@@ -336,16 +346,20 @@ Assemble the result dictionary every `fit_model` variant returns.
 - `::Dict`: keys `"η"`, `"β"`, `"ηList"`, `"βList"`, `"cost_list"`, `"iterList"`,
   `"simBorderPtsList"`. Variants add their own keys to it.
 """
-function _fit_stats(θ::Vector{Float64}, ηpList, βpList, cost_list, iterList, simBorderPtsList)
-    return Dict(
+function _fit_stats(θ::Vector{Float64}, ηpList, βpList, cost_list, iterList, simBorderPtsList, θList=[θ])
+    stats = Dict{String,Any}(
         "η" => θ[1],
-        "β" => θ[2],
+        "β" => θ[end],
+        "θ" => copy(θ),
+        "θList" => θList,
         "ηList" => ηpList,
         "βList" => βpList,
         "cost_list" => cost_list,
         "iterList" => iterList,
         "simBorderPtsList" => simBorderPtsList,
     )
+    length(θ) == 3 && (stats["β_top"] = θ[2])
+    return stats
 end
 
 """
@@ -363,7 +377,7 @@ and `scene.β` in-place and returns per-iteration histories.
 - `conditions::Conditions`: observation conditions (camera matrix and object pose).
 - `obsBorderPts::AbstractVector`: observed points per time step: 2D contours or 3D
   surface points (compared with the side-surface nodes).
-- `θ::Vector{Float64}`: initial parameter vector `[η, β]`.
+- `θ::Vector{Float64}`: initial parameter vector `[η, β]` or `[η, β_top, β_b]`.
 
 # Keyword Arguments
 - `outliers::Vector{Int}`: frame indices to exclude from the cost (default: `[]`).
@@ -379,18 +393,18 @@ function _fit_model_GN(model::Stokes, scene::SqueezeFlow, conditions::Conditions
                    outliers::Vector{Int}=Int[], line_search_method::Symbol=:armijo,
                    store_border_pts::Bool=false, cost::ContourCost=ClosestPointCost())
     reset_model!(model)
-    model.η = [θ[1]]
-    scene.β = [θ[2]]
+    _set_params!(model, scene, θ)
 
     ηpList::Vector{Float64} = Float64[]
     βpList::Vector{Float64} = Float64[]
+    θList::Vector{Vector{Float64}} = Vector{Float64}[]
     cost_list::Vector{Float64} = Float64[]
     iterList::Vector{Float64} = Float64[]
     # Simulated contours at each accepted iterate; index-aligned with ηpList/cost_list.
     # Opt-in: one full contour set per iteration is large (frames × 2 × border points).
     simBorderPtsList::Vector{Any} = Any[]
     
-    @info "Initializing simulation with η: $(round(θ[1], sigdigits=4)), β: $(round(θ[2], sigdigits=4))"
+    @info "Initializing simulation with $(_θ_str(θ))"
     μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions, obsBorderPts)
 
     _point_dim(obsBorderPts) == 2 && @debug begin
@@ -403,7 +417,7 @@ function _fit_model_GN(model::Stokes, scene::SqueezeFlow, conditions::Conditions
     totdinit::Float64 = sum(d)/length(d)
 
     push!(ηpList,θ[1])
-    push!(βpList,θ[2])
+    push!(βpList, θ[end]); push!(θList, copy(θ))
     push!(cost_list,totdinit)
     push!(iterList,1)
     store_border_pts && push!(simBorderPtsList, simBorderPts)
@@ -421,7 +435,7 @@ function _fit_model_GN(model::Stokes, scene::SqueezeFlow, conditions::Conditions
         t∂2d .= 0.0
         t∂d .= 0.0
 
-        @debug "Current parameters: η = $(round(θ[1], sigdigits=4)), β = $(round(θ[2], sigdigits=4)), cost = $(round(totdinit, sigdigits=4))"
+        @debug "Current parameters: $(_θ_str(θ)), cost = $(round(totdinit, sigdigits=4))"
         t∂2d, t∂d = _accumulate_derivatives!(t∂2d, t∂d, ∂2d, ∂d, len_d)
 
         # Hessian diagnostics and damping
@@ -437,7 +451,7 @@ function _fit_model_GN(model::Stokes, scene::SqueezeFlow, conditions::Conditions
         end
 
         # Compute Newton step
-        @debug "Newton step (damped): [$(round(p[1], sigdigits=4)), $(round(p[2], sigdigits=4))]"
+        @debug "Newton step (damped): $(round.(p, sigdigits=4))"
 
         θ_prev::Vector{Float64} = copy(θ)
         cost_prev::Float64 = totdinit
@@ -453,15 +467,15 @@ function _fit_model_GN(model::Stokes, scene::SqueezeFlow, conditions::Conditions
         totdinit = totd
         
         Δη_rel = abs(θ[1] - θ_prev[1]) / (abs(θ_prev[1]) + 1e-12)
-        Δβ_rel = abs(θ[2] - θ_prev[2]) / (abs(θ_prev[2]) + 1e-12)
+        Δβ_rel = maximum(abs.(θ[2:end] - θ_prev[2:end]) ./ (abs.(θ_prev[2:end]) .+ 1e-12))
 
         iter = iter + 1
         push!(ηpList, θ[1])
-        push!(βpList, θ[2])
+        push!(βpList, θ[end]); push!(θList, copy(θ))
         push!(cost_list, totd)
         push!(iterList, iter)
         store_border_pts && push!(simBorderPtsList, simBorderPts)
-        @debug "Result: η = $(round(θ[1], sigdigits=4)), β = $(round(θ[2], sigdigits=4)), cost = $(round(totd, sigdigits=4))"
+        @debug "Result: $(_θ_str(θ)), cost = $(round(totd, sigdigits=4))"
         @debug "Deltas: Δη/η = $(round(Δη_rel, sigdigits=3)), Δβ/β = $(round(Δβ_rel, sigdigits=3)), Δcost = $(round(c_grad, sigdigits=3)) (rel: $(round(c_grad_rel, sigdigits=3)))"
 
         _check_stop(iter, c_grad, c_grad_rel, θ) && break
@@ -469,7 +483,7 @@ function _fit_model_GN(model::Stokes, scene::SqueezeFlow, conditions::Conditions
     
     @info "Optimization Complete"
 
-    stats = _fit_stats(θ, ηpList, βpList, cost_list, iterList, simBorderPtsList)
+    stats = _fit_stats(θ, ηpList, βpList, cost_list, iterList, simBorderPtsList, θList)
     return stats
 end
 
@@ -512,7 +526,7 @@ previous time window) rather than toward zero.
 - `conditions::Conditions` : observation conditions (camera matrix and object pose).
 - `obsBorderPts::AbstractVector` : observed points per time step: 2D contours or 3D
   surface points (compared with the side-surface nodes).
-- `θ::Vector{Float64}` : initial parameter vector `[η, β]`.
+- `θ::Vector{Float64}` : initial parameter vector `[η, β]` or `[η, β_top, β_b]`.
 
 # Keyword Arguments
 - `outliers::Vector{Int}` : frame indices excluded from the cost (default: `Int[]`).
@@ -548,18 +562,18 @@ function _fit_model_GN_tikhonov(model::Stokes, scene::SqueezeFlow, conditions::C
     @argcheck all(isfinite, λ_scale) "λ_scale entries must be finite"
 
     reset_model!(model)
-    model.η = [θ[1]]
-    scene.β = [θ[2]]
+    _set_params!(model, scene, θ)
 
     ηpList::Vector{Float64} = Float64[]
     βpList::Vector{Float64} = Float64[]
+    θList::Vector{Vector{Float64}} = Vector{Float64}[]
     cost_list::Vector{Float64} = Float64[]
     iterList::Vector{Float64} = Float64[]
     # Simulated contours at each accepted iterate; index-aligned with ηpList/cost_list.
     # Opt-in: one full contour set per iteration is large (frames × 2 × border points).
     simBorderPtsList::Vector{Any} = Any[]
     
-    @info "Initializing simulation with η: $(round(θ[1], sigdigits=4)), β: $(round(θ[2], sigdigits=4))"
+    @info "Initializing simulation with $(_θ_str(θ))"
     μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions, obsBorderPts)
 
     _point_dim(obsBorderPts) == 2 && @debug begin
@@ -594,7 +608,7 @@ function _fit_model_GN_tikhonov(model::Stokes, scene::SqueezeFlow, conditions::C
     totdinit::Float64 = data_cost_init + R(θ)
 
     push!(ηpList,θ[1])
-    push!(βpList,θ[2])
+    push!(βpList, θ[end]); push!(θList, copy(θ))
     push!(cost_list,totdinit)
     push!(iterList,1)
     store_border_pts && push!(simBorderPtsList, simBorderPts)
@@ -613,7 +627,7 @@ function _fit_model_GN_tikhonov(model::Stokes, scene::SqueezeFlow, conditions::C
         t∂2d .= 0.0
         t∂d .= 0.0
 
-        @debug "Current parameters: η = $(round(θ[1], sigdigits=4)), β = $(round(θ[2], sigdigits=4)), cost = $(round(totdinit, sigdigits=4))"
+        @debug "Current parameters: $(_θ_str(θ)), cost = $(round(totdinit, sigdigits=4))"
         t∂2d, t∂d = _accumulate_derivatives!(t∂2d, t∂d, ∂2d, ∂d, len_d)
 
         condition_number::Float64, _ = _warn_ill_conditioned(t∂2d)
@@ -627,14 +641,13 @@ function _fit_model_GN_tikhonov(model::Stokes, scene::SqueezeFlow, conditions::C
             # which the cost-vs-penalty comparison alone does not reveal.
             prior_ratio = diag(∇²R) ./ max.(abs.(diag(t∂2d/len_d)), 1e-300)
             dom = maximum(prior_ratio) > 1 ? "  [prior dominates]" : ""
-            @debug "Prior/data precision: η = $(round(prior_ratio[1], sigdigits=3)), " *
-                   "β = $(round(prior_ratio[2], sigdigits=3))$dom"
+            @debug "Prior/data precision (θ order): $(round.(prior_ratio, sigdigits=3))$dom"
         end
 
         p = t∂2d_reg \ t∂d_reg
 
         # Compute Newton step
-        @debug "Newton step (damped): [$(round(p[1], sigdigits=4)), $(round(p[2], sigdigits=4))]"
+        @debug "Newton step (damped): $(round.(p, sigdigits=4))"
 
         θ_prev::Vector{Float64} = copy(θ)
         cost_prev::Float64 = totdinit
@@ -653,15 +666,15 @@ function _fit_model_GN_tikhonov(model::Stokes, scene::SqueezeFlow, conditions::C
         totdinit = totd
         
         Δη_rel = abs(θ[1] - θ_prev[1]) / (abs(θ_prev[1]) + 1e-12)
-        Δβ_rel = abs(θ[2] - θ_prev[2]) / (abs(θ_prev[2]) + 1e-12)
+        Δβ_rel = maximum(abs.(θ[2:end] - θ_prev[2:end]) ./ (abs.(θ_prev[2:end]) .+ 1e-12))
 
         iter = iter + 1
         push!(ηpList, θ[1])
-        push!(βpList, θ[2])
+        push!(βpList, θ[end]); push!(θList, copy(θ))
         push!(cost_list, totd)
         push!(iterList, iter)
         store_border_pts && push!(simBorderPtsList, simBorderPts)
-        @debug "Result: η = $(round(θ[1], sigdigits=4)), β = $(round(θ[2], sigdigits=4)), cost = $(round(totd, sigdigits=4))"
+        @debug "Result: $(_θ_str(θ)), cost = $(round(totd, sigdigits=4))"
         @debug "Deltas: Δη/η = $(round(Δη_rel, sigdigits=3)), Δβ/β = $(round(Δβ_rel, sigdigits=3)), Δcost = $(round(c_grad, sigdigits=3)) (rel: $(round(c_grad_rel, sigdigits=3)))"
 
         _check_stop(iter, c_grad, c_grad_rel, θ) && break
@@ -669,7 +682,7 @@ function _fit_model_GN_tikhonov(model::Stokes, scene::SqueezeFlow, conditions::C
     
     @info "Optimization Complete"
 
-    stats = _fit_stats(θ, ηpList, βpList, cost_list, iterList, simBorderPtsList)
+    stats = _fit_stats(θ, ηpList, βpList, cost_list, iterList, simBorderPtsList, θList)
     # Tikhonov-only: the converged regularized Hessian and the frozen weight vector.
     stats["H"] = t∂2d_reg
     stats["λ"] = λ
@@ -690,12 +703,14 @@ Optimize model parameters using Levenberg-Marquardt algorithm with adaptive damp
 - `obsBorderPts::AbstractVector` : Observed points per time step: 2D contours (2 × n) or
   3D surface points, which are compared with the side-surface nodes without the camera; perception
   fields `(; phi, grid)` for `cost=GatedClosestPointCost(...)`
-- `θ::Vector{Float64}` : Initial parameters [η, β]
+- `θ::Vector{Float64}` : Initial parameters `[η, β]` or `[η, β_top, β_b]`
 - `outliers::Vector{Int}` : Frame indices to skip (default: [])
 - `λ::Float64` : Initial damping parameter (default: 1e-3)
 
 # Returns
-- `stats::Dict` : Optimization results with keys "η", "β", "ηList", "βList", "cost_list", "iterList"
+- `stats::Dict` : Optimization results with keys "η", "β" (the bottom slip when three parameters
+  are fitted), "θ" (the converged vector), "θList", "ηList", "βList", "cost_list", "iterList",
+  and "β_top" when three parameters are fitted
 
 # Details
 Implements adaptive trust-region Levenberg-Marquardt with gain ratio ρ for step acceptance.
@@ -706,21 +721,21 @@ function _fit_model_LM(model::Stokes, scene::SqueezeFlow, conditions::Conditions
                       outliers::Vector{Int}=Int[], λ::Float64=1e-3, cost::ContourCost=ClosestPointCost())
                       
     reset_model!(model)
-    model.η = [θ[1]]
-    scene.β = [θ[2]]
+    _set_params!(model, scene, θ)
 
     ηpList::Vector{Float64} = Float64[]
     βpList::Vector{Float64} = Float64[]
+    θList::Vector{Vector{Float64}} = Vector{Float64}[]
     cost_list::Vector{Float64} = Float64[]
     iterList::Vector{Float64} = Float64[]
     
-    @info "Initializing simulation with η: $(round(θ[1], sigdigits=4)), β: $(round(θ[2], sigdigits=4))"
+    @info "Initializing simulation with $(_θ_str(θ))"
     μ_list, simBorderPts, gradList = _simulate_contours(model, scene, conditions, obsBorderPts)
     d, ∂d, ∂2d, _ = contour_cost(simBorderPts, obsBorderPts, gradList, outliers=outliers, cost=cost)
     cost_prev::Float64 = sum(d)/length(d)
 
     push!(ηpList, θ[1])
-    push!(βpList, θ[2])
+    push!(βpList, θ[end]); push!(θList, copy(θ))
     push!(cost_list, cost_prev)
     push!(iterList, 1)
 
@@ -733,7 +748,7 @@ function _fit_model_LM(model::Stokes, scene::SqueezeFlow, conditions::Conditions
         @info "Iteration $iter"
 
         reset_model!(model)
-        @debug "Current parameters: η = $(round(θ[1], sigdigits=4)), β = $(round(θ[2], sigdigits=4)), cost = $(round(cost_prev, sigdigits=4))"
+        @debug "Current parameters: $(_θ_str(θ)), cost = $(round(cost_prev, sigdigits=4))"
         
         t∂2d .= 0.0
         t∂d .= 0.0
@@ -750,8 +765,7 @@ function _fit_model_LM(model::Stokes, scene::SqueezeFlow, conditions::Conditions
         θ = _val_check(θ)
         
         reset_model!(model)
-        model.η = [θ[1]]
-        scene.β = [θ[2]]
+        _set_params!(model, scene, θ)
         _, simBorderPts, gradList = _simulate_contours(model, scene, conditions, obsBorderPts)
         d, ∂d, ∂2d, _ = contour_cost(simBorderPts, obsBorderPts, gradList, outliers=outliers, cost=cost)
         totd::Float64 = sum(d) / len_d
@@ -776,15 +790,15 @@ function _fit_model_LM(model::Stokes, scene::SqueezeFlow, conditions::Conditions
         end
 
         Δη_rel::Float64 = abs(θ[1] - θ_prev[1]) / (abs(θ_prev[1]) + 1e-12)
-        Δβ_rel::Float64 = abs(θ[2] - θ_prev[2]) / (abs(θ_prev[2]) + 1e-12)
+        Δβ_rel::Float64 = maximum(abs.(θ[2:end] - θ_prev[2:end]) ./ (abs.(θ_prev[2:end]) .+ 1e-12))
 
         if ρ > 0
             iter = iter + 1
             push!(ηpList, θ[1])
-            push!(βpList, θ[2])
+            push!(βpList, θ[end]); push!(θList, copy(θ))
             push!(cost_list, totd)
             push!(iterList, iter)
-            @debug "Result: η = $(round(θ[1], sigdigits=4)), β = $(round(θ[2], sigdigits=4)), cost = $(round(totd, sigdigits=4))"
+            @debug "Result: $(_θ_str(θ)), cost = $(round(totd, sigdigits=4))"
             @debug "Deltas: Δη/η = $(round(Δη_rel, sigdigits=3)), Δβ/β = $(round(Δβ_rel, sigdigits=3)), Δcost = $(round(c_grad, sigdigits=3)) (rel: $(round(c_grad_rel, sigdigits=3)))"
             
             if c_grad_rel < 1e-4
@@ -805,12 +819,15 @@ function _fit_model_LM(model::Stokes, scene::SqueezeFlow, conditions::Conditions
 
     stats = Dict(
         "η" => θ[1],
-        "β" => θ[2],
-        "ηList" => ηpList, 
+        "β" => θ[end],
+        "ηList" => ηpList,
         "βList" => βpList,
+        "θ" => copy(θ),
+        "θList" => θList,
         "cost_list" => cost_list,
         "iterList" => iterList
     )
+    length(θ) == 3 && (stats["β_top"] = θ[2])
     return stats
 end
 
@@ -829,7 +846,10 @@ Dispatches to appropriate optimization method based on `method` parameter.
 - `conditions::Conditions` : Boundary and initial conditions
 - `obsBorderPts::AbstractVector` : Observed points per time step: 2D contours (2 × n) or
   3D surface points, which are compared with the side-surface nodes without the camera
-- `θ::Vector{Float64}` : Initial parameters [η, β]
+- `θ::Vector{Float64}` : Initial parameters, `[η, β]` (one slip coefficient for both plates;
+  the scene's `β_top` is emptied) or `[η, β_top, β_b]` (top and bottom slip fitted apart; the
+  scene's `β_top` and `β` are set from it). Shape data identify `β_top` only weakly under force
+  control: check the fitted value's spread before trusting it.
 - `outliers::Vector{Int}` : Frame indices to skip (default: [])
 - `method::Symbol` : Optimization algorithm (default: `:gn`)
   - `:gn` - Gauss-Newton with damping and line search
@@ -849,7 +869,9 @@ Dispatches to appropriate optimization method based on `method` parameter.
   - `:lm` — `λ::Float64`, the initial Levenberg-Marquardt damping.
 
 # Returns
-- `stats::Dict` : Optimization results with keys "η", "β", "ηList", "βList", "cost_list", "iterList"
+- `stats::Dict` : Optimization results with keys "η", "β" (the bottom slip when three parameters
+  are fitted), "θ" (the converged vector), "θList", "ηList", "βList", "cost_list", "iterList",
+  and "β_top" when three parameters are fitted
 
 # Throws
 - `ArgumentError` : If `method` is not `:gn`, `:gn_tikhonov` or `:lm`
@@ -934,7 +956,7 @@ function _val_check(v::Vector{Float64})::Vector{Float64}
                 v[i] = η_max
                 @warn "η: Above maximum ($η_max), clamped"
             end
-        elseif i == 2  # β parameter (penalty for slip condition)
+        else  # β, or β_top and β_b (penalty for slip condition)
             if v[i] < 0
                 v[i] = abs(v[i])
                 @warn "β: Negative value, taking absolute"
