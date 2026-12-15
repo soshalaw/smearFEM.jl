@@ -3725,6 +3725,15 @@ sensitivities (default). θ = [η, β₂ top, β₁ bottom]; "2p" = the old tied
 - Same mesh (truth and fit ne 6), θ_gt [100, 50, 150]: 3p exact (≤ 4e-10); 2p η 0.24 %, β 80.7 (misspecified).
 - Truth ne 16, fit ne 6: slips diverge, also on paper 1's own case [100, 100, 100] with the 2p fit (β 11136, η 1.4 %);
   3p [108, 7381, 8.5]. Cost floor ~12.4. Mesh error of ne 6 dominates the slips; η stays within 1.4–8 %.
+  **WRONG DIAGNOSIS, corrected the same day (owner: "this says something is wrong with the gradients"):** the gradients are
+  right (analytic = central FD to 1e-6 along the whole fit path, scratch `grad_check.jl`) and the mesh is not the cause.
+  The script used the RAW hull points of the ne 16 truth as observations (196 points, gaps up to 73 px along the straight
+  sides), so `ClosestPointCost` measured distance to the nearest sparse point: a floor of 13.4 already at t = 0 that more
+  bulging lowers, so the cost fell monotonically toward no-slip. Paper 1's code observes `contour_data` = `obs_border_pts`
+  = `fit_curve` (cubic spline through the hull points, sampled 1:0.1:len). With that (or any densified contour) the floor is
+  0.03 and the truth is the minimum. Noise-free ne 16 → ne 6, θ_gt [100, 100, 100], spline obs: 3p [99.95, 105.1, 107.1],
+  2p [99.97, 106.2]. **Synthetic 2D observations must go through `fit_curve`, as paper 1 does.** The ne 16 → ne 10 rows
+  above used raw points too and should be rerun.
 - Truth ne 16, fit ne 10, θ_gt [100, 50, 150]: noise-free 3p [101.8, 53.3, 160.0] (1.8 / 6.5 / 6.6 %); 2p [102.3, 94.3].
   σ 1 px (3 seeds): 3p η ≤ 0.9 %, β₂ 6.6–11 %, β₁ 1.3–6.6 %; 2p η ≤ 1.5 %, β 87–89. σ 2 px: 3p η ≤ 1.4 %, β₂ 1.5–7 %,
   β₁ 2.1–7 %; 2p β 81–90. Fits 12–16 iterations, ~2 min each (3p), ~1.5 min (2p).
