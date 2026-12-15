@@ -3778,3 +3778,14 @@ Report: `/home/user/paper1_replication_report.md` (outside the repo). Ground tru
 - 3 params: equal slips recovered at σ 0.5; at higher σ β_top low, β_b high (VI σ 2: 133 / 565).
 Scripts and CSVs: scratchpad p1_identity.jl/.csv, p1_4tu.jl, p1_4tu_v2.jl (FROZEN, P1START), p1_4tu_noise_{a..d}.csv,
 p1_frozen_{a,b}.csv (not committed).
+
+## 2026-12-15 (night) — paper-1 rendered, physical, Classes B–E replicated on the 4TU data (force [−F; 0; 0])
+
+Report: `/home/user/paper1_replication_other_classes.md` (outside the repo). Frozen 2p reproduces paper 1 to ≤ 4e-8
+on Classes B (β ≥ 10), C view 0°, D.I (paper's 6 windows), E.I, physical trials 3–5; free-slip β (< 0.1) drifts by round-off
+(B1, trials 2, 5); physical trial 1 differs from window 2 (ill-conditioned, 18 iterations). **Paper 1's Class C views
+5°–45° used the unrotated contour sensitivities (back_project bug, fixed 2026-10-14):** with the old line restored
+(script `OLDGRAD=1`) they match to ≤ 9e-8; corrected fits differ by up to 7 % in η and 15× in β. Class A rendered: close,
+not identical (paper used older code, 20-iteration cap; start cost differs 3–4e-4). Exact sensitivities: η within ~1 %
+(synthetic), β moves along flat directions; E.I windows 2–5 β 9.4–9.9 (truth 10; paper 0.45–593). 3p: β_top runs high
+(thousands), β_b near the 2p value: β_top not identifiable from squeeze-only contours. D.I beyond 30 s diverges (not traced).
