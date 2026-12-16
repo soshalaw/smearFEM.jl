@@ -3838,3 +3838,15 @@ different branch features/probe"; then "Convert all docs to ADT notation and the
   force), both windows recover θ. A flat `ProbeContact` fits with the plate's iterates (costs 1e-6, θ 1e-7). Tests:
   probe_test.jl "fits with a probe" (12 checks, ne 4, 3 + 3 steps, ~1 min). Scripts: scratch psens/fitprobe.jl,
   window2.jl.
+- Immersed sphere (same day, task "Basset"): the handoff's plan (exact unbounded field on a box, traction on one wall,
+  pressure fixed) needs inhomogeneous Dirichlet data and a traction load, neither in ProbeSystem. Done instead in a
+  concentric spherical container (R 5, b 25, wall fixed): ψ = sin²θ f, f = A r⁴ + B r² + C r + D/r, f(b) = f'(b) = 0,
+  f(R) = −R²/2, η(6AR + 6D/R⁴) = β_c(f'(R)/R + 1), drag −8πηC; matches Haberman (no slip) to 3e-11 and Basset as
+  b → ∞. Mesh: test/data/probe/sphere_shell.geo (OCC BooleanDifference, Threshold field h_in → 5 h_in, curved P2
+  faces), read with `_get_mesh_data` (groups Top = sphere, Bottom = wall); scene built by hand (C_uc without the wall's
+  dofs, q blocks spzeros). C_zz/c − 1 (ℓ_c/R 0, 0.1, 1, ∞): h 2.0 (2941 nodes) 1.39e-2, 8.5e-3, 5.8e-3, 9.0e-3; 1.4
+  (7601) 3.84e-3, 2.47e-3, 1.63e-3, 2.39e-3; 1.0 (18553) 1.13e-3, 7.4e-4, 5.1e-4, 7.3e-4; 0.7 (50193) 3.08e-4,
+  1.99e-4, 1.29e-4, 1.90e-4: order ~3.6, always positive. The closed container leaves the pressure constant free but
+  the matrix is not singular (∫N_a n dΓ ∦ n_a on the discrete surface): Pardiso = UMFPACK on C to 1.4e-11, same mean
+  pressure, residuals ≤ 1.4e-12; no pin. Test "immersed sphere" (13 checks, h 2 and 1.4, ~35 s, Gmsh API path as on
+  CI: no CLI in this container). Report appendix C.2 updated ("As implemented"). Scripts: scratch basset/.

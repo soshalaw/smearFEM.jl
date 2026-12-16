@@ -1,6 +1,7 @@
 using smearFEM
 using Test
 using LinearAlgebra
+using SparseArrays
 
 # The rigid probe of arbitrary shape (src/solver/probe.jl, probe_system.jl;
 # probe_arbitrary_surface.pdf).
@@ -337,6 +338,71 @@ const PR = smearFEM
             @test Cs[1][1, 1] > Cs[2][1, 1] > Cs[3][1, 1]
             @test abs(Cs[2][3, 3] / Cs[3][3, 3] - 1) < 1e-3
         end
+    end
+
+    @testset "immersed sphere: drag against the exact solution" begin
+        # A slip sphere (radius a, the probe) translating inside a fixed no-slip sphere (radius b), Stokes
+        # flow. Exact: ψ = sin²θ f(r), f = A r⁴ + B r² + C r + D/r (U = 1 along the axis), drag = -8πηC;
+        # Navier slip on the sphere: η(6Aa + 6D/a⁴) = β_c(f'(a)/a + U). Basset's formula is its b → ∞ limit.
+        function shell_drag(η, β_c, a, b)
+            M = [b^4 b^2 b 1/b;
+                 4b^3 2b 1 -1/b^2;
+                 a^4 a^2 a 1/a;
+                 (6η * a - 4β_c * a^2) (-2β_c) (-β_c / a) (6η / a^4 + β_c / a^3)]
+            return -8π * η * (M \ [0.0, 0.0, -a^2 / 2, β_c])[3]
+        end
+        a, b, η_s = 5.0, 25.0, 100.0
+        λ = a / b
+        @test shell_drag(η_s, 1e12, a, b) ≈                   # no slip: Haberman's wall correction
+              6π * η_s * a * (1 - λ^5) / (1 - 9λ / 4 + 5λ^3 / 2 - 9λ^5 / 4 + λ^6) rtol = 1e-9
+        ℓ = 2.0                                                # Basset, to O(a/b) = 5e-6
+        @test shell_drag(η_s, η_s / ℓ, a, 1e6) ≈ 6π * η_s * a * (1 + 2ℓ / a) / (1 + 3ℓ / a) rtol = 2e-5
+
+        # Tet P2/P1 (curved P2 faces on both spheres), graded from h_in at the probe to 5 h_in at the wall;
+        # the outer sphere's velocities fixed, every face of the inner one in contact
+        function shell(h_in, dir)
+            X, IEN, faces, nN, sets, ne = PR._get_mesh_data(joinpath(dir, "shell_$(h_in).msh");
+                params=Dict{String,Any}("a" => a, "b" => b, "h_in" => h_in, "h_out" => 5h_in),
+                template_path=joinpath(@__DIR__, "data", "probe", "sphere_shell.geo"), mesh_order=2,
+                mesh_dim=3, body_group="Volume", body_dim=3, face_groups=["Top", "Bottom"],
+                node_set_groups=["Top", "Bottom"])
+            inner, outer = sets
+            mesh(ndof) = PR.MeshgridCylinder(r=b, h=2b, NodeList=copy(X), IEN=IEN, IEN_top=faces[1],
+                IEN_bottom=faces[2], IEN_sides=faces[2], ID=PR._dof_ids(ndof, nN), volume_element_shape=:Tet,
+                basis_order=2, nNodes=nN, ne=ne, top_nodes=inner, bottom_nodes=outer, side_nodes=outer)
+            corners = sort(unique(vec(IEN[1:4, :])))
+            index = zeros(Int, nN)
+            index[corners] = eachindex(corners)
+            mesh_p = PR.MeshgridCylinder(r=b, h=2b, NodeList=X[:, corners], IEN=index[IEN[1:4, :]],
+                IEN_top=index[faces[1][1:3, :]], IEN_bottom=index[faces[2][1:3, :]],
+                IEN_sides=index[faces[2][1:3, :]], ID=PR._dof_ids(1, length(corners)),
+                volume_element_shape=:Tet, basis_order=1, nNodes=length(corners), ne=ne)
+            model = Stokes(ndim=3, mesh_x=mesh(1), mesh_u=mesh(3), nDof_u=3, mesh_p=mesh_p, nDof_p=1, η=[η_s])
+            free = trues(3nN)
+            free[vec([3(k - 1) + i for i in 1:3, k in outer])] .= false
+            return model, sparse(1.0I, 3nN, 3nN)[:, free], size(faces[1], 2)
+        end
+        dir = mktempdir()
+        errors = map((2.0, 1.4)) do h_in
+            model, C_uc, nfaces = shell(h_in, dir)
+            q0 = spzeros(size(C_uc, 1), 1)
+            map((0.0, 0.1a, a, Inf)) do ℓ                      # slip length η/β_c; 0 = no slip
+                β_c = ℓ == 0 ? 1e7 : η_s / ℓ
+                scene = SqueezeFlow([1.0], [q0, q0, q0], C_uc, "velocity", dt, dt, "constant",
+                                    reshape([-1.0, 0.0, 0.0], 3, 1), [β_c])
+                sys = PR._probe_system(model, scene, collect(1:nfaces))
+                PR._assemble_probe_system!(sys, model, PR.StokesBasisCache(model), SphereProbe(a), zeros(3),
+                                           η_s, 1.0, β_c)
+                C = PR._probe_unit_responses!(sys)
+                exact = shell_drag(η_s, β_c, a, b)
+                @test maximum(abs.(C - Diagonal(C))) < 1e-3 * exact      # isotropic
+                maximum(abs.(diag(C) ./ exact .- 1))
+            end
+        end
+        # 0.6–1.4 % at h_in 2 (2.5 elements per radius), 0.16–0.39 % at 1.4: order ~3.6 in the element size
+        @test all(errors[1] .< 2.5e-2)
+        @test all(errors[2] .< 6e-3)
+        @test all(errors[2] .< errors[1] ./ 2.5)
     end
 
     @testset "fits with a probe (scene.probe)" begin

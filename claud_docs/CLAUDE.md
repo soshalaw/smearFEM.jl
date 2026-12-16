@@ -58,7 +58,7 @@ factorization per step, three unit responses Z, C = E'SE - G'Z, mixed control pe
 rows (n, t1, t2) = (z, x, y), as for the plate; β_c = `scene.β_top` or β. Contact set fixed per run (`contact_faces`,
 default = top faces on the probe); `indent_mesh!` fits a flat-topped mesh to a curved probe (linear blend to the table).
 Factorization every step (no lagged solves). Flat probe = `simulate` to ~1e-9 in force, velocity,
-shear and mixed modes (the old solver's tolerance). Tests `test/probe_test.jl` 176 (~3 min; fits with a probe, UMFPACK = Pardiso, Tet P2/P1 Gmsh, convergence of C); squeeze_system 260 still
+shear and mixed modes (the old solver's tolerance). Tests `test/probe_test.jl` 189 (~2.6 min; immersed sphere, fits with a probe, UMFPACK = Pardiso, Tet P2/P1 Gmsh, convergence of C); squeeze_system 260 still
 pass after `_volume_matrices!`/`_gather_all!` were factored out of `_assemble_squeeze_system!` (shared by both systems).
 **Sensitivities (2026-12-16, owner: "then do the sensitivity"):** `simulate_probe(...; sensitivities=true,
 frozen_geometry=false)` returns `sensitivity = (; θ, pos3D, probe_position, probe_velocity, force, moment)` over
@@ -76,6 +76,10 @@ order ~1.1–1.35 (rim singularity; 0.15 % at ne 6, 0.05 % at ne 16), area to 3r
 `SqueezeFlow`, default nothing) makes `fit_model`, `estimate_window` and `predict_window` run `simulate_probe` with its
 sensitivities (3D side nodes or 2D contours, 2 or 3 parameters); `estimate_window` moves `x_p` to where the probe ended
 and keeps the faces (two windows = one run to 2e-14). Set it after `def_problem` and `indent_mesh!`.
+**Immersed sphere (Basset, 2026-12-16):** a slip sphere translating inside a fixed no-slip sphere (exact closed form for
+any container; Basset is its large-container limit), Tet P2/P1 Gmsh shell (`test/data/probe/sphere_shell.geo`, OCC):
+C/c_exact − 1 falls at order ~3.6 in the element size for ℓ_c/R = 0, 0.1, 1, ∞ (0.03 % at h 0.7 mm, R 5); no
+pressure pin needed in the closed container (near-null mode; Pardiso = UMFPACK to 1e-11, same mean pressure).
 
 ## Two documentation layers (user, 2026-10-14)
 
