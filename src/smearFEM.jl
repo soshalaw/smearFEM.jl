@@ -92,6 +92,7 @@ include("solver/shape_sensitivity.jl")
 include("solver/stokes_setup.jl")
 include("solver/probe.jl")
 include("solver/probe_system.jl")
+include("solver/probe_sensitivity.jl")
 include("solver/run_example.jl")
 
 include("optimization/cost_functions.jl")

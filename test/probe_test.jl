@@ -155,6 +155,93 @@ const PR = smearFEM
         end
     end
 
+    @testset "sensitivities" begin
+        conditions = Conditions(camera_matrix=get_camera_matrix(), obj_pose=[150.0, 0.0, 20.0],
+                                viewing_angles=[0.0])
+        rel(a, b) = norm(a - b) / norm(b)
+
+        @testset "flat probe = simulate's exact sensitivities" begin
+            sim_time = 0.3
+            nsteps = round(Int, sim_time / dt)
+            F = fill(-9518.61, nsteps)
+            shear = vcat(fill(-1.0, 1, nsteps), fill(2000.0, 1, nsteps), fill(-1000.0, 1, nsteps))
+            for (label, cparam, control, β_top) in (("squeeze, one β", F, "force", Float64[]),
+                                                    ("mixed shear, β_top ≠ β", shear,
+                                                     ["velocity", "force", "force"], [50.0]))
+                @testset "$label" begin
+                    model, scene = problem(cparam, control, sim_time; β_top=β_top)
+                    g = simulate(model, scene, conditions)[7]
+                    S = simulate_probe(model, scene, FlatProbe(); sensitivities=true).sensitivity
+                    @test S.θ == (isempty(β_top) ? (:η, :β) : (:η, :β_c, :β_b))
+                    @test size(S.pos3D[end]) == size(g[end])
+                    @test all(k -> rel(S.pos3D[k], g[k]) <= 1e-7, 2:length(g))
+                end
+            end
+        end
+
+        # off-axis ellipsoid: every direction and parameter couples, and the normals turn
+        probe, x_p, β_c = EllipsoidProbe(35.0, 25.0, 20.0), [2.0, -1.0, h + 17.0], 80.0
+        sim_time = 0.3
+        nsteps = round(Int, sim_time / dt)
+        θ0 = (η, β_c, β)
+        function set_param!(model, scene, j, v)
+            j == 1 && (model.η = model.η isa AbstractVector ? [v] : v)
+            j == 2 && (scene.β_top = [v])
+            j == 3 && (scene.β = scene.β isa AbstractVector ? [v] : v)
+        end
+        # central differences of whole runs, relative step 1e-5
+        function fd_runs(model, scene, faces, j)
+            ε = 1e-5 * θ0[j]
+            run(v) = (set_param!(model, scene, j, v);
+                      simulate_probe(model, scene, probe; x_p=x_p, faces=faces))
+            rp, rm = run(θ0[j] + ε), run(θ0[j] - ε)
+            set_param!(model, scene, j, θ0[j])
+            return map(f -> (getfield(rp, f) - getfield(rm, f)) / 2ε,
+                       (pos=:pos3D, xp=:probe_position, up=:probe_velocity, F=:force, M=:moment))
+        end
+
+        @testset "curved probe under force: whole-run finite differences" begin
+            push = vcat(fill(-5000.0, 1, nsteps), fill(800.0, 1, nsteps), fill(-300.0, 1, nsteps))
+            model, scene = problem(push, "force", sim_time; β_top=[β_c])
+            faces = indent_mesh!(model, probe, x_p)
+            res = simulate_probe(model, scene, probe; x_p=x_p, faces=faces, sensitivities=true)
+            S = res.sensitivity
+            @test S.θ == (:η, :β_c, :β_b)
+            for j in 1:3
+                fd = fd_runs(model, scene, faces, j)
+                @test rel(S.pos3D[end][:, :, j], fd.pos[end]) <= 1e-5
+                @test rel(S.probe_position[:, j, :], fd.xp) <= 1e-5
+                @test rel(S.probe_velocity[:, j, :], fd.up) <= 1e-5
+                @test rel(S.moment[:, j, :], fd.M) <= 1e-5
+                @test norm(S.force[:, j, :]) <= 1e-10 * 5000 / θ0[j]      # the force is prescribed
+            end
+            # step 1, frozen geometry: η∂_η + β_c∂_βc + β_b∂_βb = -1 on the velocities
+            @test sum(θ0[j] .* S.probe_velocity[:, j, 1] for j in 1:3) ≈ -res.probe_velocity[:, 1] rtol =
+                  1e-10
+            # paper 1's frozen geometry: exact after one step only
+            Sf = simulate_probe(model, scene, probe; x_p=x_p, faces=faces, sensitivities=true,
+                                frozen_geometry=true).sensitivity
+            @test Sf.pos3D[2] ≈ S.pos3D[2] rtol = 1e-12
+            @test rel(Sf.pos3D[end], S.pos3D[end]) > 1e-4
+        end
+
+        @testset "curved probe under velocity: homogeneity of the whole run" begin
+            vel = vcat(fill(-1.0, 1, nsteps), fill(0.3, 1, nsteps), fill(-0.2, 1, nsteps))
+            model, scene = problem(vel, "velocity", sim_time; β_top=[β_c])
+            faces = indent_mesh!(model, probe, x_p)
+            res = simulate_probe(model, scene, probe; x_p=x_p, faces=faces, sensitivities=true)
+            S = res.sensitivity
+            # the motion does not depend on θ's scale, the forces scale with it
+            @test norm(sum(θ0[j] .* S.pos3D[end][:, :, j] for j in 1:3)) <= 1e-10 * norm(S.pos3D[end])
+            @test norm(S.probe_position) == 0
+            @test sum(θ0[j] .* S.force[:, j, :] for j in 1:3) ≈ res.force rtol = 1e-10
+            @test sum(θ0[j] .* S.moment[:, j, :] for j in 1:3) ≈ res.moment rtol = 1e-10
+            fd = fd_runs(model, scene, faces, 2)
+            @test rel(S.force[:, 2, :], fd.F) <= 1e-5
+            @test rel(S.pos3D[end][:, :, 2], fd.pos[end]) <= 1e-5
+        end
+    end
+
     @testset "input checks" begin
         model, scene = problem(fill(-1000.0, 2), "force", 0.2)
         @test_throws ArgumentError simulate_probe(model, scene, SphereProbe(10.0))           # no x_p

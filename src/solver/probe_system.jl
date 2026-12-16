@@ -263,18 +263,8 @@ end
 function _probe_unit_responses!(sys::ProbeSystem; tol::Real=1e-12, max_rounds::Int=5)
     sys.lu === nothing && (sys.lu = _sparse_lu(sys.K))
     _factorize!(sys.lu, sys.K)
-    r = zeros(size(sys.K, 1))
-    dz = similar(r)
     for k in 1:3
-        g = view(sys.G, :, k)
-        zk = view(sys.Z, :, k)
-        _solve!(zk, sys.lu, g)
-        for _ in 1:max_rounds
-            r .= g .- sys.K * zk
-            norm(r) <= tol * norm(g) && break
-            _solve!(dz, sys.lu, r)
-            zk .+= dz
-        end
+        _probe_solve!(view(sys.Z, :, k), sys, view(sys.G, :, k); tol=tol, max_rounds=max_rounds)
     end
     return sys.ESE - sys.G' * sys.Z
 end
@@ -303,7 +293,7 @@ end
 const _PROBE_ROW = (2, 3, 1)
 
 """
-    simulate_probe(mdl, scene, probe; x_p, faces=nothing)
+    simulate_probe(mdl, scene, probe; x_p, faces=nothing, sensitivities=false, frozen_geometry=false)
 
 Time-step a rigid probe of arbitrary shape (`FlatProbe`, `SphereProbe`, `EllipsoidProbe`) pressed
 into the Stokes material: the extension of the top plate of `simulate` to any probe shape
@@ -322,7 +312,12 @@ curved probe first with `indent_mesh!`.
 
 Each step assembles the material system on the current geometry, factorizes it once, solves the
 three unit responses and the 3 × 3 resistance matrix C (F = C u_p), resolves the control, and
-moves the mesh and the probe by forward Euler. No parameter sensitivities yet.
+moves the mesh and the probe by forward Euler. With `sensitivities`, the derivatives with respect
+to θ = [η, β_c, β_b] (or [η, β] when `scene.β_top` is empty and one β is both slips) follow with
+one extra solve per parameter on the step's factorization; they are exact over the whole run
+(the geometric term of the node and probe positions the parameters moved in earlier steps
+included, as in `simulate`). Under bulk viscosity a step's derivative is with respect to that
+step's value, so the run's is with respect to a shift of the whole history.
 
 # Arguments
 - `mdl::Stokes`: Model (3D) from `def_problem`.
@@ -331,6 +326,9 @@ moves the mesh and the probe by forward Euler. No parameter sensitivities yet.
 - `x_p`: Initial probe reference point (mm): the plane's point for a `FlatProbe` (default: the
   top face's centroid in x, y at its height), the centre for a sphere or an ellipsoid.
 - `faces`: Contact faces (columns of `mdl.mesh_u.IEN_top`); `nothing` = `contact_faces` at the start.
+- `sensitivities::Bool`: Compute the parameter sensitivities (default `false`).
+- `frozen_geometry::Bool`: Drop the geometric term (paper 1's approximation, exact after one step
+  only); default `false`.
 
 # Returns
 A named tuple:
@@ -343,10 +341,15 @@ A named tuple:
 - `resistance::Vector{Matrix{Float64}}`: C per step.
 - `contact_nodes::Vector{Int}`: The contact nodes (global numbers), the order of λ.
 - `volume::Vector{Float64}`: Mesh volume before the first step and after each step.
+- `sensitivity`: `nothing` without `sensitivities`, else a named tuple over the parameters `θ`
+  (symbols, the third index of each array): `pos3D` (3 × nNodes × nθ per instant, as `pos3D`),
+  `probe_position` (3 × nθ × (n_steps + 1)), `probe_velocity`, `force` and `moment`
+  (3 × nθ × n_steps).
 """
 function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
                         x_p::Union{Nothing,AbstractVector}=nothing,
-                        faces::Union{Nothing,AbstractVector{Int}}=nothing)
+                        faces::Union{Nothing,AbstractVector{Int}}=nothing,
+                        sensitivities::Bool=false, frozen_geometry::Bool=false)
     reset_model!(mdl)
     if x_p === nothing
         probe isa FlatProbe || throw(ArgumentError("give the probe's reference point x_p"))
@@ -385,10 +388,18 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
     volume = [mesh_volume(mdl, cache)]
     prange = (sys.nf + 1):(sys.nf + sys.np)
     λrange = (sys.nf + sys.np + 1):(sys.nf + sys.np + sys.nc)
+    if sensitivities
+        sens = _ProbeSensitivity(sys, mdl)
+        dpos3D = [zeros(size(X)..., 3)]
+        dprobe_position = zeros(3, 3, len_t + 1)
+        dprobe_velocity = zeros(3, 3, len_t)
+        dforce = zeros(3, 3, len_t)
+        dmoment = zeros(3, 3, len_t)
+    end
 
     for it in 1:len_t
-        _assemble_probe_system!(sys, mdl, cache, probe, x_p, pick(η_all, it), pick(β_all, it),
-                                pick(β_c_all, it))
+        η_t, β_t, β_c_t = pick(η_all, it), pick(β_all, it), pick(β_c_all, it)
+        _assemble_probe_system!(sys, mdl, cache, probe, x_p, η_t, β_t, β_c_t)
         C = _probe_unit_responses!(sys)
         u_p = zeros(3)
         F_given = zeros(3)
@@ -417,6 +428,25 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
         push!(contact_pressure, λ)
         push!(resistance, C)
 
+        if sensitivities
+            _gather_viscous!(sens, sys)
+            frozen_geometry || _probe_shape_products!(sens, sys, mdl, cache, v, z[prange], η_t, β_t)
+            das = map(1:3) do j
+                du, da, dF, dM = _probe_step_derivative(sys, sens, mdl, cache, probe, j, x_p, z, v, λ, f,
+                                                        u_p, C, If, β_c_t, !frozen_geometry)
+                dprobe_velocity[:, j, it] = du
+                dforce[:, j, it] = dF
+                dmoment[:, j, it] = dM
+                da
+            end
+            for j in 1:3
+                sens.dX[j] .+= dt .* das[j]
+            end
+            sens.dxp .+= dt .* dprobe_velocity[:, :, it]
+            push!(dpos3D, cat(sens.dX..., dims=3))
+            dprobe_position[:, :, it + 1] = sens.dxp
+        end
+
         X = X .+ dt .* v
         mdl.mesh_x.NodeList = X
         x_p = x_p .+ dt .* u_p
@@ -424,6 +454,19 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
         push!(pos3D, X)
         push!(volume, mesh_volume(mdl, cache))
     end
+    sensitivity = nothing
+    if sensitivities
+        sensitivity = (; θ=(:η, :β_c, :β_b), pos3D=dpos3D, probe_position=dprobe_position,
+                       probe_velocity=dprobe_velocity, force=dforce, moment=dmoment)
+        isempty(scene.β_top) && (sensitivity = _tie_slips(sensitivity))
+    end
     return (; pos3D, velocity, pressure, probe_position, probe_velocity, force, moment, contact_pressure,
-            resistance, contact_nodes=sys.cnodes, volume)
+            resistance, contact_nodes=sys.cnodes, volume, sensitivity)
+end
+
+# One slip coefficient for both faces: d/dβ = ∂/∂β_c + ∂/∂β_b.
+function _tie_slips(s)
+    tie(A, d) = cat(selectdim(A, d, 1:1), selectdim(A, d, 2:2) .+ selectdim(A, d, 3:3), dims=d)
+    return (; θ=(:η, :β), pos3D=[tie(A, 3) for A in s.pos3D], probe_position=tie(s.probe_position, 2),
+            probe_velocity=tie(s.probe_velocity, 2), force=tie(s.force, 2), moment=tie(s.moment, 2))
 end

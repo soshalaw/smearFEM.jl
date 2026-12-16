@@ -184,7 +184,7 @@ _M3(a11, a12, a13, a21, a22, a23, a31, a32, a33) = _M3((a11, a21, a31, a12, a22,
         end, 9))
 end
 
-function _shape_slip!(ys, sys::SqueezeSystem, IEN_s::Matrix{Int}, X::Matrix{Float64}, V::Matrix{Float64},
+function _shape_slip!(ys, sys, IEN_s::Matrix{Int}, X::Matrix{Float64}, V::Matrix{Float64},
                       Ws::AbstractVector{<:AbstractMatrix{Float64}}, N_gp::Vector{Vector{Float64}},
                       ΔN_gp::Vector{Matrix{Float64}}, wpoints::Vector{Float64}, β::Float64,
                       Ut::NTuple{2,Float64}, plate_rows)
