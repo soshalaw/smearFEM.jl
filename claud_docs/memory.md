@@ -3827,3 +3827,14 @@ different branch features/probe"; then "Convert all docs to ADT notation and the
   (sensitivities), sphere FD ≤ 2.4e-7; indent_mesh! keeps the worst mean ratio at 0.395. Convergence of C: the contact
   set is quantized to whole faces (see CLAUDE.md); covering the top face, C_zz 19495 → 19470 (ne 4 → 16), fitted order
   1.13 (C_xx 1.35), C_∞ ≈ 19460. Scripts: scratch psens/tet.jl, conv.jl, conv_full.jl.
+- The probe in the fits (same day, "Both"): `SqueezeFlow` has a 10th field `probe` (nothing = the top plate) holding a
+  `ProbeContact(probe; x_p, faces)` (exported, mutable). `_simulate_contours` and `predict_window` then call
+  `_simulate_probe` (= `simulate_probe(...; sensitivities=true)`; μ_list = the probe's vertical displacement per step,
+  as the plate's v·dt), which records the end position and faces; `estimate_window` commits them with the mesh
+  (`_commit_probe!`: x_p ← end, faces kept), so window k+1 starts with the probe on the committed mesh. `simulate_probe`
+  returns `faces`. Noise-free synthetic fits (sphere R 50 at x_p = [1, 0.5, h+47], force [−5000; 800 | −600; −300]):
+  3D side nodes, 2 parameters (gn, lm) and 3 (gn, lm) recover θ exactly in 6 iterations (ne 6, 5 steps, 11–12 s);
+  2D camera contours (view 0°, 3 parameters, lm) too; two windows of 5 steps = one 10-step run to 2e-14 (mesh, probe,
+  force), both windows recover θ. A flat `ProbeContact` fits with the plate's iterates (costs 1e-6, θ 1e-7). Tests:
+  probe_test.jl "fits with a probe" (12 checks, ne 4, 3 + 3 steps, ~1 min). Scripts: scratch psens/fitprobe.jl,
+  window2.jl.
