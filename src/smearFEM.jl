@@ -36,6 +36,9 @@ export project_contours, assemble_system_A, assemble_system_B, mesh_volume, mesh
 export simulate_single_tstep_stokes, stokes_single_step_force, write_sim_data # solver/run_example.jl
 export write_gt_data # solver/run_example.jl
 export def_problem, set_model # solver/stokes_setup.jl
+export AbstractProbe, FlatProbe, SphereProbe, EllipsoidProbe, probe_level_set, probe_gradient, probe_hessian,
+       probe_normal, indent_mesh!, contact_faces # solver/probe.jl
+export simulate_probe # solver/probe_system.jl
 export volume_update! # solver/volume_update.jl
 export fit_model # optimization/smearOptimize.jl
 export set_time_window, estimate_window, predict_window # optimization/window_estimation.jl
@@ -87,6 +90,8 @@ include("solver/stokes_solver.jl")
 include("solver/squeeze_system.jl")
 include("solver/shape_sensitivity.jl")
 include("solver/stokes_setup.jl")
+include("solver/probe.jl")
+include("solver/probe_system.jl")
 include("solver/run_example.jl")
 
 include("optimization/cost_functions.jl")

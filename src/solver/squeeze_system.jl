@@ -379,6 +379,27 @@ slip β on the bottom face and β_top on the top face (and the plate coupling un
 """
 function _assemble_squeeze_system!(sys::SqueezeSystem, mdl::Stokes, cache::StokesBasisCache, η::Real, β::Real,
                                    β_top::Real=β)
+    _volume_matrices!(sys, mdl, cache)
+    _assemble_slip!(sys, mdl, cache)
+    sys.η = η
+    _gather_all!(sys, η)
+    nzval, nz_top, nz_btm = sys.K.nzval, sys.nz_top, sys.nz_btm
+    if β_top == β
+        nz_slip = sys.nz_slip      # the sum, so a tied β gives exactly the squeeze flow's matrix
+        @inbounds for (i, p) in enumerate(sys.slip_pos)
+            nzval[p] += β * nz_slip[i]
+        end
+    else
+        @inbounds for (i, p) in enumerate(sys.slip_pos)
+            nzval[p] += β_top * nz_top[i] + β * nz_btm[i]
+        end
+    end
+    return sys
+end
+
+# Element viscous and divergence matrices of every element at the current geometry, into
+# sys.Ke_visc and sys.Ke_div (threaded). `sys` is a SqueezeSystem or a ProbeSystem.
+function _volume_matrices!(sys, mdl::Stokes, cache::StokesBasisCache)
     _, ΔN_u_gp, N_p_gp, _, _, ΔN_x_gp, wpoints = cache.bf_volume
     X::Matrix{Float64} = mdl.mesh_x.NodeList
     IEN_x::Matrix{Int} = mdl.mesh_x.IEN
@@ -398,30 +419,21 @@ function _assemble_squeeze_system!(sys::SqueezeSystem, mdl::Stokes, cache::Stoke
                                X, IEN_x, ΔN_u_gp, Np, ΔN_x_gp, wpoints)
         end
     end
+    return nothing
+end
 
-    _assemble_slip!(sys, mdl, cache)
-
-    sys.η = η
+# K.nzval = η (viscous gathers) + (divergence gathers), threaded over the entries.
+function _gather_all!(sys, η::Real)
     nzv = length(sys.K.nzval)
     @sync for chunk in Iterators.partition(1:nzv, cld(nzv, Threads.nthreads()))
         Threads.@spawn _gather_entries!(sys, chunk, η)
     end
-    nzval, nz_top, nz_btm = sys.K.nzval, sys.nz_top, sys.nz_btm
-    if β_top == β
-        nz_slip = sys.nz_slip      # the sum, so a tied β gives exactly the squeeze flow's matrix
-        @inbounds for (i, p) in enumerate(sys.slip_pos)
-            nzval[p] += β * nz_slip[i]
-        end
-    else
-        @inbounds for (i, p) in enumerate(sys.slip_pos)
-            nzval[p] += β_top * nz_top[i] + β * nz_btm[i]
-        end
-    end
-    return sys
+    return nothing
 end
 
 # Sum the element contributions of nzval entries `ps` into K (slip is added afterwards).
-function _gather_entries!(sys::SqueezeSystem, ps::UnitRange{Int}, η::Real)
+# `sys` is a SqueezeSystem or a ProbeSystem (same gather fields).
+function _gather_entries!(sys, ps::UnitRange{Int}, η::Real)
     Kv, Kd = sys.Ke_visc, sys.Ke_div
     vp, vs, dp, ds = sys.visc_ptr, sys.visc_src, sys.div_ptr, sys.div_src
     nzval = sys.K.nzval

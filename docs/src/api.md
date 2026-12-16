@@ -12,6 +12,12 @@ Modules = [smearFEM]
 Pages = ["elastic_squeeze.jl", "volume_update.jl"]
 ```
 
+## Probe
+```@autodocs
+Modules = [smearFEM]
+Pages = ["probe.jl", "probe_system.jl"]
+```
+
 ## Meshes
 ```@autodocs
 Modules = [smearFEM]
