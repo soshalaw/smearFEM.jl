@@ -46,6 +46,21 @@ The top plate's tangential directions are global (flat plate): the shape term do
 The 3D GIFs of `simulate` (`3D_grid`, `surface3D_grid`) draw the top plate as a translucent slab (`plate_frames`, exported; it follows `plate`, not the fluid's top nodes, which trail it under slip)
 and the fixed bottom plate under the specimen (`bottom_plate_frame`, exported, same size). `animate_fields(...; plate)` takes one or a vector.
 
+## Rigid probe of arbitrary shape (2026-12-16) — branch `features/probe`
+
+From `features/force_controlled_shear` (0fdd4e1); owner: "start implementing … in a different branch features/probe".
+Formulation: `/home/user/probe_arbitrary_surface.pdf` (multiplier form, ADT notation). `simulate_probe(mdl, scene,
+probe; x_p, faces)` (src/solver/probe_system.jl) is a separate entry point; `simulate` is unchanged. Probes
+(src/solver/probe.jl): `FlatProbe`, `SphereProbe(R)`, `EllipsoidProbe(a, b, c)` by level set (φ, ∇φ, H, n = -∇φ/|∇φ|).
+Unknowns z = [a_0; p; λ]: all three velocity components at the contact nodes, one multiplier per contact node (n·u = n·u_p);
+nodal slip S = β_c P̂ M_Γ P̂ (exact normals; equals the plate's slip on a flat probe); M0 has no u_p, so one
+factorization per step, three unit responses Z, C = E'SE - G'Z, mixed control per direction by partitioning C. Scene
+rows (n, t1, t2) = (z, x, y), as for the plate; β_c = `scene.β_top` or β. Contact set fixed per run (`contact_faces`,
+default = top faces on the probe); `indent_mesh!` fits a flat-topped mesh to a curved probe (linear blend to the table).
+No sensitivities yet; factorization every step (no lagged solves). Flat probe = `simulate` to ~1e-9 in force, velocity,
+shear and mixed modes (the old solver's tolerance). Tests `test/probe_test.jl` 108 (~1.2 min); squeeze_system 260 still
+pass after `_volume_matrices!`/`_gather_all!` were factored out of `_assemble_squeeze_system!` (shared by both systems).
+
 ## Two documentation layers (user, 2026-10-14)
 
 - **Global, conceptual view:** `../claude_docs/` (i.e. `smear-modules/claude_docs/`, spelled
