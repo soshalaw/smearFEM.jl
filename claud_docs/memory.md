@@ -3805,3 +3805,20 @@ Class A β_gt is 0.01, 10, 50, 100, 500, 1000 (cases I–VI); the rendered table
   no-slip (β 1e8)"), with `_backward_error`/`_ROUNDOFF` moved to elastic_system.jl with the row floor (eps × max row scale)
   and the elastic `_refined_solve!` stop, as on features/probe_node_release ee4064a. No probe code on this branch.
 - Tests: squeeze_system 263, linear_elasticity 62, volume_correspondences 11.
+## 2026-12-16 — rigid probe of arbitrary shape and its sensitivities (branch features/probe)
+
+Owner: "From the initial look the math looks fine. Once the document is finished start implementing this should go in a
+different branch features/probe"; then "Convert all docs to ADT notation and then do the sensitivity".
+- Formulation: /home/user/probe_arbitrary_surface.pdf (multiplier form, ADT notation: B = divergence, [A Bᵀ; B 0]).
+  The code keeps its own orientation (its B is ADT's Bᵀ). All probe documents in /home/user converted the same day.
+- Forward (48d446e): src/solver/probe.jl, probe_system.jl, `simulate_probe`; test/probe_test.jl.
+- Sensitivities (src/solver/probe_sensitivity.jl): the shape term from the start (owner's standing "exact" rule). Only
+  dz is needed, so one solve per parameter, not three for dZ (the report's eq. dZ): dZ u_p = M0⁻¹(dG u_p - dM0 z).
+  dC u_p comes from products (M0 symmetric). The contact derivative uses unit-β_c slip blocks, so β_c = 0 is allowed.
+  The moment derivative includes (dX_k - dx_p) × f_k; frozen mode drops every geometric term (also in dM).
+- Verification (scratch psens/fd.jl, flat.jl): FD central 1e-5 relative, positions/x_p/u_p/M ≤ 1.5e-7 in force,
+  velocity, mixed and 8-step runs; dF under force control ≤ 1e-10 (prescribed); flat probe vs simulate's exact
+  sensitivities ≤ 2.6e-9 (squeeze tied, velocity tied, shear, mixed). Frozen vs exact after 8 steps: 0.5–1.5 % in
+  positions, 10–25 % in the moment.
+- Timing (4 threads, this container): ne 6 (2197 nodes) 170 → 216 ms/step, ne 10 (9261) 1.0 → 1.2 s/step.
+- Not done: Basset immersed-sphere test, convergence of C, UMFPACK path and Tet mesh for the probe, contact-set updates.

@@ -57,9 +57,18 @@ nodal slip S = β_c P̂ M_Γ P̂ (exact normals; equals the plate's slip on a fl
 factorization per step, three unit responses Z, C = E'SE - G'Z, mixed control per direction by partitioning C. Scene
 rows (n, t1, t2) = (z, x, y), as for the plate; β_c = `scene.β_top` or β. Contact set fixed per run (`contact_faces`,
 default = top faces on the probe); `indent_mesh!` fits a flat-topped mesh to a curved probe (linear blend to the table).
-No sensitivities yet; factorization every step (no lagged solves). Flat probe = `simulate` to ~1e-9 in force, velocity,
-shear and mixed modes (the old solver's tolerance). Tests `test/probe_test.jl` 108 (~1.2 min); squeeze_system 260 still
+Factorization every step (no lagged solves). Flat probe = `simulate` to ~1e-9 in force, velocity,
+shear and mixed modes (the old solver's tolerance). Tests `test/probe_test.jl` 139 (~1.8 min); squeeze_system 260 still
 pass after `_volume_matrices!`/`_gather_all!` were factored out of `_assemble_squeeze_system!` (shared by both systems).
+**Sensitivities (2026-12-16, owner: "then do the sensitivity"):** `simulate_probe(...; sensitivities=true,
+frozen_geometry=false)` returns `sensitivity = (; θ, pos3D, probe_position, probe_velocity, force, moment)` over
+θ = (:η, :β_c, :β_b), or (:η, :β) when `scene.β_top` is empty (columns summed, as `simulate`). Exact over the run
+(src/solver/probe_sensitivity.jl): per step r = dG u_p - dM0 z by products (material + the volume/table shape kernels of
+shape_sensitivity.jl, `_shape_slip!` now untyped + contact face mass and normals dn = -P H (dX - dx_p)/|∇φ|), dC u_p =
+Σ g_k - Z'r without a solve, du_p = -C_ff⁻¹(dC u_p)_f, ONE solve per parameter (dz = M0⁻¹r + Z du_p). Checks: whole-run
+FD ≤ 1.5e-7 (force/velocity/mixed, 3–8 steps, off-axis ellipsoid); flat probe = `simulate`'s exact gradList_3d ≤ 3e-9
+in 4 modes; velocity-control homogeneity Σξ dX/dξ = 0, Σξ dF/dξ = F, Σξ dM/dξ = M to round-off. Frozen geometry is off
+by 0.5–1.5 % (positions) and up to 25 % (moment) after 8 steps. Cost +20–27 % per step (ne 6: 170 → 216 ms).
 
 ## Two documentation layers (user, 2026-10-14)
 
