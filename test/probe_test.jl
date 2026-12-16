@@ -242,6 +242,103 @@ const PR = smearFEM
         end
     end
 
+    @testset "backends and meshes" begin
+        probe, β_c = SphereProbe(50.0), 80.0
+        rel(a, b) = norm(a - b) / norm(b)
+
+        @testset "UMFPACK = Pardiso, geometric terms on" begin
+            x_p = [1.0, 0.5, h + 48.0]
+            model, scene = problem(fill(-3000.0, 1), "force", 0.1; β_top=[β_c])
+            faces = indent_mesh!(model, probe, x_p)
+            function one_step(umfpack)
+                reset_model!(model)
+                cache = PR.StokesBasisCache(model)
+                sys = PR._probe_system(model, scene, faces)
+                umfpack && (sys.lu = PR._Umfpack(nothing))
+                PR._assemble_probe_system!(sys, model, cache, probe, x_p, η, β, β_c)
+                C = PR._probe_unit_responses!(sys)
+                u = C \ [500.0, -200.0, -3000.0]
+                z = sys.Z * u
+                v = PR._probe_nodal_velocity(sys, z)
+                λ = z[(sys.nf + sys.np + 1):end]
+                f = PR._probe_nodal_forces(sys, v, λ, u)
+                sens = PR._ProbeSensitivity(sys, model)
+                PR._gather_viscous!(sens, sys)
+                for j in 1:3          # carried sensitivities, so the geometric terms act
+                    sens.dX[j] .= 1e-3 .* sin.(reshape(1:length(v), size(v)) .* j)
+                    sens.dxp[:, j] = [0.1, -0.2, 0.3] .* j
+                end
+                p = z[(sys.nf + 1):(sys.nf + sys.np)]
+                PR._probe_shape_products!(sens, sys, model, cache, v, p, η, β)
+                d = [PR._probe_step_derivative(sys, sens, model, cache, probe, j, x_p, z, v, λ, f, u, C,
+                                               [1, 2, 3], β_c, true) for j in 1:3]
+                return sys.lu, C, d
+            end
+            lp, Cp, dp = one_step(false)
+            lu, Cu, du = one_step(true)
+            @test lu isa PR._Umfpack
+            @test rel(Cu, Cp) <= 1e-12
+            for j in 1:3, k in (1, 2, 4)               # du_p, da, dM
+                @test rel(du[j][k], dp[j][k]) <= 1e-10
+            end
+        end
+
+        @testset "Tet P2/P1 mesh (Gmsh)" begin
+            sim_time = 0.2
+            nsteps = round(Int, sim_time / dt)
+            tet(cparam, control) = def_problem(Cylinder(r, h), 6, η, :Tet, 2, 3, :Tet, 1, 1, :Tet, 2, β,
+                                               cparam, control, "constant", sim_time, dt; GMESH_MESH=true,
+                                               β_top=[50.0])
+            shear = vcat(fill(-1.0, 1, nsteps), fill(2000.0, 1, nsteps), fill(-1000.0, 1, nsteps))
+            model, scene = tet(shear, ["velocity", "force", "force"])
+            @test model.mesh_u.volume_element_shape == :Tet
+            conditions = Conditions(camera_matrix=get_camera_matrix(), obj_pose=[150.0, 0.0, 20.0],
+                                    viewing_angles=[0.0])
+            out = simulate(model, scene, conditions)
+            res = simulate_probe(model, scene, FlatProbe(); sensitivities=true)
+            for k in 2:(nsteps + 1)
+                @test rel(res.pos3D[k], out[4][k]) <= 1e-9
+                @test rel(res.sensitivity.pos3D[k], out[7][k]) <= 1e-7
+            end
+            # a sphere: β_c sensitivity against whole-run central differences
+            x_p = [1.0, 0.5, h + 48.0]
+            push = vcat(fill(-3000.0, 1, nsteps), fill(500.0, 1, nsteps), fill(-200.0, 1, nsteps))
+            model, scene = tet(push, "force")
+            faces = indent_mesh!(model, probe, x_p)
+            @test minimum(first(PR.mesh_quality(model, PR.StokesBasisCache(model)))) > 0.2
+            S = simulate_probe(model, scene, probe; x_p=x_p, faces=faces, sensitivities=true).sensitivity
+            ε = 1e-5 * 50.0
+            scene.β_top = [50.0 + ε]; rp = simulate_probe(model, scene, probe; x_p=x_p, faces=faces)
+            scene.β_top = [50.0 - ε]; rm = simulate_probe(model, scene, probe; x_p=x_p, faces=faces)
+            @test rel(S.pos3D[end][:, :, 2], (rp.pos3D[end] - rm.pos3D[end]) / 2ε) <= 1e-5
+            @test rel(S.moment[:, 2, :], (rp.moment - rm.moment) / 2ε) <= 1e-5
+        end
+
+        @testset "mesh convergence of C (sphere covering the top face)" begin
+            # R 50, 8 mm deep: the footprint (r 27) covers the top, so every mesh has the same contact
+            # region. (A footprint inside the top face is resolved only to whole faces: the contact area,
+            # and C with it, jumps with the mesh.)
+            x_p = [0.0, 0.0, h + 42.0]
+            Cs = map((4, 6, 8)) do ne
+                model, scene = def_problem(Cylinder(r, h), ne, η, :Hex, 2, 3, :Hex, 1, 1, :Hex, 2, β,
+                                           fill(-1.0, 1), "force", "constant", 0.1, 0.1; GMESH_MESH=false,
+                                           β_top=[β_c])
+                faces = indent_mesh!(model, probe, x_p)
+                reset_model!(model)
+                sys = PR._probe_system(model, scene, faces)
+                PR._assemble_probe_system!(sys, model, PR.StokesBasisCache(model), probe, x_p, η, β, β_c)
+                C = PR._probe_unit_responses!(sys)
+                # the cap's area, 2πR(R - √(R² - r²)), to third order in h (4.7e-4 at ne 4)
+                @test sum(sys.m) ≈ 2π * 50 * (50 - sqrt(50^2 - r^2)) rtol = 6e-4 * (4 / ne)^3
+                C
+            end
+            # decreasing towards the limit (first order: the rim is a singular point), within 0.2 % at ne 6
+            @test Cs[1][3, 3] > Cs[2][3, 3] > Cs[3][3, 3]
+            @test Cs[1][1, 1] > Cs[2][1, 1] > Cs[3][1, 1]
+            @test abs(Cs[2][3, 3] / Cs[3][3, 3] - 1) < 1e-3
+        end
+    end
+
     @testset "input checks" begin
         model, scene = problem(fill(-1000.0, 2), "force", 0.2)
         @test_throws ArgumentError simulate_probe(model, scene, SphereProbe(10.0))           # no x_p

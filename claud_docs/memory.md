@@ -3822,3 +3822,8 @@ different branch features/probe"; then "Convert all docs to ADT notation and the
   positions, 10–25 % in the moment.
 - Timing (4 threads, this container): ne 6 (2197 nodes) 170 → 216 ms/step, ne 10 (9261) 1.0 → 1.2 s/step.
 - Not done: Basset immersed-sphere test, convergence of C, UMFPACK path and Tet mesh for the probe, contact-set updates.
+- Later the same day (owner: "Both" = the extra tests and the probe in fit_model): UMFPACK = Pardiso on a step with the
+  geometric terms on (1e-14); Tet P2/P1 Gmsh (2555 nodes): flat probe = simulate 3.5e-12 (positions), 1e-9
+  (sensitivities), sphere FD ≤ 2.4e-7; indent_mesh! keeps the worst mean ratio at 0.395. Convergence of C: the contact
+  set is quantized to whole faces (see CLAUDE.md); covering the top face, C_zz 19495 → 19470 (ne 4 → 16), fitted order
+  1.13 (C_xx 1.35), C_∞ ≈ 19460. Scripts: scratch psens/tet.jl, conv.jl, conv_full.jl.

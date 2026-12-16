@@ -58,7 +58,7 @@ factorization per step, three unit responses Z, C = E'SE - G'Z, mixed control pe
 rows (n, t1, t2) = (z, x, y), as for the plate; β_c = `scene.β_top` or β. Contact set fixed per run (`contact_faces`,
 default = top faces on the probe); `indent_mesh!` fits a flat-topped mesh to a curved probe (linear blend to the table).
 Factorization every step (no lagged solves). Flat probe = `simulate` to ~1e-9 in force, velocity,
-shear and mixed modes (the old solver's tolerance). Tests `test/probe_test.jl` 139 (~1.8 min); squeeze_system 260 still
+shear and mixed modes (the old solver's tolerance). Tests `test/probe_test.jl` 164 (~1.8 min; UMFPACK = Pardiso, Tet P2/P1 Gmsh, convergence of C); squeeze_system 260 still
 pass after `_volume_matrices!`/`_gather_all!` were factored out of `_assemble_squeeze_system!` (shared by both systems).
 **Sensitivities (2026-12-16, owner: "then do the sensitivity"):** `simulate_probe(...; sensitivities=true,
 frozen_geometry=false)` returns `sensitivity = (; θ, pos3D, probe_position, probe_velocity, force, moment)` over
@@ -68,7 +68,10 @@ shape_sensitivity.jl, `_shape_slip!` now untyped + contact face mass and normals
 Σ g_k - Z'r without a solve, du_p = -C_ff⁻¹(dC u_p)_f, ONE solve per parameter (dz = M0⁻¹r + Z du_p). Checks: whole-run
 FD ≤ 1.5e-7 (force/velocity/mixed, 3–8 steps, off-axis ellipsoid); flat probe = `simulate`'s exact gradList_3d ≤ 3e-9
 in 4 modes; velocity-control homogeneity Σξ dX/dξ = 0, Σξ dF/dξ = F, Σξ dM/dξ = M to round-off. Frozen geometry is off
-by 0.5–1.5 % (positions) and up to 25 % (moment) after 8 steps. Cost +20–27 % per step (ne 6: 170 → 216 ms).
+by 0.5–1.5 % (positions) and up to 25 % (moment) after 8 steps. Cost +20–27 % per step (ne 6: 170 → 216 ms). **Contact set is face-quantized:** `contact_faces` takes faces with ALL nodes on the probe,
+so a footprint inside the top face is resolved only to whole faces and C jumps with the mesh (sphere R 50, 3 mm: contact
+area 497/898/499/723/898/655 mm² for ne 4–14 vs the cap's 942). With the footprint covering the top face C converges at
+order ~1.1–1.35 (rim singularity; 0.15 % at ne 6, 0.05 % at ne 16), area to 3rd order.
 
 ## Two documentation layers (user, 2026-10-14)
 
