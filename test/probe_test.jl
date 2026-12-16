@@ -339,6 +339,68 @@ const PR = smearFEM
         end
     end
 
+    @testset "fits with a probe (scene.probe)" begin
+        # Noise-free synthetic fits on 3D side nodes: the forward model is simulate_probe with its
+        # sensitivities. The truth runs 6 steps in one go; the windows run 3 + 3.
+        probe, x_p = SphereProbe(50.0), [1.0, 0.5, h + 47.0]
+        cp = vcat(fill(-5000.0, 1, 6), [fill(800.0, 1, 3) fill(-600.0, 1, 3)], fill(-300.0, 1, 6))
+        function scenario(θ, cpw; shape=probe)
+            model, scene = def_problem(Cylinder(r, h), 4, θ[1], :Hex, 2, 3, :Hex, 1, 1, :Hex, 2, θ[end], cpw,
+                                       "force", "constant", dt * size(cpw, 2), dt; GMESH_MESH=false,
+                                       β_top=length(θ) == 3 ? [θ[2]] : Float64[])
+            shape isa FlatProbe && return model, scene
+            scene.probe = ProbeContact(shape; x_p=x_p, faces=indent_mesh!(model, shape, x_p))
+            return model, scene
+        end
+        observe(model, gt) = Vector{AbstractArray}([x[:, model.mesh_u.side_nodes] for x in gt.pos3D])
+        size_of(gt) = norm(gt.pos3D[end] - gt.pos3D[1])
+
+        θ3 = [100.0, 50.0, 150.0]
+        model, scene = scenario(θ3, cp)
+        gt = simulate_probe(model, scene, probe; x_p=x_p, faces=scene.probe.faces)
+        obs = observe(model, gt)
+
+        # window 1: three parameters, committed mesh and probe = the truth at step 3
+        model, scene = scenario([70.0, 80.0, 110.0], cp[:, 1:3])
+        θ = [70.0, 80.0, 110.0]
+        estimate_window(model, scene, Conditions(), obs[1:4], θ; method=:lm)
+        @test θ ≈ θ3 rtol = 1e-6
+        @test norm(model.mesh_x.NodeList - gt.pos3D[4]) < 1e-9 * size_of(gt)
+        @test scene.probe.x_p ≈ gt.probe_position[:, 4] atol = 1e-9
+        # window 2 predicted with window 1's estimate, then estimated from another start
+        scene.cParam = cp[:, 4:6]
+        pw = predict_window(model, scene, Conditions(), θ)
+        @test maximum(norm.(pw.pos3D .- gt.pos3D[4:7])) < 1e-9 * size_of(gt)
+        @test pw.force ≈ gt.force[:, 4:6] rtol = 1e-9
+        @test pw.sensitivity.θ == (:η, :β_c, :β_b)
+        θ = [80.0, 60.0, 130.0]
+        estimate_window(model, scene, Conditions(), obs[4:7], θ; method=:lm)
+        @test θ ≈ θ3 rtol = 1e-6
+        @test norm(model.mesh_x.NodeList - gt.pos3D[7]) < 1e-9 * size_of(gt)
+
+        # two parameters (slips tied), Gauss-Newton, and 2D camera contours
+        model, scene = scenario([100.0, 100.0], cp[:, 1:3])
+        gt2 = simulate_probe(model, scene, probe; x_p=x_p, faces=scene.probe.faces)
+        model, scene = scenario([70.0, 130.0], cp[:, 1:3])
+        st = fit_model(model, scene, Conditions(), observe(model, gt2), [70.0, 130.0]; method=:gn)
+        @test st["θ"] ≈ [100.0, 100.0] rtol = 1e-6
+        cam = Conditions(camera_matrix=get_camera_matrix(), obj_pose=[150.0, 0.0, 20.0], viewing_angles=[0.0])
+        model, scene = scenario(θ3, cp[:, 1:3])
+        contours = project_contours(model, gt.pos3D[1:4], cam)[1]
+        model, scene = scenario([70.0, 80.0, 110.0], cp[:, 1:3])
+        st = fit_model(model, scene, cam, contours, [70.0, 80.0, 110.0]; method=:lm)
+        @test st["θ"] ≈ θ3 rtol = 1e-6
+
+        # a flat probe fits as the top plate does: the same iterates
+        stats = map((false, true)) do flat
+            model, scene = scenario([70.0, 80.0, 110.0], cp[:, 1:3]; shape=FlatProbe())
+            flat && (scene.probe = ProbeContact(FlatProbe()))
+            fit_model(model, scene, Conditions(), obs[1:4], [70.0, 80.0, 110.0]; method=:gn)
+        end
+        @test stats[2]["cost_list"][1:3] ≈ stats[1]["cost_list"][1:3] rtol = 1e-6
+        @test stats[2]["θ"] ≈ stats[1]["θ"] rtol = 1e-7
+    end
+
     @testset "input checks" begin
         model, scene = problem(fill(-1000.0, 2), "force", 0.2)
         @test_throws ArgumentError simulate_probe(model, scene, SphereProbe(10.0))           # no x_p

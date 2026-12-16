@@ -8,8 +8,16 @@ using ArgCheck
 # Plate displacement, simulated points and their sensitivities: what every fit compares. The
 # observations choose the kind: 2D ones are image contours (camera projection), 3D ones are
 # surface points, compared with the side-surface nodes directly (no camera).
+# With `scene.probe` set the probe model runs instead of the top plate (μ_list = the probe's
+# vertical displacement per step).
 function _simulate_contours(model::Stokes, scene::SqueezeFlow, conditions::Conditions, obs::AbstractVector)
-    μ_list, _, _, pos3D, _, _, grad3D = simulate(model, scene, conditions)
+    if scene.probe === nothing
+        μ_list, _, _, pos3D, _, _, grad3D = simulate(model, scene, conditions)
+    else
+        res = _simulate_probe(model, scene)
+        μ_list = diff(res.probe_position[3, :])
+        pos3D, grad3D = res.pos3D, res.sensitivity.pos3D
+    end
     if _point_dim(obs) == 3
         side = model.mesh_u.side_nodes
         bf = BasisFunctionCache(model.mesh_x)

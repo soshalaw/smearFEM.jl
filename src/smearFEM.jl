@@ -37,7 +37,7 @@ export simulate_single_tstep_stokes, stokes_single_step_force, write_sim_data # 
 export write_gt_data # solver/run_example.jl
 export def_problem, set_model # solver/stokes_setup.jl
 export AbstractProbe, FlatProbe, SphereProbe, EllipsoidProbe, probe_level_set, probe_gradient, probe_hessian,
-       probe_normal, indent_mesh!, contact_faces # solver/probe.jl
+       probe_normal, indent_mesh!, contact_faces, ProbeContact # solver/probe.jl
 export simulate_probe # solver/probe_system.jl
 export volume_update! # solver/volume_update.jl
 export fit_model # optimization/smearOptimize.jl

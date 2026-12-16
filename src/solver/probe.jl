@@ -54,6 +54,32 @@ struct EllipsoidProbe <: AbstractProbe
 end
 
 """
+    ProbeContact(probe; x_p=nothing, faces=nothing)
+
+A probe in place of the top plate, for a scenario (`SqueezeFlow`'s `probe`): its shape, its
+initial reference point `x_p` (mm; `nothing` = the default of `simulate_probe`, flat probe only)
+and its contact faces (`nothing` = `contact_faces` at the start). With `scene.probe` set, the fits
+(`fit_model`, `estimate_window`, `predict_window`) run `simulate_probe`. `estimate_window` moves
+`x_p` to where the probe ended and keeps that run's contact faces, so the next window starts from
+the committed mesh with the probe on it.
+
+# Arguments
+- `probe::AbstractProbe`: Probe shape.
+- `x_p`: Initial reference point (see `simulate_probe`).
+- `faces`: Contact faces (columns of `mdl.mesh_u.IEN_top`).
+"""
+mutable struct ProbeContact
+    probe::AbstractProbe
+    x_p::Union{Nothing,Vector{Float64}}
+    faces::Union{Nothing,Vector{Int}}
+    x_end::Union{Nothing,Vector{Float64}}      # probe position at the end of the last run
+    faces_run::Union{Nothing,Vector{Int}}      # contact faces of the last run
+end
+ProbeContact(probe::AbstractProbe; x_p=nothing, faces=nothing) =
+    ProbeContact(probe, x_p === nothing ? nothing : Vector{Float64}(x_p),
+                 faces === nothing ? nothing : Vector{Int}(faces), nothing, nothing)
+
+"""
     probe_level_set(probe::AbstractProbe, y) -> Float64
 
 φ_p at the position `y` relative to the probe's reference point (negative inside the probe).

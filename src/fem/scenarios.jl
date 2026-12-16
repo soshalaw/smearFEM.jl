@@ -7,7 +7,7 @@ abstract type AbstractScenario end
 
 """
     SqueezeFlow(β=Float64[], q=…, C_uc=…, control="force", sim_time=0.0, t_steps=0.0,
-                viscosity_type="constant", cParam=Float64[], β_top=Float64[])
+                viscosity_type="constant", cParam=Float64[], β_top=Float64[], probe=nothing)
 
 An object compressed between two plates. The constructor takes the three prescribed-velocity
 blocks as a positional vector and stores them keyed by surface, so callers index by name rather
@@ -41,6 +41,10 @@ guideline. It was never read anywhere and was removed 2026-09-20, dissolving the
 - `β_top::Vector{Float64}`: Slip parameter of the top plate when it differs from the bottom's;
   empty (the default) ties it to `β`. `simulate` then reports sensitivities to (η, β_top, β)
   instead of (η, β).
+- `probe`: `nothing` (the top plate of `simulate`) or a `ProbeContact`: a rigid probe in its place,
+  driven by the same `cParam` and `control` (`simulate_probe`). The fits (`fit_model`,
+  `estimate_window`, `predict_window`) then run the probe model; set it after `def_problem` (and
+  `indent_mesh!` for a curved probe).
 """
 mutable struct SqueezeFlow <: AbstractScenario
     β::Vector{Float64}
@@ -52,6 +56,7 @@ mutable struct SqueezeFlow <: AbstractScenario
     viscosity_type::String
     cParam::Matrix{Float64}
     β_top::Vector{Float64}
+    probe::Any                     # nothing or a ProbeContact (solver/probe.jl, included later)
 
     function SqueezeFlow(
         β::Vector{Float64}=Float64[],
@@ -62,11 +67,12 @@ mutable struct SqueezeFlow <: AbstractScenario
         t_steps::Float64=0.0,
         viscosity_type::String="constant",
         cParam::AbstractVecOrMat{<:Real}=Float64[],
-        β_top::Vector{Float64}=Float64[]
+        β_top::Vector{Float64}=Float64[],
+        probe=nothing
     )
         q_d = Dict{Symbol, Matrix{Float64}}(:top => q[1], :bottom => q[2], :border => q[3])
         new(β, q_d, C_uc, _plate_control(control, cParam), sim_time, t_steps, viscosity_type,
-            _plate_history(cParam), β_top)
+            _plate_history(cParam), β_top, probe)
     end
 end
 

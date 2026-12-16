@@ -132,6 +132,8 @@ On return `θ` holds the converged estimate (so it seeds the next window, `θ̂_
 `model`'s mesh state has been committed via `update_model!`, so the next window starts from
 `M_{k+1,0} ← M_{k,N_k}`. Both mutations are the paper's step (iii.c); callers relying on the
 pre-fit state must copy it first.
+With `scene.probe` set, the probe's `x_p` moves to where it ended and its contact faces are kept
+(`ProbeContact`).
 
 # Arguments
 - `model::Stokes`: model for this window; mutated in place.
@@ -154,6 +156,7 @@ function estimate_window(model::Stokes, scene::SqueezeFlow, conditions::Conditio
     stats = fit_model(model, scene, conditions, obs, θ; outliers=outliers, method=method, kwargs...)
     θ .= stats["θ"]
     update_model!(model)
+    scene.probe === nothing || _commit_probe!(scene)
     return stats
 end
 
@@ -176,11 +179,13 @@ prediction left it.
 
 # Returns
 - the full `simulate` tuple, so callers take only what they need; `project_contours` turns it
-  into contours.
+  into contours. With `scene.probe` set, the named tuple of `simulate_probe` (sensitivities
+  included) instead.
 """
 function predict_window(model::Stokes, scene::SqueezeFlow, conditions::Conditions,
                         θ_prev::Union{AbstractVector{<:Real},Tuple{Real,Real}})
     reset_model!(model)
     _set_params!(model, scene, collect(float.(θ_prev)))
+    scene.probe === nothing || return _simulate_probe(model, scene)
     return simulate(model, scene, conditions)
 end

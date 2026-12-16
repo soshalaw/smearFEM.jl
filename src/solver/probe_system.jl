@@ -340,6 +340,7 @@ A named tuple:
 - `contact_pressure::Vector{Vector{Float64}}`: λ per step (negative = compression).
 - `resistance::Vector{Matrix{Float64}}`: C per step.
 - `contact_nodes::Vector{Int}`: The contact nodes (global numbers), the order of λ.
+- `faces::Vector{Int}`: The contact faces used (columns of `mdl.mesh_u.IEN_top`).
 - `volume::Vector{Float64}`: Mesh volume before the first step and after each step.
 - `sensitivity`: `nothing` without `sensitivities`, else a named tuple over the parameters `θ`
   (symbols, the third index of each array): `pos3D` (3 × nNodes × nθ per instant, as `pos3D`),
@@ -461,7 +462,26 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
         isempty(scene.β_top) && (sensitivity = _tie_slips(sensitivity))
     end
     return (; pos3D, velocity, pressure, probe_position, probe_velocity, force, moment, contact_pressure,
-            resistance, contact_nodes=sys.cnodes, volume, sensitivity)
+            resistance, contact_nodes=sys.cnodes, faces=collect(faces), volume, sensitivity)
+end
+
+# The scenario's probe (`scene.probe`, a ProbeContact) with sensitivities: the fits' forward model.
+# It records where the probe ended, which `_commit_probe!` makes the next window's start.
+function _simulate_probe(mdl::Stokes, scene::SqueezeFlow)
+    pc = scene.probe::ProbeContact
+    res = simulate_probe(mdl, scene, pc.probe; x_p=pc.x_p, faces=pc.faces, sensitivities=true)
+    pc.x_end = res.probe_position[:, end]
+    pc.faces_run = copy(res.faces)
+    return res
+end
+
+# Called with `update_model!`: the probe stays on the committed mesh (same run, same faces).
+function _commit_probe!(scene::SqueezeFlow)
+    pc = scene.probe
+    (pc === nothing || pc.x_end === nothing) && return
+    pc.x_p = copy(pc.x_end)
+    pc.faces = copy(pc.faces_run)
+    return
 end
 
 # One slip coefficient for both faces: d/dβ = ∂/∂β_c + ∂/∂β_b.
