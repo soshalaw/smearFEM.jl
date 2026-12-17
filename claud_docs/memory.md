@@ -3946,3 +3946,29 @@ run's highest non-contact node minus the plate ("clearance"). Step 1's folders w
   owner's definition no fold. The probe's check (10 nodes + 4 Gauss points) is stricter than "fold" and stops the run
   ~12-14 s before any node reaches the plate. Decision for the owner: check quadrature points only (node-only
   inversions counted), or a finer mesh at the rim.
+
+## 2026-12-17 (evening): the probe's fold check = the owner's fold; nodes join on the 60 s low-slip squeeze
+
+Owner: "go with a" (stop only on a fold in the owner's sense, count node-only inversions), and: when J < 0 the rule
+should be remesh. `_check_folds` (probe_system.jl) now throws only on det J changing sign at a quadrature point
+(`_fold_check_nodes(shape, order)`: Tet10 points 11-14 of `_fold_check_gradients`, Hex27 28-35, P1 tet its one
+point) or a non-finite node; elements inverted at a node only are counted and `simulate_probe` returns
+`node_inversions` per step (elements next to the contact; 0 without the update). Test "fold check: a Tet10 inverted
+at a corner only" moves a mid-node past the quarter point (det J < 0 at the corner, Gauss points > 0). Probe tests
+328/339: the 11 failures are the immersed-sphere drag checks (lines 657-664), which fail the same way on a clean
+export of HEAD (321/332): pre-existing on this machine; the notes say they passed elsewhere (sphere_shell.geo meshed
+by the system Gmsh 4.12 here, gmsh_jll 4.15 there: inferred, not checked).
+60 s, β 500 / 1000, contact update on (levelset_contact_squeeze.jl --simtime=60.0):
+- Node-only inversions from 42.9 / 41.0 s (rim elements), 17 / 19 elements at 60 s; no fold.
+- Nodes join from 57.0 / 55.0 s (plate run's first crossing 56.9 / 54.9 s): 269 -> 274 / 277; projections <= 2.9e-3 mm
+  (a node joins the step after it enters); joined nodes 625, 645, 790, 955, 1123 (+629, 959, 1121 at β 1000).
+- No node off the contact set above the plate (clearance max -0.000 mm); the plate run's go through by 0.107 / 0.181.
+- B vs A at 60 s: δh 7.2e-5 / 1.7e-4 (h 22.687 vs 22.686, 22.610 vs 22.607), δr 1.5e-4 / 1.8e-3 at the end (max
+  2.4e-3 / 3.3e-3), largest node distance 0.105 / 0.178 mm, i.e. the plate run's penetration. Before the first join
+  B = A to round-off.
+- Gotcha fixed in the script: the level-set run's clearance must leave out the contact set OF THAT STEP
+  (`contact_joined_after.csv`), not the final set, or it follows the next-highest node before the joins.
+Remesh (owner's rule): trigger on node-only inversions or a Jacobian floor, before a fold. occlusion-fill has the
+monitor (`_bad_elements`: 14-point inversion or mean ratio < floor) and two remeshers (interior smoothing, Gmsh
+re-tetrahedralisation), fill path only; the rim tet 1375 has all four corners on the boundary, which neither moves.
+Forward-model remesh = the separate plan the owner asked for on 2026-12-15; not started.

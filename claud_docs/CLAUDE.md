@@ -72,6 +72,13 @@ them); `MeshgridCylinder`'s `IEN_sides` default is 0 × 0 (was an uninitialised 
 **Level-set start on the paper-1 squeeze (2026-12-17):** `experiments/stokes/levelset_contact_squeeze.jl` runs the plate
 (`simulate`) and the flat probe with its contact picked from φ at t = 0 and kept (`contact_update=false`), 5 s at TFEM's
 dt: same 269 nodes, B vs A to 1e-12 in h and r(z), both 4.3e-4 (h) / 6.3e-4 (r) from TFEM at 5 s (memory.md 2026-12-17).
+**Fold check = the owner's fold (2026-12-17, owner "go with a"):** the probe stops only on det J changing sign at a
+quadrature point or a non-finite node; elements inverted at a node only are counted (`node_inversions`, the remesh
+trigger; remeshing the forward model is a separate plan). Flat-probe ladder: step 1 fixed set = plate to 1e-12 (5 s);
+step 2 paper-1 slips (`single_simulation.jl paper1_slip [T]`, dt 0.1): 20 s fixed = update = plate (no node reaches the
+plate); 60 s β 500/1000: nodes join from 57/55 s, none off the set goes through the plate (the plate run's do, ≤ 0.18 mm),
+node-only inversions from 42.9/41.0 s at the rim. Step 3 (observed mesh, 1e-9 mm start tolerance) and 4 (curved) next.
+Probe tests 328/339 here: the 11 immersed-sphere failures are pre-existing on this machine (clean HEAD fails them too).
 Release of contact nodes: not built, on purpose (owner, 2026-12-17: a later, separate branch; scenarios are designed
 so it does not matter, i.e. no retraction). Raw λ_k is not a valid release test on Tet10 faces: memory.md 2026-12-17.
 Factorization every step (no lagged solves). Flat probe = `simulate` to ~1e-9 in force, velocity,
