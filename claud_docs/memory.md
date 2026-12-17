@@ -3904,3 +3904,20 @@ different branch features/probe"; then "Convert all docs to ADT notation and the
 - Owner, 2026-12-17: the release rule is NOT the focus; it goes on a separate branch later. Scenarios are designed so
   that release does not matter (contact set only grows: push in, no retraction or lift-off phase). The sphere
   edge-tension tests (refinement, stress-based traction) are parked with it.
+
+## 2026-12-17: squeeze flow with the top plate as a level-set probe (contact picked at t = 0, fixed)
+
+Owner: "instead of assigning the contact boundary on the top at t=0 use the level set approach to assign the contact.
+Do not update the contact afterwards", 5 s, dt aligned with TFEM (2.5e-3, 2000 steps), height and free surface as in
+forward_convergence.jl. Script `experiments/stokes/levelset_contact_squeeze.jl` (plan page e90cdb32): A = `simulate`
+(plate, contact = IEN_top), B = `simulate_probe(..., FlatProbe(); contact_update=false)` with no faces/nodes given, so
+the start set is every candidate with |φ|/|∇φ| ≤ 1e-9 L; both on the Gmsh Tet P2/P1 cylinder nz 6 (r 25, h 40),
+η = β = 100, F = 9518.61, constant viscosity; compared with each other at every step and with TFEM (h every step,
+r(z) at its 21 `free_curve` instants, `get_r`/`get_r_curves` of forward_convergence.jl).
+Results (SSD `Data/experiments/sim_data/levelset_contact_squeeze/Tet2_nz6/`, 8.4 GB, mostly VTK and per-step CSVs):
+- Level-set start set = the top-face nodes exactly (269 = 269, none only on one side): rim nodes are on φ = 0 but no
+  side face has all its nodes there, so the contact faces are the top faces.
+- B vs A: δh ≤ 9.8e-13, δr ≤ 3.1e-13, largest node distance at 5 s 3.0e-11 mm (round-off).
+- vs TFEM at 5 s: δh 4.277e-4, δr 6.290e-4, identical for A and B; h 37.51 mm (TFEM).
+- Time: plate 48 ms/step, level-set probe 52 ms/step (2000 steps each, VTK writing excluded).
+Gotcha: get_r at t = 0 gives r = R at every level, so an r(z) plot there zooms into round-off; the plots use 1.25/2.5/5 s.
