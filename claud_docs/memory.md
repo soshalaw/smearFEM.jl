@@ -4001,3 +4001,16 @@ Forward-model remesh = the separate plan the owner asked for on 2026-12-15; not 
   set too before long or high-slip runs are trusted near the bottom rim. Not built.
 - Owner, same evening: no GIFs and no arrows for the fields; pressure and velocity are viewed in ParaView
   (pressure.pvd, velocity.pvd, contact.pvd of each run). Next: probes of other shapes (plan first).
+
+## 2026-12-17 (night) — probe + level set + force control checked; shape/size demo runs
+
+- level_set_contact at origin 8e23855 + cherry-pick of c6185d5 (refinement round-off stop): probe 342/342,
+  squeeze_system 263/263, stokes 3770/3770 (+ GIF frames 6/6).
+- Whole-run FD with force control and contact joins (scratch fd_force.jl): A sphere z force, joins at 18-19: X ≤ 2.1e-8;
+  B force in x, y, z: X ≤ 1.5e-8, M ≤ 1.2e-7; C Gmsh Tet, joins at 3-17: X ≤ 1.8e-8, F ≤ 6.9e-7. Force rows reproduce
+  the prescribed force to 1.5e-11.
+- Bug: write_stokes_scene reused node_list from step 1 for every velocity_i.vtu (geometry/pressure series right). Fixed.
+- probe_sizes.jl results (nz 6): flat 200 steps 8.27 mm 269 nodes; R50 163/10.41/35→168; R25 145/11.59/35→89;
+  R12.5 126/12.87/35→48; 30x15x15 183/12.06/76→104; 20x20x10 155/11.37/35→110; 15x15x30 126/12.62/35→49;
+  R25 off x 10: 136/11.72/40→92, held-x reaction Fx ≈ −1230 (13 % of Fz). No folds, 0 node inversions.
+- Not on this branch: the structured cylinder's side faces (a2e4751, features/probe_node_release only).

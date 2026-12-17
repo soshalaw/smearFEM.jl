@@ -79,6 +79,13 @@ step 2 paper-1 slips (`single_simulation.jl paper1_slip [T]`, dt 0.1): 20 s fixe
 plate); 60 s β 500/1000: nodes join from 57/55 s, none off the set goes through the plate (the plate run's do, ≤ 0.18 mm),
 node-only inversions from 42.9/41.0 s at the rim. Step 3 (observed mesh, 1e-9 mm start tolerance) and 4 (curved) next.
 Probe tests 328/339 here: the 11 immersed-sphere failures are pre-existing on this machine (clean HEAD fails them too).
+**Probe shapes/sizes demo (2026-12-17, for the owner's presentation):** `experiments/stokes/probe_sizes.jl` runs flat,
+spheres R 50/25/12.5, ellipsoids 30x15x15, 20x20x10, 15x15x30 and an R 25 sphere 10 mm off-axis (Gmsh Tet nz 6, η = β =
+100, z force −9518.61, x/y velocity 0, up to 20 s / 15 mm) and writes CSVs, ParaView series (+ `probe.pvd`, `contact.pvd`)
+and `probe.gif`; `probe_render.py` (pip vtk, offscreen: needs libosmesa6) renders `paraview_view.gif`/`paraview_end.png`;
+`probe_view.py` is the pvpython view (not run: no ParaView here). Output `/home/user/probe_size_runs/Tet2_nz6/` (README).
+All 8 run without a fold or node inversion; volume change ≤ 3.1e-4. Force control + level set checked against whole-run
+FD (3 cases, ≤ 7e-7). `write_stokes_scene` wrote every velocity_i.vtu on step 1's geometry until 6dddea6.
 Release of contact nodes: not built, on purpose (owner, 2026-12-17: a later, separate branch; scenarios are designed
 so it does not matter, i.e. no retraction). Raw λ_k is not a valid release test on Tet10 faces: memory.md 2026-12-17.
 Factorization every step (no lagged solves). Flat probe = `simulate` to ~1e-9 in force, velocity,
