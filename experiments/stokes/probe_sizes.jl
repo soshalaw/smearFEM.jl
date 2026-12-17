@@ -138,7 +138,8 @@ function write_case(dir, model, scene, res, probe, R)
     write_stokes_scene(data, model.mesh_u.NodeList, model.mesh_u.IEN, model.mesh_p.NodeList, model.mesh_p.IEN,
                        model.ne, model.ndim, res.velocity, res.pressure;
                        pos3D=AbstractArray[X for X in res.pos3D[1:end-1]],
-                       element_shape_u=:Tet, basis_order_u=2, element_shape_p=:Tet, basis_order_p=1)
+                       element_shape_u=model.mesh_u.volume_element_shape, basis_order_u=model.mesh_u.basis_order,
+                       element_shape_p=model.mesh_p.volume_element_shape, basis_order_p=model.mesh_p.basis_order)
     vtk = joinpath(data, "vtkFiles")
     nodes = sort(union(model.mesh_x.side_nodes, vec(model.mesh_x.IEN_top)))
     after = joined_after(res, nodes)
@@ -174,7 +175,7 @@ function case_gif(file, model, res, name, R; duration=10.0, fps=20)
     start = bnd[after .== 0]
     Xend = res.pos3D[n]
     W = maximum(hypot.(Xend[1, :], Xend[2, :])) + 5
-    zmax = PS.h + 6
+    zmax = maximum(res.pos3D[1][3, :]) + 6
     stride = max(1, round(Int, n / (fps * duration)))
     frames = unique([1:stride:n; n])
     θs = range(0, 2π; length=73)
