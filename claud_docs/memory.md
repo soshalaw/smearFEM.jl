@@ -3850,3 +3850,27 @@ different branch features/probe"; then "Convert all docs to ADT notation and the
   the matrix is not singular (∫N_a n dΓ ∦ n_a on the discrete surface): Pardiso = UMFPACK on C to 1.4e-11, same mean
   pressure, residuals ≤ 1.4e-12; no pin. Test "immersed sphere" (13 checks, h 2 and 1.4, ~35 s, Gmsh API path as on
   CI: no CLI in this container). Report appendix C.2 updated ("As implemented"). Scripts: scratch basset/.
+
+## 2026-12-17 — contact set from the probe's level set (branch features/probe; owner: "negative sdf point projected on the surface of the probe and force applied", "every iteration", "read notes on volume update with surface fill", "review it critically")
+
+- Plan with the fill lessons, the design, a 15-item critical review and the measured results:
+  `claud_docs/plans/2026-12-17-probe-contact-update.md` (Section 6 = what was built and measured).
+- Before (fixed face set): contact nodes drift OUT by 2.6e-5–1.6e-4 mm over 30 steps; nodes off the faces go IN
+  (ellipsoid 19 nodes from step 1, up to 1.95 mm by step 30; R 16.7 20 nodes, 0.18 mm); R 16.7 at 2 mm refused ("no
+  contact face", footprint < one face).
+- Built: fixed pattern with one λ per candidate (inactive: λλ = 1, couplings 0, G row 0), `_update_contact!` after each
+  Euler move (join at φ/|∇φ| < −1e-9 L, project every active node, `_closest_point` J into dX, re-analyse on growth),
+  non-candidate inside → error, `_check_folds`. Bilateral, no release (owner's fill rule "sticks … until it returns" is
+  NOT built here). `contact_update=false` restores the fixed set exactly.
+- Fold-rule gotcha: the structured cylinder generator's Hex27 corner elements (2·ne²) have det J < 0 along one vertical
+  corner edge of nodes before any motion (min/max −0.09; element 186 at ne 6: −0.52 at points 3, 12, 21). A ratio test
+  fired at step 30 of the R 50 run. Rule kept: only points with the element's sign at the start count.
+- Mesh bug found by the side-face test: `_get_gmsh_cylinder` read the "Lateral" group and never stored it, so
+  `IEN_sides` was the constructor default `Matrix{Int}(undef, 4, 1)` (garbage) on every cylinder. Fixed (stored; default
+  0 × 0). Only the probe reads `IEN_sides`. `MeshgridCuboid` has front/back/left/right instead; the pool reads those.
+- Numbers (ne 6, dt 0.1): no node inside in any update run; R 16.7 at 12 kN: 12 + 8 nodes join at steps 17–18, |u_z|
+  1.56 → 1.28 mm/s once, < 1 %/step otherwise (no sawtooth); FD with 7 entries (ellipsoid, mixed control) ≤ 4e-7,
+  same history at ±ε; two windows = one run 1e-12; flat probe on = off 1e-12; Gmsh Tet side area 2πrh to 1e-3; 6 mm
+  sphere 2 mm into the wall: 1 → 6 nodes, M = 0; force control from one touching node refused (C singular).
+- Volume: R 16.7 −1.14e-2 % with the update vs −8.0e-4 % without; ellipsoid −1.10e-2 % vs −5.5e-3 %.
+- Scripts: scratch contact/ (smoke.jl, fd_entry.jl, saw.jl, saw2.jl, side.jl, fold186.jl, startdet.jl).

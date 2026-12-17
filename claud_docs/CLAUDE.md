@@ -55,10 +55,22 @@ probe; x_p, faces)` (src/solver/probe_system.jl) is a separate entry point; `sim
 Unknowns z = [a_0; p; λ]: all three velocity components at the contact nodes, one multiplier per contact node (n·u = n·u_p);
 nodal slip S = β_c P̂ M_Γ P̂ (exact normals; equals the plate's slip on a flat probe); M0 has no u_p, so one
 factorization per step, three unit responses Z, C = E'SE - G'Z, mixed control per direction by partitioning C. Scene
-rows (n, t1, t2) = (z, x, y), as for the plate; β_c = `scene.β_top` or β. Contact set fixed per run (`contact_faces`,
-default = top faces on the probe); `indent_mesh!` fits a flat-topped mesh to a curved probe (linear blend to the table).
+rows (n, t1, t2) = (z, x, y), as for the plate; β_c = `scene.β_top` or β. `indent_mesh!` fits a flat-topped mesh to
+a curved probe (linear blend to the table).
+**Contact set from the level set (2026-12-17, owner: "negative sdf point projected on the surface of the probe and force
+applied … every iteration"):** one multiplier per CANDIDATE node (pool [IEN_top IEN_sides] nodes + side nodes with all
+three velocities free; table nodes excluded) on a fixed pattern; inactive = λ row identity. Each step after the Euler
+move: candidates with φ/|∇φ| < −1e-9 L join (bilateral, never released), every active node goes to its closest point
+(`_closest_point`, J for the sensitivities: dX ← dx_p + J(dX − dx_p)), Pardiso/UMFPACK re-analysed when the set grows,
+a non-candidate node inside throws, fold check (det J at nodes + Hex Gauss points of elements at the contact; only
+points valid at the start count: the structured cylinder's Hex27 have det J < 0 on one corner edge). Contact faces =
+pool faces with all nodes active (slip only there). Start set: `nodes`, else `faces`' nodes, else candidates on the probe;
+`contact_update=false` = the old fixed set. `ProbeContact` carries `nodes` between windows. Sensitivities exact at a
+fixed contact history (FD ≤ 4e-7 with entries). The Gmsh cylinder now stores its lateral faces in `IEN_sides` (it dropped
+them); `MeshgridCylinder`'s `IEN_sides` default is 0 × 0 (was an uninitialised 4 × 1). Plan, review and numbers:
+`claud_docs/plans/2026-12-17-probe-contact-update.md`.
 Factorization every step (no lagged solves). Flat probe = `simulate` to ~1e-9 in force, velocity,
-shear and mixed modes (the old solver's tolerance). Tests `test/probe_test.jl` 189 (~2.6 min; immersed sphere, fits with a probe, UMFPACK = Pardiso, Tet P2/P1 Gmsh, convergence of C); squeeze_system 260 still
+shear and mixed modes (the old solver's tolerance). Tests `test/probe_test.jl` 189 (~2.6 min; 332 with the contact update, ~2.8 min; immersed sphere, fits with a probe, UMFPACK = Pardiso, Tet P2/P1 Gmsh, convergence of C); squeeze_system 260 still
 pass after `_volume_matrices!`/`_gather_all!` were factored out of `_assemble_squeeze_system!` (shared by both systems).
 **Sensitivities (2026-12-16, owner: "then do the sensitivity"):** `simulate_probe(...; sensitivities=true,
 frozen_geometry=false)` returns `sensitivity = (; θ, pos3D, probe_position, probe_velocity, force, moment)` over
