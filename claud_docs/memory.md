@@ -3980,3 +3980,27 @@ Decision: keep the current rule (no code change). Why it wins: the rank-deficien
 over-stiff (locking-like) no-slip, like reduced integration; the free vertex slip at β → ∞ is a local artefact.
 Separate finding: with a tangential plate force, `simulate` fails at β = 1e8 with EITHER rule ("lagged solve did not
 converge", refinement residual ~1e-8 > 1e-9; Tet ne 4 and 6); β = 1e6 works. Penalty conditioning, not the rule.
+
+## 2026-12-17 (night) — shear failure at β 1e8 fixed (owner: "fix the shear failure at β 1e8")
+Diagnosis (scratch quadver/diag8.jl, Tet ne 4, F [−9518.61, 3000, 0]): after the direct solve and 5 refinement rounds
+‖r‖/‖b‖ oscillates 1.5e-9 … 4.5e-8 for the plate unit loads, while the normwise backward error is ~1e-19 and the
+componentwise ~5e-16: the solve is backward stable, the stopping test (‖r‖ ≤ 1e-9 ‖b‖) is unreachable (K diagonal
+6.4e2 … 2.0e11). Not the surface rule (failed with the exact rule too), not Pardiso scaling (iparm 11/13 already on).
+Fix: `_backward_error` in squeeze_system.jl; `_lagged_solve!` treats z (w) as converged when the residual test passes
+OR ω ≤ 64 eps (only evaluated when the residual test fails). Results (fix8.jl, 3 steps): Hex/Tet ne 4/6, β 1e4 … 1e12
+all run; U_n, U_t at 1e7 and 1e8 equal to ≤ 1e-7; 1e12 drifts 2e-4 in U_t (round-off); max |dX/dβ| falls 100× per
+decade (∝ 1/β², the slip-length limit). squeeze_system 263/263, stokes 3770/3770. `_probe_solve!` stops after
+max_rounds without error and `_refined_solve!` (elastic) was not changed.
+
+## 2026-12-17 (late night) — the round-off stop in the probe and elastic loops (features/probe_node_release)
+- Owner: "yes" to testing both other refinement loops at β 1e8 and giving them the same stop.
+- Measured (flat probe, shear cp [-9518.61, 3000, 0], force, β = β_top): Hex β 1e8 stalls at rel. residual 5.3e-10
+  (tol 1e-12), 5 rounds, returned silently; Tet reaches 1e-12. Elastic `simulate` (Hex ne 3, force and displacement,
+  sensitivities) runs at β 0.5 … 1e12 without a stall.
+- Oettli-Prager ω read 1.0 in every probe solve, even converged ones: rows with one off-diagonal entry pin an unknown to
+  zero, so (|K||x|+|b|)_i equals |r_i| ~ 1e-17. Fix: floor each row's scale at eps × max scale (rows far below it are
+  measured normwise). Loosens the squeeze test only, so its runs stay as before.
+- `_backward_error`/`_ROUNDOFF` moved to elastic_system.jl (shared helpers there). Probe loop: stop on residual OR ω ≤
+  64 eps, else throw "probe solve did not converge" after max_rounds (was silent). Elastic: `while r > tol·nb && ω > 64 eps`.
+- After: probe Hex/Tet β 1e4 … 1e12 all run; U at 1e7 vs 1e8 agree to 5e-7; 1e12 drifts ~1e-3 in U_x (as squeeze 2e-4).
+- Tests: linear_elasticity 62, probe 391 (new "shear near no-slip (β 1e8)", 3), squeeze_system 263.

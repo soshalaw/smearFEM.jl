@@ -33,8 +33,10 @@ quadrature (2×2 on 9 nodes) leaves the slip mass matrices singular: see memory.
 `_refined_solve!` also stop when the componentwise backward error (`_backward_error` in elastic_system.jl, Oettli-Prager,
 each row's scale floored at eps × the largest) is ≤ 64 eps: at β 1e8 the residual stalls near 1e-8 ‖b‖ (K entries 2e11
 next to 6e2) and the lagged solve threw. Checked only when the residual test fails, so other runs are bit-identical.
-Shear runs go to β 1e12. Tests: squeeze_system 263, linear_elasticity 62.
-quadrature (2×2 on 9 nodes) leaves the slip mass matrices singular: see memory.md 2026-12-14. Verified 2026-12-17
+Shear runs go to β 1e12. Tests: squeeze_system 263, linear_elasticity 62. The probe's `_probe_solve!` has the same
+stop (on Hex at β 1e8 it stalled at 5e-10 ‖b‖ and returned silently after 5 rounds; it now throws when neither test
+is met); probe shear runs to β 1e12 (Hex, Tet), test "shear near no-slip" in probe_test.
+The Tet10 surface quadrature, verified 2026-12-17
 (memory.md): Tet10's 3-point rule zeroes every face-vertex row (null space = all vertex nodes); at β → ∞ the vertices keep
 slipping (bottom u_t 6-20 % of the bulge velocity, ne 14-4) and the U difference to the exact rule falls only ~h^1.2
 (1.4 % → 0.33 %); at β ≤ 100 it is ≤ 0.1 % and falls ~h²; Hex 2×2 ≤ 0.1 % in U. **Decided by testing (owner: "decide the
