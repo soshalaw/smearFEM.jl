@@ -32,7 +32,8 @@ function _get_gmsh_cylinder(file_path::String, ndof::Int, r::T, h::U,
     ID = _dof_ids(ndof, nNodes)
 
     mesh = MeshgridCylinder(r=r, h=h, NodeList=NodeList, IEN=IEN, IEN_top=IEN_top, IEN_bottom=IEN_bottom,
-            ID=ID, volume_element_shape=element_shape, basis_order=basis_order,
+            IEN_sides=something(face_IENs[3], Matrix{Int}(undef, 0, 0)), ID=ID,
+            volume_element_shape=element_shape, basis_order=basis_order,
             nNodes=nNodes, ne=ne, side_nodes=nodes_lateral, top_nodes=nodes_top, bottom_nodes=nodes_bottom,
             effect_elem_sze=elem_size)
     return mesh

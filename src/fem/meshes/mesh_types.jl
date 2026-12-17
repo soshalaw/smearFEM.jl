@@ -319,7 +319,7 @@ mutable struct MeshgridCylinder <: AbstractMeshgrid
         IEN::Matrix{Int}=Matrix{Int}(undef, 8, 1),
         IEN_top::Matrix{Int}=Matrix{Int}(undef, 4, 1),
         IEN_bottom::Matrix{Int}=Matrix{Int}(undef, 4, 1),
-        IEN_sides::Matrix{Int}=Matrix{Int}(undef, 4, 1),
+        IEN_sides::Matrix{Int}=Matrix{Int}(undef, 0, 0),
         ID::Matrix{Int}=Matrix{Int}(undef, 3, 1),
         volume_element_shape::Symbol=:Hex,
         surface_element_shape::Symbol=_surface_element_shape(volume_element_shape),
