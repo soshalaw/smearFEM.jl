@@ -72,20 +72,23 @@ function _gather_viscous!(sens::_ProbeSensitivity, sys::ProbeSystem)
     return nothing
 end
 
-# M0 x = b by the step's factorization and iterative refinement.
+# M0 x = b by the step's factorization and iterative refinement, to relative residual `tol` or
+# a componentwise backward error at round-off (`_backward_error`; near no-slip the residual
+# stalls far above `tol`). M0 is symmetric up to round-off in its assembly.
 function _probe_solve!(x::AbstractVector{Float64}, sys::ProbeSystem, b::AbstractVector{Float64};
                        tol::Real=1e-12, max_rounds::Int=5)
     _solve!(x, sys.lu, b)
     r = similar(x)
     dx = similar(x)
-    for _ in 1:max_rounds
+    nb = norm(b)
+    for round in 0:max_rounds
         mul!(r, sys.K, x)
         r .= b .- r
-        norm(r) <= tol * norm(b) && break
+        (norm(r) <= tol * nb || _backward_error(sys.K, b, x, r) <= _ROUNDOFF) && return x
+        round == max_rounds && error("probe solve did not converge: relative residual $(norm(r) / nb)")
         _solve!(dx, sys.lu, r)
         x .+= dx
     end
-    return x
 end
 
 # sens.ys[j] = (∂M0/∂X · dX_j) z for the volume and the table slip (rows of M0's unknowns).
