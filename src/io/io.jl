@@ -309,8 +309,8 @@ function write_stokes_scene(
     node_list = length(pos3D) != 0 ? pos3D : NodeList_u
     paraview_collection(string(filepath, "/vtkFiles/", collection_name_velocity)) do pvd
         @showprogress "Writing out velocity to VTK..." for i in fieldIter
-            node_list = isa(node_list, AbstractVector) ? node_list[i] : node_list
-            vtk_grid(string(filepath, "/vtkFiles/velocity_$i"), node_list, cells_u) do vtk
+            nodes_i = isa(node_list, AbstractVector) ? node_list[i] : node_list   # each step's own geometry
+            vtk_grid(string(filepath, "/vtkFiles/velocity_$i"), nodes_i, cells_u) do vtk
                 vtk[velocity_name] = velocities[i]
                 time = (i - 1)
                 pvd[time] = vtk
