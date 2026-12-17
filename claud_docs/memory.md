@@ -4004,3 +4004,11 @@ max_rounds without error and `_refined_solve!` (elastic) was not changed.
   64 eps, else throw "probe solve did not converge" after max_rounds (was silent). Elastic: `while r > tol·nb && ω > 64 eps`.
 - After: probe Hex/Tet β 1e4 … 1e12 all run; U at 1e7 vs 1e8 agree to 5e-7; 1e12 drifts ~1e-3 in U_x (as squeeze 2e-4).
 - Tests: linear_elasticity 62, probe 391 (new "shear near no-slip (β 1e8)", 3), squeeze_system 263.
+
+## 2026-12-17 (late): flat probe vs top plate, paper-1 slips, force [c, c, c]
+Script `/home/user/flat_probe_vs_plate/compare.jl ne out.csv 1 βs [fixed]` (not committed). 50 steps, relative diffs:
+ne 6, all six β (0.01-1000): pos ≤ 1.2e-10, vel ≤ 1.4e-10, F ≤ 1e-12, dX/dη ≤ 1.9e-7, dX/dβ ≤ 1.8e-8 (169 nodes).
+ne 16 (1089 nodes): β 0.01, 10 with the contact update ≤ 1.2e-10; β 50-1000 FAIL with the update: side nodes join the
+contact (structured MeshgridCylinder has no IEN_sides, so they carry the normal constraint without slip) and element
+4096 folds at steps 37-49. With `contact_update=false` (the plate's fixed set): pos ≤ 1.9e-10 (≤ 1.9e-8 mm), vel
+≤ 1.1e-10, F ≤ 3.1e-12, dX/dη ≤ 8.5e-10, dX/dβ ≤ 2.8e-8. ~280 s per run for each solver.
