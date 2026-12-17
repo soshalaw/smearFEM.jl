@@ -3892,8 +3892,11 @@ different branch features/probe"; then "Convert all docs to ADT notation and the
 - Recovered pressure p = M⁻¹λ with an exactly integrated face mass (6-point rule, computed outside the solver):
   flat probe compressive at every node in every step (0 of 2690). Sphere R 50 (footprint ~2 elements across, 14 of 71
   contact nodes in no full face): tensile at 4–9 outer nodes (ρ/ρmax 0.54–0.80) up to +5× median, the SAME nodes with
-  a straight push and with sliding → a recovery artefact where the contact edge cuts faces, not trailing-edge
-  separation.
+  a straight push and with sliding, so not trailing-edge separation. NOT settled between (a) a recovery artefact where
+  the contact edge cuts faces and (b) real edge tension because the bilateral set (from indent_mesh!, never released)
+  is larger than the compressive footprint (adhesive/JKR-like edge). Hex R 50 runs show no tensile λ (argues for a),
+  but their footprint differs. Discriminating tests not run: refine ne 6 → 10/16; traction from −p n + 2η ε(u)n
+  evaluated on the contact faces instead of M⁻¹λ.
 - Consequences: a release rule must not use raw λ_k on Tet meshes; M⁻¹λ fixes the sign where whole faces are in
   contact but not at a contact edge resolved by few elements. The rank-deficient slip mass (Tet vertex rows zero; Hex
   2×2 on 9 nodes) is a separate, real defect of the slip term; it changes the solution somewhat at high β (tensile
