@@ -41,3 +41,12 @@ using LinearAlgebra
         @test q[3,i] - μu_tp*h_/h ≈ 0 atol=acc
     end
 end
+@testset "GIF frames: at most max_frames, last step kept, ~10 s play time" begin
+    @test smearFEM._gif_frames(51, 200, 10) == (collect(1:51), 10)     # short runs unchanged
+    @test smearFEM._gif_frames(200, 200, 5) == (collect(1:200), 5)
+    for (n, fps0) in ((801, 10), (2001, 5))
+        f, fps = smearFEM._gif_frames(n, 200, fps0)
+        @test f[1] == 1 && f[end] == n && length(f) <= 202 && issorted(f)
+        @test abs(length(f) / fps - 10) < 1
+    end
+end

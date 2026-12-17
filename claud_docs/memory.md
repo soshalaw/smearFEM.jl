@@ -3979,3 +3979,17 @@ Forward-model remesh = the separate plan the owner asked for on 2026-12-15; not 
   players slow delays < 2 down to 10, so speed comes from striding frames, not from fps. Files:
   `.../paper1_slip/simtime_60.0/beta_{500.0,1000.0}/comparison_update/contact.gif` (7.3-7.5 MB). The plate runs'
   own GIFs (write_sim_data) play at 10 fps = real time at dt 0.1 (3D) and 5 fps (2D camera view).
+
+## 2026-12-17 (night): faster GIFs of `simulate`; contact.pvd for ParaView
+
+- **GIFs were the slow part of long runs**, not the solver: an 80 s plate run (800 steps) solved in ~30 s and took
+  ~18 min for its four GIFs. `dpi=:400` on every animation series made each frame ~2000 x 2000 px (0.44 s/frame,
+  49-114 MB per GIF), one frame per step. Owner's go: `dpi` dropped from the animation series (500 x 500 px,
+  ~0.13 s/frame measured alone) and `animate_fields(...; max_frames=200)` (`_gif_frames`: stride ceil(n/200), last
+  step kept, fps raised so a strided GIF plays ~10 s; runs <= 200 steps unchanged). 5 s at dt 2.5e-3 (2001 steps):
+  183 frames, 10.2 s, 2-4 MB, all four GIFs in 80 s. Static plots (lines 22-37 of plotting.jl) keep dpi 400.
+  Test: stokes_test.jl testset "GIF frames" (6).
+- **`contact_vtk`** (levelset_contact_squeeze.jl) writes `levelset_*/data/vtkFiles/contact.pvd`: side + top nodes as
+  vertices with `in_contact`, `joined`, `joined_after_step`; time = step index like geometry/pressure.pvd. Checked in
+  pvbatch on beta 1000, 60 s: 277 in contact, 8 joined at the last step. ParaView 5.13: `ColorBy(rep, None)` raises
+  "invalid association string 'NONE'"; use `rep.ColorArrayName = [None, ""]`.

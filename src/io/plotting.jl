@@ -48,7 +48,7 @@ end
     animate_fields(; filepath="None", Nodes=nothing, SurfaceNodes3D=nothing, IEN=nothing,
                    sim_border_nodes_2d=nothing, obs_border_nodes_2d=nothing, sim_pts_2d=nothing,
                    p=nothing, q=nothing, pObs=nothing, qObs=nothing, pgt=nothing, qgt=nothing,
-                   cam_pose=nothing, h=nothing, plate=nothing)
+                   cam_pose=nothing, h=nothing, plate=nothing, plates_2d=nothing, max_frames=200)
 
 Function to animate the fields as a gif
 
@@ -63,12 +63,14 @@ Function to animate the fields as a gif
   vector of them; `nothing` draws none.
 - `plates_2d`: plates to draw in the 2D animations, projected per view and frame (`project_contours`
   builds them); `nothing` draws none.
+- `max_frames`: most frames per GIF; longer runs draw every ⌈n/max_frames⌉-th step and the last, at an fps
+  that plays them in ~10 s.
 """
 function animate_fields(; filepath::String="None", Nodes=nothing, SurfaceNodes3D=nothing, IEN=nothing,
                         sim_border_nodes_2d=nothing, obs_border_nodes_2d=nothing, sim_pts_2d=nothing,
                         p=nothing, q=nothing, pObs=nothing, qObs=nothing, pgt=nothing, qgt=nothing,
                         cam_pose::Union{Nothing,Vector{Float64}}=nothing, h::Union{Nothing,Float64}=nothing,
-                        plate=nothing, plates_2d=nothing)
+                        plate=nothing, plates_2d=nothing, max_frames::Int=200)
     set_file(filepath)
     if isnothing(Nodes) && isnothing(sim_pts_2d) && isnothing(sim_border_nodes_2d) && isnothing(IEN) &&
        isnothing(p) && isnothing(q) && isnothing(pObs) && isnothing(qObs)
@@ -77,23 +79,31 @@ function animate_fields(; filepath::String="None", Nodes=nothing, SurfaceNodes3D
         _animate_2d(border_nodes_2d=sim_border_nodes_2d, sim_pts_2d=sim_pts_2d,
                     obs_border_nodes_2d=obs_border_nodes_2d,
                     p=p, q=q, pObs=pObs, qObs=qObs, pgt=pgt, qgt=qgt, filepath=filepath,
-                    plates_2d=plates_2d)
+                    plates_2d=plates_2d, max_frames=max_frames)
         return
     elseif isnothing(sim_pts_2d) && isnothing(sim_border_nodes_2d) && isnothing(p) && isnothing(q)
-        _animate_3d(fields=Nodes, IEN=IEN, filepath=filepath, cam_pose=cam_pose, height=h, plate=plate)
+        _animate_3d(fields=Nodes, IEN=IEN, filepath=filepath, cam_pose=cam_pose, height=h, plate=plate, max_frames=max_frames)
         return
     else 
         if !isnothing(SurfaceNodes3D)
-            _animate_3d(surface_pts=SurfaceNodes3D, filepath=filepath, cam_pose=cam_pose, height=h, plate=plate)
+            _animate_3d(surface_pts=SurfaceNodes3D, filepath=filepath, cam_pose=cam_pose, height=h, plate=plate, max_frames=max_frames)
         else
-            _animate_3d(fields=Nodes, IEN=IEN, filepath=filepath, cam_pose=cam_pose, height=h, plate=plate)
+            _animate_3d(fields=Nodes, IEN=IEN, filepath=filepath, cam_pose=cam_pose, height=h, plate=plate, max_frames=max_frames)
         end
         _animate_2d(border_nodes_2d=sim_border_nodes_2d, sim_pts_2d=sim_pts_2d,
                     obs_border_nodes_2d=obs_border_nodes_2d,
                     p=p, q=q, pObs=pObs, qObs=qObs, pgt=pgt, qgt=qgt, filepath=filepath,
-                    plates_2d=plates_2d)
+                    plates_2d=plates_2d, max_frames=max_frames)
     end
 end 
+
+# Steps drawn in a GIF: at most `max_frames`, evenly strided, always the last; and the fps that keeps a
+# strided run's play time near 10 s (unstrided runs keep `fps`).
+function _gif_frames(n::Int, max_frames::Int, fps::Int)
+    stride = max(1, cld(n, max_frames))
+    frames = unique([1:stride:n; n])
+    return frames, stride == 1 ? fps : max(fps, round(Int, length(frames) / 10))
+end
 
 """
     _animate_2d(;border_nodes_2d=nothing, sim_pts_2d=nothing, p=nothing, q=nothing)
@@ -108,7 +118,7 @@ Function to animate the 2D fields as a gif
 """
 function _animate_2d(; border_nodes_2d=nothing, sim_pts_2d=nothing, obs_border_nodes_2d=nothing,
                      p=nothing, q=nothing, pObs=nothing, qObs=nothing, pgt=nothing, qgt=nothing,
-                     filepath="images/2D_grid.gif", plates_2d=nothing)
+                     filepath="images/2D_grid.gif", plates_2d=nothing, max_frames::Int=200)
 
     if isnothing(border_nodes_2d) && isnothing(sim_pts_2d) && isnothing(p) && isnothing(pObs)
         throw(AssertionError("No fields provided"))
@@ -141,12 +151,13 @@ function _animate_2d(; border_nodes_2d=nothing, sim_pts_2d=nothing, obs_border_n
             [sim_pts_2d for _ in 1:n_angles]
 
         for a in 1:n_angles
-            pr = Progress(sz; desc="Animating 2D fields (angle $a of $n_angles)...", showspeed=true)
+            frames, fps = _gif_frames(sz, max_frames, 5)
+            pr = Progress(length(frames); desc="Animating 2D fields (angle $a of $n_angles)...", showspeed=true)
             borders_a  = !isnothing(borders_θ) ? borders_θ[a] : nothing
             obs_borders_a = !isnothing(obs_borders_θ) ? obs_borders_θ[a] : nothing
             sim_pts_2d_a = !isnothing(sim_pts_θ) ? sim_pts_θ[a] : nothing
 
-            animation = @animate for i in 1:sz
+            animation = @animate for i in frames
                 plt = set_plot(12, frame=true, bottom_margin=0mm)
                 if !isnothing(plates_2d)
                     for (outline, edges) in plates_2d[a][min(i, length(plates_2d[a]))]
@@ -157,34 +168,34 @@ function _animate_2d(; border_nodes_2d=nothing, sim_pts_2d=nothing, obs_border_n
                 end
                 if !isnothing(pObs) && !isnothing(p) && !isnothing(pgt)
                     Plots.plot!(plt, p[i],q[i], labels=L"\mathrm{Lagrange basis}",
-                                aspect_ratio=:equal, dpi=:400, lw=2, color=:darkorange)
+                                aspect_ratio=:equal, lw=2, color=:darkorange)
                     Plots.plot!(plt, pObs[i],qObs[i], labels=L"\mathrm{NURBS basis}",
-                                aspect_ratio=:equal, dpi=:400, lw=2, color=:cyan4)
+                                aspect_ratio=:equal, lw=2, color=:cyan4)
                     Plots.plot!(plt, pgt[i],qgt[i], labels=L"\mathrm{Observation}",
-                                aspect_ratio=:equal, dpi=:400, lw=2, color=:green4)
+                                aspect_ratio=:equal, lw=2, color=:green4)
                 else
                     if !isnothing(p)
                         Plots.plot!(plt, p[i],q[i], legend=true, labels=L"\mathrm{Simulation}",
-                                    aspect_ratio=:equal, dpi=:400, lw=1, color=:darkorange)
+                                    aspect_ratio=:equal, lw=1, color=:darkorange)
                     end
                     if !isnothing(pObs)
                         Plots.plot!(plt, pObs[i],qObs[i], labels=L"\mathcal{B}_{k,j}",
-                                    aspect_ratio=:equal, dpi=:400, lw=2, color=:cyan4)
+                                    aspect_ratio=:equal, lw=2, color=:cyan4)
                     end
                     if !isnothing(sim_pts_2d_a)
                         Plots.scatter!(plt, sim_pts_2d_a[i][1,:], sim_pts_2d_a[i][2,:],
                                        ms=:2, mc=:royalblue, ma=:0.7, legend=true,
-                                       labels=L"\mathcal{U}_{k,j}", aspect_ratio=:equal, dpi=:400)
+                                       labels=L"\mathcal{U}_{k,j}", aspect_ratio=:equal)
                     end
                     if !isnothing(borders_a)
                         Plots.scatter!(plt, borders_a[i][1,:], borders_a[i][2,:], ms=:3, mc=:indianred2,
                                        legend=true, labels=L"\widehat{\mathcal{B}}_{k,j}",
-                                       aspect_ratio=:equal, dpi=:400)
+                                       aspect_ratio=:equal)
                     end
                     if !isnothing(obs_borders_a)
                         Plots.scatter!(plt, obs_borders_a[i][1,:], obs_borders_a[i][2,:], ms=:3, mc=:green4,
                                        legend=true, labels=L"\mathrm{Observation}",
-                                       aspect_ratio=:equal, dpi=:400)
+                                       aspect_ratio=:equal)
                     end
                 end
 
@@ -200,7 +211,7 @@ function _animate_2d(; border_nodes_2d=nothing, sim_pts_2d=nothing, obs_border_n
                     @debug "Animation yield interrupted (safe to continue): $(e.msg)"
                 end
             end
-            gif(animation, string(filepath, "/2D_grid_angle_$(a).gif"), fps=5)
+            gif(animation, string(filepath, "/2D_grid_angle_$(a).gif"); fps)
         end
     end
 end
@@ -376,7 +387,7 @@ Function to animate the 3D fields as a gif
 """
 function _animate_3d(; fields=nothing, surface_pts=nothing, IEN=nothing, filepath="images/3D_grid.gif",
                      cam_pose::Union{Nothing,Vector{Float64}}=nothing, height::Union{Nothing,Float64}=nothing,
-                     plate=nothing)
+                     plate=nothing, max_frames::Int=200)
     
     if !isnothing(fields)
         sz = length(fields)
@@ -420,7 +431,7 @@ function _animate_3d(; fields=nothing, surface_pts=nothing, IEN=nothing, filepat
     end
 
     fz = 12
-    iter = 1:sz
+    iter, fps = _gif_frames(sz, max_frames, 10)
     fac = 0.2 # factor to extend the limits of the plot
     # (name, edge paths, nodes): tet meshes get a second GIF of their boundary alone
     variants = Any[("3D_grid.gif", nothing, nothing)]
@@ -430,7 +441,7 @@ function _animate_3d(; fields=nothing, surface_pts=nothing, IEN=nothing, filepat
                        ("3D_surface.gif", _tet_boundary_paths(IEN)...)]
     end
     for (name, tet_edges, tet_nodes) in variants
-        pr = Progress(sz; desc="Animating 3D fields...",showspeed=true)
+        pr = Progress(length(iter); desc="Animating 3D fields...",showspeed=true)
         animation = @animate for i in iter
 
             plt = Plots.plot(1, 
@@ -460,18 +471,18 @@ function _animate_3d(; fields=nothing, surface_pts=nothing, IEN=nothing, filepat
             if !isnothing(fields)
                 if isnothing(IEN)
                     Plots.scatter3d!(plt,fields[i][1,:], fields[i][2,:], fields[i][3,:],
-                                     mc=:indianred2, markersize=3, label=:"", dpi=:400)
+                                     mc=:indianred2, markersize=3, label=:"")
                 elseif !isnothing(tet_edges)
                     # tets: the nodes and edges of every element (3D_grid) or of the boundary (3D_surface)
                     X = fields[i]
                     Plots.scatter3d!(plt, X[1, tet_nodes], X[2, tet_nodes], X[3, tet_nodes], mc=:royalblue,
-                                     markersize=3, label=:"", dpi=:400)
+                                     markersize=3, label=:"")
                     line(k) = [v for path in tet_edges for v in (X[k, path]..., NaN)]
                     Plots.plot!(plt, line(1), line(2), line(3), color=:black, label="", lw=1.5)
                 else
                     ien_iter = 1:size(IEN,2)
                     Plots.scatter3d!(plt,fields[i][1,:], fields[i][2,:], fields[i][3,:],
-                                     mc=:royalblue, markersize=3, label=:"", dpi=:400)
+                                     mc=:royalblue, markersize=3, label=:"")
                     seq = []
                     if size(IEN,1) == 27
                         seq = [1,9,2,10,3,11,4,12,1,17,5,13,6,14,7,15,8,16,5,13,6,18,2,10,3,19,7,15,8,20,4]
@@ -508,7 +519,7 @@ function _animate_3d(; fields=nothing, surface_pts=nothing, IEN=nothing, filepat
         
             if !isnothing(surface_pts)
                 Plots.scatter3d!(plt, surface_pts[i][1,:], surface_pts[i][2,:], surface_pts[i][3,:],
-                                 mc=:indianred2, markersize=3, label=:"", dpi=:400)
+                                 mc=:indianred2, markersize=3, label=:"")
             end
             next!(pr)
             try
@@ -518,7 +529,7 @@ function _animate_3d(; fields=nothing, surface_pts=nothing, IEN=nothing, filepat
             end
         end
 
-        gif(animation, string(filepath, name), fps=10)
+        gif(animation, string(filepath, name); fps)
     end
 end
 
