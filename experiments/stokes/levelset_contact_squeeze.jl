@@ -1,9 +1,11 @@
 # Squeeze flow of the paper-1 cylinder with the top plate as a level-set probe (`FlatProbe`): the
-# contact set is every boundary node on the probe's zero plane at t = 0, kept for the whole run
-# (`contact_update=false`). Compared step for step with the plate run (`simulate`, contact = the
-# top faces) on the same mesh and with the TFEM reference, at TFEM's dt.
+# contact set starts as every boundary node on the probe's zero plane at t = 0 and, by default,
+# grows each step as nodes enter the probe (`contact_update=true`; `--fixed` keeps the start set).
+# Each run is compared step for step with a plate run (`simulate`, contact = the top faces) on the
+# same mesh, and with the TFEM reference where the case is TFEM's (β = 100, F = 9518.61).
 #
-#   julia -O3 --threads=auto --project experiments/stokes/levelset_contact_squeeze.jl [--force]
+#   julia -O3 --threads=auto --project experiments/stokes/single_simulation.jl paper1_slip [T]
+#   julia -O3 --threads=auto --project experiments/stokes/levelset_contact_squeeze.jl [--simtime=T] [--fixed] [--force]
 
 using smearFEM
 using Plots
@@ -15,63 +17,52 @@ using Dierckx
 # get_r, get_r_curves (that file runs nothing when included)
 include(joinpath(@__DIR__, "..", "convergence_analysis", "forward_convergence.jl"))
 
-# Paper-1 forward-convergence case; dt and duration of the TFEM reference.
-const CASE = (r=25.0, h=40.0, nz=6, η=100.0, β=100.0, F=9518.61, sim_time=5.0, dt=2.5e-3,
-              shape=:Tet)
+const TFEM = (dir=joinpath("ground_truth", "sim_data", "Stokes", "force", "constant", "Hex_2",
+                           "convergence_analysis", "mesh_convergence_analysis",
+                           "mesh_convergence_tfem_data", "data"),
+              β=100.0, F=9518.61, dt=2.5e-3, curve_every=100)   # a free_curve every 100 TFEM steps
 
-const TFEM_DIR = joinpath("ground_truth", "sim_data", "Stokes", "force", "constant", "Hex_2",
-                          "convergence_analysis", "mesh_convergence_analysis",
-                          "mesh_convergence_tfem_data", "data")
-
-# TFEM writes a free-surface curve every 100 of its steps.
-const TFEM_CURVE_EVERY = 100
-
-case_dir(c) = resolve_data_path(joinpath("experiments", "sim_data", "levelset_contact_squeeze",
-                                         "$(c.shape)2_nz$(c.nz)"))
+# Plate runs of `single_simulation.jl paper1_slip` and where this script writes.
+plate_root(shape, nz, T) = resolve_data_path(joinpath("sim_experiments", "single_simulation", "FEM", "Stokes",
+                                                      "force", "constant", "paper1_slip", "$(shape)2_nz$nz",
+                                                      "simtime_$T"))
+out_root(shape, nz, T) = resolve_data_path(joinpath("experiments", "sim_data", "levelset_contact_squeeze",
+                                                    "$(shape)2_nz$nz", "paper1_slip", "simtime_$T"))
 
 """
-    build_case(c=CASE) -> (model, scene)
+    case_from_plate(plate_dir; shape=:Tet, nz=6) -> (model, scene, params)
 
-Force-controlled squeeze of a Gmsh cylinder (P2/P1), constant viscosity, from the case `c`.
+Model and scene of the plate run in `plate_dir`, rebuilt from its `sim_params` (β, η, force,
+time grid, cylinder size) on the Gmsh mesh `shape`2 with `nz`; `params` is the dictionary read.
 """
-function build_case(c=CASE)
-    steps = round(Int, c.sim_time / c.dt)
-    F = -c.F * ones(steps)
-    return def_problem(Cylinder(c.r, c.h), c.nz, c.η,
-                       c.shape, 2, 3, c.shape, 1, 1, c.shape, 2,
-                       c.β, F, "force", "constant", c.sim_time, c.dt)
+function case_from_plate(plate_dir; shape=:Tet, nz=6)
+    p = read_json(joinpath(plate_dir, "data", "sim_params.jld2"))
+    c = p["cParam"]
+    F = c isa AbstractMatrix ? c[1, :] : vec(c)
+    c isa AbstractMatrix && size(c, 1) > 1 && any(!=(0), c[2:end, :]) &&
+        throw(ArgumentError("the plate run has tangential control; only a vertical squeeze is set up here"))
+    model, scene = def_problem(Cylinder(p["r"], p["h"]), nz, p["η"][1],
+                               shape, 2, 3, shape, 1, 1, shape, 2,
+                               p["β"][1], F, "force", p["viscosity_type"], p["simulation_time"],
+                               p["time_steps"])
+    return model, scene, p
 end
 
+_steps(scene) = round(Int, scene.sim_time / scene.t_steps)
 _complete(dir, steps) = isfile(joinpath(dir, "data", "h.csv")) &&
                         size(readdlm(joinpath(dir, "data", "h.csv"), ',', Float64), 1) >= steps + 1
 
 """
-    run_plate(model, scene, dir; force=false)
+    run_levelset(model, scene, dir; contact_update=true, force=false)
 
-Reference run: the top plate of `simulate`, contact on the top faces. Writes `write_sim_data`'s
-tree (VTK included) to `dir`; a complete run already there is kept unless `force`.
+The top plate as a `FlatProbe` whose contact set is picked from the level set at t = 0, then grown
+each step (`contact_update`) or kept. Writes h, volume, node/surface/velocity/pressure histories
+and VTK in `write_sim_data`'s layout, plus the probe force, the contact nodes per step, the largest
+projection per step and the start set beside the top-face nodes. A complete run in `dir` is kept
+unless `force`.
 """
-function run_plate(model, scene, dir; force=false)
-    steps = round(Int, scene.sim_time / scene.t_steps)
-    if !force && _complete(dir, steps)
-        @info "Plate run complete in $dir, reusing it"
-        return dir
-    end
-    h = model.mesh_u.h
-    write_sim_data(model, scene, get_camera_matrix(), [150.0, 0.0, h / 2], [0.0], dir;
-                   ANIMATE=false, WRITECONTOUR=false, RENDER=false, WRITEVTK=true)
-    return dir
-end
-
-"""
-    run_levelset(model, scene, dir; force=false)
-
-The top plate as a `FlatProbe` whose contact set is picked from the level set at t = 0 and never
-updated. Writes h, volume, node/surface/velocity/pressure histories and VTK in `write_sim_data`'s
-layout, plus the probe force and the contact set (with the top-face nodes for comparison).
-"""
-function run_levelset(model, scene, dir; force=false)
-    steps = round(Int, scene.sim_time / scene.t_steps)
+function run_levelset(model, scene, dir; contact_update=true, force=false)
+    steps = _steps(scene)
     if !force && _complete(dir, steps)
         @info "Level-set run complete in $dir, reusing it"
         return dir
@@ -79,9 +70,10 @@ function run_levelset(model, scene, dir; force=false)
     isdir(dir) && rm(dir; recursive=true)
 
     t0 = time()
-    res = simulate_probe(model, scene, FlatProbe(); contact_update=false)
+    res = simulate_probe(model, scene, FlatProbe(); contact_update)
     elapsed = time() - t0
-    @info @sprintf("Level-set run: %.1f s, %.1f ms per step", elapsed, 1e3 * elapsed / steps)
+    @info @sprintf("Level-set run (update %s): %.1f s, %.1f ms per step", contact_update, elapsed,
+                   1e3 * elapsed / steps)
 
     data = joinpath(dir, "data")
     side = model.mesh_u.side_nodes
@@ -89,7 +81,20 @@ function run_levelset(model, scene, dir; force=false)
     write_csv(joinpath(data, "h"), res.probe_position[3, :])
     write_csv(joinpath(data, "volume"), res.volume)
     write_csv(joinpath(data, "force"), permutedims(res.force))
+    write_csv(joinpath(data, "contact_count"), length.(res.contact_history))
+    write_csv(joinpath(data, "projection"), res.projection)
+    write_csv(joinpath(data, "node_inversions"), res.node_inversions)
     write_csv(joinpath(data, "contact_nodes"), res.contact_history[1])
+    write_csv(joinpath(data, "contact_nodes_end"), res.contact_nodes)
+    # step after which each node is in contact (0 = from the start): the contact set at any step
+    joined_after = Dict{Int,Int}()
+    for (it, nodes) in enumerate(res.contact_history), k in nodes
+        get!(joined_after, k, it - 1)
+    end
+    for k in res.contact_nodes
+        get!(joined_after, k, length(res.contact_history))   # joined after the last solve
+    end
+    write_csv(joinpath(data, "contact_joined_after"), [collect(keys(joined_after)) collect(values(joined_after))])
     write_csv(joinpath(data, "top_face_nodes"), sort(unique(vec(model.mesh_u.IEN_top))))
     write_data(joinpath(data, "sim_data", "node_points"), res.pos3D)
     write_data(joinpath(data, "sim_data", "surface_nodes"), [X[:, side]' for X in res.pos3D])
@@ -120,147 +125,221 @@ function as_curve(z, r)
     return (z=z[i], r=r[i], spline=Spline1D(z[i], r[i]; k=1, bc="extrapolate"))
 end
 
-"""
-    compare_runs(plate_dir, levelset_dir, out_dir; c=CASE)
+_read(path) = readdlm(path, ',', Float64)
+_node_files(dir) = (d = joinpath(dir, "data", "sim_data", "node_points"); joinpath.(d, sort(readdir(d))))
 
-Height at every step and free-surface radius at TFEM's curve instants, level-set run (B) against
-the plate run (A) and both against TFEM, with forward_convergence.jl's δh and δr. Writes
-`errors.csv`, `radius_errors.csv`, `contact_sets.txt` and the plots to `out_dir`.
-
-# Returns
-- `NamedTuple`: the error series and the contact-set summary.
-"""
-function compare_runs(plate_dir, levelset_dir, out_dir; c=CASE)
-    mkpath(out_dir)
-    tfem = resolve_data_path(TFEM_DIR)
-    hA = vec(readdlm(joinpath(plate_dir, "data", "h.csv"), ',', Float64))
-    hB = vec(readdlm(joinpath(levelset_dir, "data", "h.csv"), ',', Float64))
-    hT = vec(readdlm(joinpath(tfem, "h.csv"), ',', Float64))
-    n = min(length(hA), length(hB), length(hT))
-    length(hA) == length(hB) == length(hT) ||
-        @warn "h series differ in length (A $(length(hA)), B $(length(hB)), TFEM $(length(hT))); comparing the first $n"
-    t = c.dt .* (0:n-1)
-    rel(a, b) = abs.(a .- b) ./ b
-    δh_BA, δh_AT, δh_BT = rel(hB[1:n], hA[1:n]), rel(hA[1:n], hT[1:n]), rel(hB[1:n], hT[1:n])
-    open(joinpath(out_dir, "errors.csv"), "w") do io
-        println(io, "t,h_plate,h_levelset,h_tfem,dh_levelset_vs_plate,dh_plate_vs_tfem,dh_levelset_vs_tfem")
-        writedlm(io, [t hA[1:n] hB[1:n] hT[1:n] δh_BA δh_AT δh_BT], ',')
+# Highest node outside the contact set relative to the plate at height h, per step (> 0: above the
+# plate, i.e. through it). `in_contact(k)` is the contact set at entry k (k = 1: the start).
+function plate_clearance(dir, h, in_contact)
+    files = _node_files(dir)
+    return map(eachindex(files)) do k
+        X = _read(files[k])
+        others = setdiff(axes(X, 2), in_contact(k))
+        maximum(view(X, 3, others)) - h[k]
     end
-
-    # free surface, every TFEM curve instant
-    rA, zA = get_r(joinpath(plate_dir, "data", "sim_data", "surface_nodes"))
-    rB, zB = get_r(joinpath(levelset_dir, "data", "sim_data", "surface_nodes"))
-    curves = get_r_curves(tfem)
-    ks = [k for k in 0:TFEM_CURVE_EVERY:(n - 1)]   # step index of each curve
-    δr = zeros(length(ks), 3)                      # B vs A, A vs TFEM, B vs TFEM
-    for (j, k) in enumerate(ks)
-        refT = curves[j]
-        δr[j, 1] = radius_error(zB[k+1], rB[k+1], as_curve(zA[k+1], rA[k+1]))
-        δr[j, 2] = radius_error(zA[k+1], rA[k+1], refT)
-        δr[j, 3] = radius_error(zB[k+1], rB[k+1], refT)
-    end
-    open(joinpath(out_dir, "radius_errors.csv"), "w") do io
-        println(io, "t,dr_levelset_vs_plate,dr_plate_vs_tfem,dr_levelset_vs_tfem")
-        writedlm(io, [c.dt .* ks δr], ',')
-    end
-
-    # nodal positions, B against A (same mesh, same node numbers)
-    XA = readdlm(joinpath(plate_dir, "data", "sim_data", "node_points", _last_file(plate_dir)), ',', Float64)
-    XB = readdlm(joinpath(levelset_dir, "data", "sim_data", "node_points", _last_file(levelset_dir)), ',', Float64)
-    dX = maximum(sqrt.(sum((XB .- XA) .^ 2, dims=1)))
-
-    # contact set at t = 0 against the top faces' nodes
-    cB = vec(Int.(readdlm(joinpath(levelset_dir, "data", "contact_nodes.csv"), ',')))
-    top = vec(Int.(readdlm(joinpath(levelset_dir, "data", "top_face_nodes.csv"), ',')))
-    sets = (n_levelset=length(cB), n_top=length(top), only_levelset=setdiff(cB, top),
-            only_top=setdiff(top, cB))
-    open(joinpath(out_dir, "contact_sets.txt"), "w") do io
-        println(io, "level-set contact nodes at t = 0: $(sets.n_levelset)")
-        println(io, "top-face nodes:                   $(sets.n_top)")
-        println(io, "only in the level-set set:        $(sets.only_levelset)")
-        println(io, "only in the top faces:            $(sets.only_top)")
-        println(io, "largest node distance B - A at the end (mm): $dX")
-    end
-
-    _plot_comparison(out_dir, t, hA[1:n], hB[1:n], hT[1:n], δh_BA, δh_AT, δh_BT, c.dt .* ks, δr,
-                     (rA, zA), (rB, zB), curves, ks, levelset_dir, cB)
-    return (; t, δh_BA, δh_AT, δh_BT, t_r=c.dt .* ks, δr, dX, sets)
 end
 
-# Last node_points file of a run (write_data names them by zero-padded step).
-_last_file(dir) = last(sort(readdir(joinpath(dir, "data", "sim_data", "node_points"))))
+"""
+    compare_runs(plate_dir, levelset_dir, out_dir, dt; β, F)
+
+Level-set run (B) against the plate run (A) at every step: height δh, free-surface δr (relative
+RMSE of r(z)), largest node distance, nodes in contact, largest projection and each run's highest
+non-contact node relative to the plate. Against TFEM too when (β, F) is TFEM's case, at the
+instants both have. Writes `errors.csv`, `tfem.csv` (if any), `contact_sets.txt` and the plots.
+
+# Returns
+- `NamedTuple`: the series and a summary.
+"""
+function compare_runs(plate_dir, levelset_dir, out_dir, dt; β, F)
+    mkpath(out_dir)
+    hA = vec(_read(joinpath(plate_dir, "data", "h.csv")))
+    hB = vec(_read(joinpath(levelset_dir, "data", "h.csv")))
+    length(hA) == length(hB) || throw(DimensionMismatch("plate has $(length(hA)) heights, level set $(length(hB))"))
+    n = length(hA)
+    t = dt .* (0:n-1)
+    δh = abs.(hB .- hA) ./ hA
+
+    rA, zA = get_r(joinpath(plate_dir, "data", "sim_data", "surface_nodes"))
+    rB, zB = get_r(joinpath(levelset_dir, "data", "sim_data", "surface_nodes"))
+    δr = [k == 1 ? 0.0 : radius_error(zB[k], rB[k], as_curve(zA[k], rA[k])) for k in 1:n]
+    dX = [maximum(sqrt.(sum((_read(a) .- _read(b)) .^ 2, dims=1)))
+          for (a, b) in zip(_node_files(plate_dir), _node_files(levelset_dir))]
+
+    data = joinpath(levelset_dir, "data")
+    ncontact = vec(Int.(_read(joinpath(data, "contact_count.csv"))))
+    proj = vec(_read(joinpath(data, "projection.csv")))
+    # runs without the update never check (and older runs have no file): no inversions counted
+    inv_file = joinpath(data, "node_inversions.csv")
+    inv = isfile(inv_file) ? vec(Int.(_read(inv_file))) : zeros(Int, length(proj))
+    start = vec(Int.(_read(joinpath(data, "contact_nodes.csv"))))
+    ending = vec(Int.(_read(joinpath(data, "contact_nodes_end.csv"))))
+    top = vec(Int.(_read(joinpath(data, "top_face_nodes.csv"))))
+    clearA = plate_clearance(plate_dir, hA, _ -> top)
+    # entry k is the geometry after step k - 1: a node that joined after step j is in contact from entry j + 1
+    jf = joinpath(data, "contact_joined_after.csv")
+    joined_after = isfile(jf) ? Int.(_read(jf)) : [start zeros(Int, length(start))]
+    clearB = plate_clearance(levelset_dir, hB, k -> joined_after[joined_after[:, 2] .< k, 1])
+
+    open(joinpath(out_dir, "errors.csv"), "w") do io
+        println(io, "t,h_plate,h_levelset,dh,dr,node_distance_max,contact_nodes,projection_max," *
+                    "plate_run_clearance,levelset_run_clearance,node_inversions")
+        writedlm(io, [t hA hB δh δr dX [ncontact[1]; ncontact] [0.0; proj] clearA clearB [0; inv]], ',')
+    end
+    open(joinpath(out_dir, "contact_sets.txt"), "w") do io
+        println(io, "level-set contact nodes at t = 0: $(length(start))")
+        println(io, "top-face nodes:                   $(length(top))")
+        println(io, "only in the level-set start set:  $(setdiff(start, top))")
+        println(io, "only in the top faces:            $(setdiff(top, start))")
+        println(io, "contact nodes at the end:         $(length(ending))")
+        println(io, "joined during the run:            $(setdiff(ending, start))")
+    end
+
+    # TFEM, at the instants both have (TFEM's dt divides the run's)
+    tf = nothing
+    if β == TFEM.β && F == TFEM.F
+        dir = resolve_data_path(TFEM.dir)
+        hT = vec(_read(joinpath(dir, "h.csv")))
+        stride = round(Int, dt / TFEM.dt)
+        isapprox(stride * TFEM.dt, dt) || throw(ArgumentError("dt $dt is not a multiple of TFEM's"))
+        kh = [k for k in 1:n if (k - 1) * stride + 1 <= length(hT)]
+        hT_k = hT[(kh .- 1) .* stride .+ 1]
+        curves = get_r_curves(dir)
+        # curve j is TFEM step (j - 1)·curve_every; keep those on the run's grid
+        kc = [(j, ((j - 1) * TFEM.curve_every) ÷ stride + 1) for j in eachindex(curves)
+              if ((j - 1) * TFEM.curve_every) % stride == 0 && ((j - 1) * TFEM.curve_every) ÷ stride < n]
+        δrA = [radius_error(zA[k], rA[k], curves[j]) for (j, k) in kc]
+        δrB = [radius_error(zB[k], rB[k], curves[j]) for (j, k) in kc]
+        open(joinpath(out_dir, "tfem.csv"), "w") do io
+            println(io, "t,h_tfem,dh_plate,dh_levelset")
+            writedlm(io, [t[kh] hT_k abs.(hA[kh] .- hT_k) ./ hT_k abs.(hB[kh] .- hT_k) ./ hT_k], ',')
+            println(io, "t,dr_plate,dr_levelset")
+            writedlm(io, [[t[k] for (_, k) in kc] δrA δrB], ',')
+        end
+        tf = (; t=t[kh], h=hT_k, t_r=[t[k] for (_, k) in kc], δrA, δrB, kc, curves)
+    end
+
+    _plot_case(out_dir, t, hA, hB, δh, δr, dX, ncontact, inv, clearA, clearB, (rA, zA), (rB, zB), tf,
+               levelset_dir, start, ending)
+    summary = (β=β, F=F, dh_max=maximum(δh), dr_max=maximum(δr), dX_max=maximum(dX),
+               n_start=length(start), n_top=length(top), n_end=length(ending),
+               projection_max=maximum(proj), node_inversions_max=maximum(inv; init=0),
+               first_node_inversion_t=something(findfirst(>(0), inv), 0) * dt,
+               plate_clearance_max=maximum(clearA),
+               levelset_clearance_max=maximum(clearB),
+               dh_tfem_plate=tf === nothing ? NaN : abs(hA[length(tf.h)] - tf.h[end]) / tf.h[end],
+               dh_tfem_levelset=tf === nothing ? NaN : abs(hB[length(tf.h)] - tf.h[end]) / tf.h[end],
+               dr_tfem_plate=tf === nothing ? NaN : tf.δrA[end],
+               dr_tfem_levelset=tf === nothing ? NaN : tf.δrB[end])
+    return summary
+end
 
 # Floor for log axes: exact zeros (identical runs) would vanish.
 _floor(v) = max.(v, 1e-16)
 
-function _plot_comparison(out_dir, t, hA, hB, hT, δh_BA, δh_AT, δh_BT, t_r, δr, A, B, curves, ks,
-                          levelset_dir, cB)
-    p = plot(t, hT; label="TFEM", lw=3, color=:black, xlabel="t (s)", ylabel="h (mm)",
+function _plot_case(out_dir, t, hA, hB, δh, δr, dX, ncontact, inv, clearA, clearB, A, B, tf,
+                    levelset_dir, start, ending)
+    p = plot(t, hA; label="plate (A)", lw=2, color=:steelblue, xlabel="t (s)", ylabel="h (mm)",
              title="Height")
-    plot!(p, t, hA; label="plate (A)", lw=2, color=:steelblue)
     plot!(p, t, hB; label="level-set probe (B)", lw=2, ls=:dash, color=:darkorange)
+    tf === nothing || scatter!(p, tf.t, tf.h; label="TFEM", ms=3, color=:black)
     savefig(p, joinpath(out_dir, "height.pdf"))
 
-    p = plot(t, _floor(δh_BA); yscale=:log10, label="B vs A", lw=2, color=:darkorange,
-             xlabel="t (s)", ylabel="relative height error", title="Height error",
-             legend=:bottomright)
-    plot!(p, t, _floor(δh_AT); label="A vs TFEM", lw=2, color=:steelblue)
-    plot!(p, t, _floor(δh_BT); label="B vs TFEM", lw=2, ls=:dash, color=:black)
-    savefig(p, joinpath(out_dir, "height_error.pdf"))
-
-    p = plot(t_r, _floor(δr[:, 1]); yscale=:log10, marker=:circle, label="B vs A", lw=2,
-             color=:darkorange, xlabel="t (s)", ylabel="relative RMSE of r(z)",
-             title="Free-surface error", legend=:bottomright)
-    plot!(p, t_r, _floor(δr[:, 2]); marker=:square, label="A vs TFEM", lw=2, color=:steelblue)
-    plot!(p, t_r, _floor(δr[:, 3]); marker=:utriangle, ls=:dash, label="B vs TFEM", lw=2,
+    p = plot(t[2:end], _floor(δh[2:end]); yscale=:log10, label="δh", lw=2, color=:darkorange,
+             xlabel="t (s)", ylabel="B vs A", title="Level-set probe against the plate", legend=:bottomright)
+    plot!(p, t[2:end], _floor(δr[2:end]); label="δr (rel. RMSE of r(z))", lw=2, color=:steelblue)
+    plot!(p, t[2:end], _floor(dX[2:end] ./ 40); label="largest node distance / h0", lw=2, ls=:dash,
           color=:black)
-    savefig(p, joinpath(out_dir, "radius_error.pdf"))
+    if tf !== nothing
+        kh = 1:length(tf.h)
+        plot!(p, tf.t[2:end], _floor(abs.(hA[kh][2:end] .- tf.h[2:end]) ./ tf.h[2:end]);
+              label="δh plate vs TFEM", lw=1, color=:gray)
+        scatter!(p, tf.t_r[2:end], _floor(tf.δrA[2:end]); label="δr plate vs TFEM", ms=3, color=:gray)
+    end
+    savefig(p, joinpath(out_dir, "errors.pdf"))
+
+    p = plot(t, clearA; label="plate run (A), nodes off the top faces", lw=2, color=:steelblue,
+             xlabel="t (s)", ylabel="highest non-contact node - plate (mm)",
+             title="Clearance below the plate (> 0: through it)", legend=:bottomright)
+    plot!(p, t, clearB; label="level-set run (B), nodes off the contact set", lw=2, ls=:dash,
+          color=:darkorange)
+    hline!(p, [0.0]; color=:black, label=false)
+    q = plot(t, [ncontact[1]; ncontact]; label="nodes in contact", lw=2, color=:darkorange, xlabel="t (s)",
+             ylabel="nodes", title="Contact set (B)", legend=:topleft)
+    plot!(twinx(q), t, [0; inv]; label="elements inverted at a node only", lw=2, ls=:dash, color=:purple,
+          ylabel="elements", legend=:bottomright)
+    savefig(plot(p, q; layout=(1, 2), size=(1100, 400), margin=5Plots.mm), joinpath(out_dir, "contact.pdf"))
 
     (rA, zA), (rB, zB) = A, B
-    # t = 0 is left out: every side node is at r = R there, which zooms the axis into round-off
-    panels = map((length(ks) ÷ 4 + 1, length(ks) ÷ 2 + 1, length(ks))) do j
-        k = ks[j]
-        q = plot(curves[j].r, curves[j].z; label="TFEM", lw=3, color=:black, xlabel="r (mm)",
-                 ylabel="z (mm)", title=@sprintf("t = %.2f s", t_r[j]))
-        plot!(q, rA[k+1], zA[k+1]; label="plate (A)", lw=2, color=:steelblue)
-        plot!(q, rB[k+1], zB[k+1]; label="level set (B)", lw=2, ls=:dash, color=:darkorange)
+    n = length(t)
+    ks = unique([n ÷ 4 + 1, n ÷ 2 + 1, n])   # t = 0 is left out: r = R there zooms into round-off
+    panels = map(ks) do k
+        q = plot(rA[k], zA[k]; label="plate (A)", lw=2, color=:steelblue, xlabel="r (mm)",
+                 ylabel="z (mm)", title=@sprintf("t = %.2f s", t[k]))
+        plot!(q, rB[k], zB[k]; label="level set (B)", lw=2, ls=:dash, color=:darkorange)
+        if tf !== nothing
+            j = findfirst(((_, kk),) -> kk == k, tf.kc)
+            j === nothing || plot!(q, tf.curves[tf.kc[j][1]].r, tf.curves[tf.kc[j][1]].z; label="TFEM",
+                                   lw=1, color=:black)
+        end
         q
     end
-    savefig(plot(panels...; layout=(1, 3), size=(1100, 380), margin=5Plots.mm),
+    savefig(plot(panels...; layout=(1, length(panels)), size=(1100, 380), margin=5Plots.mm),
             joinpath(out_dir, "free_surface.pdf"))
 
-    X0 = readdlm(joinpath(levelset_dir, "data", "sim_data", "node_points",
-                          first(sort(readdir(joinpath(levelset_dir, "data", "sim_data", "node_points"))))),
-                 ',', Float64)
-    p = scatter(X0[1, :], X0[2, :], X0[3, :]; ms=1, color=:lightgray, label="nodes",
-                title="Contact set at t = 0 (level set)", camera=(30, 25))
-    scatter!(p, X0[1, cB], X0[2, cB], X0[3, cB]; ms=3, color=:darkorange, label="contact")
+    X1 = _read(last(_node_files(levelset_dir)))
+    joined = setdiff(ending, start)
+    p = scatter(X1[1, :], X1[2, :], X1[3, :]; ms=1, color=:lightgray, label="nodes at the end",
+                title="Contact set (B)", camera=(30, 25))
+    scatter!(p, X1[1, start], X1[2, start], X1[3, start]; ms=3, color=:darkorange, label="start set")
+    isempty(joined) || scatter!(p, X1[1, joined], X1[2, joined], X1[3, joined]; ms=4, color=:red,
+                                label="joined")
     savefig(p, joinpath(out_dir, "contact_set.pdf"))
 end
 
 """
-    main(; force=false)
+    run_case(plate_dir, out_dir; shape=:Tet, nz=6, contact_update=true, force=false)
 
-Plate run, level-set run and their comparison for `CASE`; prints the summary.
+Level-set run of the plate run's case into `out_dir/levelset_update` (or `levelset_fixed`) and its
+comparison into `out_dir/comparison_update` (or `_fixed`). Returns the comparison's summary.
 """
-function main(; force=false)
-    root = case_dir(CASE)
-    model, scene = build_case(CASE)
-    plate = run_plate(model, scene, joinpath(root, "plate"); force)
-    model, scene = build_case(CASE)
-    levelset = run_levelset(model, scene, joinpath(root, "levelset"); force)
-    res = compare_runs(plate, levelset, joinpath(root, "comparison"))
-    @info "Results in $root"
-    @info @sprintf("δh B vs A: max %.2e | δh vs TFEM at 5 s: A %.3e, B %.3e",
-                   maximum(res.δh_BA), res.δh_AT[end], res.δh_BT[end])
-    @info @sprintf("δr B vs A: max %.2e | δr vs TFEM at 5 s: A %.3e, B %.3e",
-                   maximum(res.δr[:, 1]), res.δr[end, 2], res.δr[end, 3])
-    @info "Contact set: $(res.sets.n_levelset) level-set nodes, $(res.sets.n_top) top-face nodes; " *
-          "only level set: $(length(res.sets.only_levelset)), only top: $(length(res.sets.only_top)); " *
-          @sprintf("largest node distance at the end %.2e mm", res.dX)
-    return res
+function run_case(plate_dir, out_dir; shape=:Tet, nz=6, contact_update=true, force=false)
+    tag = contact_update ? "update" : "fixed"
+    model, scene, p = case_from_plate(plate_dir; shape, nz)
+    _complete(plate_dir, _steps(scene)) || throw(ArgumentError("no complete plate run in $plate_dir"))
+    ls = run_levelset(model, scene, joinpath(out_dir, "levelset_$tag"); contact_update, force)
+    return compare_runs(plate_dir, ls, joinpath(out_dir, "comparison_$tag"), scene.t_steps;
+                        β=p["β"][1], F=-scene.cParam[1])
+end
+
+"""
+    main(; shape=:Tet, nz=6, sim_time=20.0, contact_update=true, force=false)
+
+Every paper-1 slip case under `plate_root(shape, nz, sim_time)` (make them with `single_simulation.jl
+paper1_slip`): level-set run, comparison, and a table across β in `summary_<update|fixed>.csv`.
+"""
+function main(; shape=:Tet, nz=6, sim_time=20.0, contact_update=true, force=false)
+    proot, oroot = plate_root(shape, nz, sim_time), out_root(shape, nz, sim_time)
+    cases = sort(filter(d -> startswith(d, "beta_"), readdir(proot)); by=d -> parse(Float64, d[6:end]))
+    isempty(cases) && throw(ArgumentError("no plate runs in $proot: run single_simulation.jl paper1_slip $sim_time"))
+    rows = [run_case(joinpath(proot, c), joinpath(oroot, c); shape, nz, contact_update, force) for c in cases]
+
+    tag = contact_update ? "update" : "fixed"
+    keys_ = collect(keys(first(rows)))
+    open(joinpath(oroot, "summary_$tag.csv"), "w") do io
+        println(io, join(string.(keys_), ","))
+        writedlm(io, [r[k] for r in rows, k in keys_], ',')
+    end
+    for r in rows
+        @info @sprintf("β %7.2f: B vs A δh %.1e δr %.1e dX %.1e mm | contact %d -> %d (top %d) | proj %.1e | clearance plate %.3f, level set %.3f mm",
+                       r.β, r.dh_max, r.dr_max, r.dX_max, r.n_start, r.n_end, r.n_top,
+                       r.projection_max, r.plate_clearance_max, r.levelset_clearance_max)
+    end
+    @info "Results in $oroot"
+    return rows
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    main(; force="--force" in ARGS)
+    simtime_arg = filter(startswith("--simtime="), ARGS)
+    T = isempty(simtime_arg) ? 20.0 : parse(Float64, split(only(simtime_arg), "=")[2])
+    main(; sim_time=T, contact_update=!("--fixed" in ARGS), force="--force" in ARGS)
 end

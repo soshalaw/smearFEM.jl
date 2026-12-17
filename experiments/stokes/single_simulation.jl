@@ -22,24 +22,25 @@ data, rendered from every angle in `z_angle_list`.
 - `camera_matrix::AbstractMatrix{Float64}`: Camera intrinsics.
 - `obj_pose::Vector{Float64}`: Camera position relative to the object.
 - `z_angle_list::Vector{Float64}`: Viewing angles to render, in degrees.
+- `β::Float64`, `F_ext::Float64`: Slip coefficient and squeezing force (kg·mm/s²).
+- `sim_time::Float64`, `t_steps::Float64`: Duration and time step, in s.
+- `filepath`: Output directory; default `sim_experiments/single_simulation/.../test_sim`.
 
 # Returns
-- `nothing`: Results are written under `sim_experiments/single_simulation/`.
+- `nothing`: Results are written to `filepath`.
 """
 function const_vel(r::Float64, h::Float64,
                     element_shape_u::Symbol, basis_order_u::Int, nDof_u::Int,
                     element_shape_p::Symbol, basis_order_p::Int, nDof_p::Int,
                     element_shape_x::Symbol, basis_order_x::Int, ne::Int,
-                    camera_matrix::AbstractMatrix{Float64}, obj_pose::Vector{Float64}, z_angle_list::Vector{Float64})
+                    camera_matrix::AbstractMatrix{Float64}, obj_pose::Vector{Float64}, z_angle_list::Vector{Float64};
+                    β::Float64=100.0, F_ext::Float64=9518.61, sim_time::Float64=5.0, t_steps::Float64=2.5e-3,
+                    filepath::String=resolve_data_path("sim_experiments/single_simulation/FEM/Stokes/force/constant/test_sim"))
 
     control::String = "force"
     viscosity_type::String = "constant"
-    
-    sim_time::Float64 = 5.0 # simulation time in seconds
-    t_steps::Float64 = 2.5e-3 # time step size in seconds
-    β_gt = 100.0
+    β_gt = β
     η_gt = 100.0
-    F_ext::Float64 = 9518.61 # force applied to the cylinder in N
     F::Vector{Float64} = -F_ext * ones(Float64, round(Int, sim_time / t_steps))
 
     steps = round(Int, sim_time/t_steps)  
@@ -50,8 +51,39 @@ function const_vel(r::Float64, h::Float64,
                                element_shape_x, basis_order_x,
                                β_gt, F, control, viscosity_type, sim_time, t_steps)
 
-    filepath = resolve_data_path("sim_experiments/single_simulation/FEM/Stokes/$control/$viscosity_type/test_sim")
     write_sim_data(model, scene, camera_matrix, obj_pose, z_angle_list, filepath)
+end
+
+# Paper 1's six slip cases (4TU ground truth): β and the force that gives each the same squeeze.
+const PAPER1_SLIP = [(β=0.01, F=8341.05), (β=10.0, F=9126.09), (β=50.0, F=9371.415),
+                     (β=100.0, F=9518.61), (β=500.0, F=9714.87), (β=1000.0, F=9813.0)]
+
+"""
+    paper1_slip(; element_shape=:Tet, nz=6, sim_time=20.0, t_steps=0.1, cases=PAPER1_SLIP)
+
+Plate runs (`simulate`, contact on the top faces) of paper 1's slip cases on the r 25 × h 40
+cylinder, η = 100, constant viscosity, one folder per β under
+`sim_experiments/single_simulation/FEM/Stokes/force/constant/paper1_slip/<shape>2_nz<nz>/simtime_<T>/`.
+
+# Arguments
+- `element_shape::Symbol`, `nz::Int`: Gmsh mesh (P2/P1) and its element count along the height.
+- `sim_time::Float64`, `t_steps::Float64`: Duration and time step, in s.
+- `cases`: (β, F) pairs.
+
+# Returns
+- `String`: The folder holding the `beta_<β>` runs.
+"""
+function paper1_slip(; element_shape::Symbol=:Tet, nz::Int=6, sim_time::Float64=20.0, t_steps::Float64=0.1,
+                     cases=PAPER1_SLIP)
+    root = resolve_data_path("sim_experiments/single_simulation/FEM/Stokes/force/constant/paper1_slip/" *
+                             "$(element_shape)2_nz$nz/simtime_$sim_time")
+    for c in cases
+        @info "Paper-1 slip case β = $(c.β), F = $(c.F)"
+        const_vel(25.0, 40.0, element_shape, 2, 3, element_shape, 1, 1, element_shape, 2, nz,
+                  get_camera_matrix(), [150.0, 0.0, 20.0], [0.0];
+                  β=c.β, F_ext=c.F, sim_time, t_steps, filepath=joinpath(root, "beta_$(c.β)"))
+    end
+    return root
 end
 
 """
@@ -176,9 +208,12 @@ function main()
 end
 
 # `julia ... single_simulation.jl` runs `main`;
-# `julia ... single_simulation.jl observed <field.h5> <elem_size mm> <sim data dir> [conform]` runs `observed`.
+# `julia ... single_simulation.jl observed <field.h5> <elem_size mm> <sim data dir> [conform]` runs `observed`;
+# `julia ... single_simulation.jl paper1_slip [sim_time s]` runs `paper1_slip`.
 if abspath(PROGRAM_FILE) == @__FILE__
-    if get(ARGS, 1, "") == "observed"
+    if get(ARGS, 1, "") == "paper1_slip"
+        paper1_slip(; sim_time=parse(Float64, get(ARGS, 2, "20.0")))
+    elseif get(ARGS, 1, "") == "observed"
         observed(ARGS[2], parse(Float64, ARGS[3]), ARGS[4], get_camera_matrix(), [150.0, 0.0, 20.0], [0.0];
                  conform=get(ARGS, 5, "") == "conform")
     else
