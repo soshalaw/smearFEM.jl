@@ -6,6 +6,7 @@
 #
 #   julia -O3 --threads=auto --project experiments/stokes/single_simulation.jl paper1_slip [T]
 #   julia -O3 --threads=auto --project experiments/stokes/levelset_contact_squeeze.jl [--simtime=T] [--fixed] [--force]
+#   julia ... -e 'include("experiments/stokes/levelset_contact_squeeze.jl"); contact_gifs(; sim_time=60.0)'
 
 using smearFEM
 using Plots
@@ -294,6 +295,73 @@ function _plot_case(out_dir, t, hA, hB, δh, δr, dX, ncontact, inv, clearA, cle
     isempty(joined) || scatter!(p, X1[1, joined], X1[2, joined], X1[3, joined]; ms=4, color=:red,
                                 label="joined")
     savefig(p, joinpath(out_dir, "contact_set.pdf"))
+end
+
+"""
+    contact_gif(model, levelset_dir, out_file; dt, duration=10.0)
+
+Animation of a level-set run: the mesh's boundary edges, the plates, the start contact set (orange) and
+the nodes that joined later (red, from the step after they joined), in a 3D view and a view from above.
+The title gives t, the contact count and the elements inverted at a node only. Plays in about
+`duration` seconds: 20 fps (a GIF stores delays in hundredths of a second, and many players slow down
+delays under 2), every `stride`-th step.
+"""
+function contact_gif(model, levelset_dir, out_file; dt, duration=10.0)
+    files = _node_files(levelset_dir)
+    data = joinpath(levelset_dir, "data")
+    h = vec(_read(joinpath(data, "h.csv")))
+    joined_after = Int.(_read(joinpath(data, "contact_joined_after.csv")))
+    inv_file = joinpath(data, "node_inversions.csv")
+    inv = isfile(inv_file) ? [0; vec(Int.(_read(inv_file)))] : zeros(Int, length(files))
+    edges, _ = smearFEM._tet_boundary_paths(Matrix(model.mesh_x.IEN))
+    X0, Xend = _read(first(files)), _read(last(files))
+    top_plate = plate_frames(X0, unique(vec(model.mesh_x.IEN_top)), [diff(h)'; zeros(2, length(h) - 1)])
+    table = bottom_plate_frame(X0, unique(vec(model.mesh_x.IEN_bottom)))
+    start = joined_after[joined_after[:, 2] .== 0, 1]
+    R = maximum(hypot.(Xend[1, :], Xend[2, :])) + 5     # room for the bulge at the end
+
+    fps = 20
+    stride = max(1, round(Int, length(files) / (fps * duration)))
+    frames = unique([1:stride:length(files); length(files)])
+    anim = @animate for i in frames
+        X = _read(files[i])
+        now = joined_after[joined_after[:, 2] .< i, 1]   # entry i is the geometry after step i - 1
+        joined = setdiff(now, start)
+        line(k) = [v for path in edges for v in (X[k, path]..., NaN)]
+        function panel(cam, plates)
+            p = plot(line(1), line(2), line(3); color=:gray65, lw=0.6, label="", camera=cam,
+                     xlims=(-R, R), ylims=(-R, R), zlims=(-3, maximum(h) + 3), aspect_ratio=:equal,
+                     xlabel="x (mm)", ylabel="y (mm)", zlabel="z (mm)", legend=:bottomright)
+            plates && foreach(pl -> smearFEM._draw_plate!(p, pl, i), (top_plate, table))
+            scatter3d!(p, X[1, start], X[2, start], X[3, start]; ms=2, mc=:darkorange, msw=0,
+                       label="start contact")
+            isempty(joined) || scatter3d!(p, X[1, joined], X[2, joined], X[3, joined]; ms=6, mc=:red,
+                                         msw=0, label="joined")
+            return p
+        end
+        plot(panel((30, 15), true), panel((0, 90), false); layout=(1, 2), size=(1100, 540),
+             plot_title=@sprintf("t = %.1f s   contact %d nodes (%d joined)   elements inverted at a node: %d",
+                                 (i - 1) * dt, length(now), length(joined), inv[i]),
+             plot_titlefontsize=11)
+    end
+    gif(anim, out_file; fps)
+    return out_file
+end
+
+"""
+    contact_gifs(; shape=:Tet, nz=6, sim_time=60.0, duration=10.0)
+
+`contact_gif` of every growing-set run of `main`'s cases, into `comparison_update/contact.gif`.
+"""
+function contact_gifs(; shape=:Tet, nz=6, sim_time=60.0, duration=10.0)
+    proot, oroot = plate_root(shape, nz, sim_time), out_root(shape, nz, sim_time)
+    for c in filter(d -> startswith(d, "beta_"), readdir(oroot))
+        run = joinpath(oroot, c, "levelset_update")
+        isdir(run) || continue
+        model, scene, _ = case_from_plate(joinpath(proot, c); shape, nz)
+        @info "GIF of $c"
+        contact_gif(model, run, joinpath(oroot, c, "comparison_update", "contact.gif"); dt=scene.t_steps, duration)
+    end
 end
 
 """
