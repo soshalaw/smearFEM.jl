@@ -54,30 +54,34 @@ struct EllipsoidProbe <: AbstractProbe
 end
 
 """
-    ProbeContact(probe; x_p=nothing, faces=nothing)
+    ProbeContact(probe; x_p=nothing, faces=nothing, nodes=nothing)
 
 A probe in place of the top plate, for a scenario (`SqueezeFlow`'s `probe`): its shape, its
 initial reference point `x_p` (mm; `nothing` = the default of `simulate_probe`, flat probe only)
-and its contact faces (`nothing` = `contact_faces` at the start). With `scene.probe` set, the fits
-(`fit_model`, `estimate_window`, `predict_window`) run `simulate_probe`. `estimate_window` moves
-`x_p` to where the probe ended and keeps that run's contact faces, so the next window starts from
-the committed mesh with the probe on it.
+and its initial contact set (`nodes`, else the nodes of `faces`, else the nodes on the probe at
+the start; see `simulate_probe`). With `scene.probe` set, the fits (`fit_model`,
+`estimate_window`, `predict_window`) run `simulate_probe`. `estimate_window` moves `x_p` to where
+the probe ended and keeps that run's final contact set, so the next window starts from the
+committed mesh with the probe on it.
 
 # Arguments
 - `probe::AbstractProbe`: Probe shape.
 - `x_p`: Initial reference point (see `simulate_probe`).
-- `faces`: Contact faces (columns of `mdl.mesh_u.IEN_top`).
+- `faces`: Initial contact faces (columns of `mdl.mesh_u.IEN_top`).
+- `nodes`: Initial contact nodes (global node numbers); take precedence over `faces`.
 """
 mutable struct ProbeContact
     probe::AbstractProbe
     x_p::Union{Nothing,Vector{Float64}}
     faces::Union{Nothing,Vector{Int}}
+    nodes::Union{Nothing,Vector{Int}}
     x_end::Union{Nothing,Vector{Float64}}      # probe position at the end of the last run
-    faces_run::Union{Nothing,Vector{Int}}      # contact faces of the last run
+    nodes_run::Union{Nothing,Vector{Int}}      # contact nodes at the end of the last run
 end
-ProbeContact(probe::AbstractProbe; x_p=nothing, faces=nothing) =
+ProbeContact(probe::AbstractProbe; x_p=nothing, faces=nothing, nodes=nothing) =
     ProbeContact(probe, x_p === nothing ? nothing : Vector{Float64}(x_p),
-                 faces === nothing ? nothing : Vector{Int}(faces), nothing, nothing)
+                 faces === nothing ? nothing : Vector{Int}(faces),
+                 nodes === nothing ? nothing : Vector{Int}(nodes), nothing, nothing)
 
 """
     probe_level_set(probe::AbstractProbe, y) -> Float64
@@ -143,8 +147,9 @@ at the bottom plane. The moved mesh becomes the initial state (`update_initial_s
 `simulate_probe` starts from it. Returns the contact faces: the columns of `mesh_u.IEN_top`
 whose nodes all lie on the probe (|φ_p| ≤ `tol` relative to the probe's size).
 
-The contact set stays fixed during `simulate_probe`; contact detection is not part of the
-formulation. A flat probe needs no indentation: all top faces are in contact.
+`simulate_probe` needs no faces: by default it takes every boundary node on the probe at the
+start, and nodes that enter the probe later join the contact set. A flat probe needs no
+indentation: all top faces are in contact.
 
 # Arguments
 - `mdl::Stokes`: Model whose meshes share the node numbering of `mesh_u` (the usual set-up).
@@ -209,6 +214,53 @@ function contact_faces(mdl::Stokes, probe::AbstractProbe, x_p::AbstractVector; t
         abs(probe_level_set(probe, y)) / norm(probe_gradient(probe, y)) <= tol * L
     end
     return [f for f in axes(IEN_top, 2) if all(on_probe, view(IEN_top, :, f))]
+end
+
+"""
+    _closest_point(probe::AbstractProbe, y) -> (z, J)
+
+Closest point `z` on the probe surface φ_p = 0 to the position `y` (both relative to the probe's
+reference point), and its Jacobian J = ∂z/∂y. From z + t∇φ(z) = y, φ(z) = 0:
+J = A⁻¹ - A⁻¹ggᵀA⁻¹/(gᵀA⁻¹g), A = I + tH(z), g = ∇φ(z). Closed forms for the plane and the sphere;
+Newton for any other level set (from the radial guess, for points near the surface).
+"""
+function _closest_point(::FlatProbe, y::AbstractVector)
+    return [y[1], y[2], 0.0], [1.0 0.0 0.0; 0.0 1.0 0.0; 0.0 0.0 0.0]
+end
+function _closest_point(p::SphereProbe, y::AbstractVector)
+    r = norm(y)
+    ŷ = y ./ r
+    return p.R .* ŷ, (p.R / r) .* (I - ŷ * ŷ')
+end
+function _closest_point(probe::AbstractProbe, y::AbstractVector; maxiter::Int=50)
+    L = _probe_size(probe)
+    # radial guess: along the ray from x_p, by the secant of φ (exact for a sphere)
+    z = Vector{Float64}(y)
+    for _ in 1:maxiter
+        φ, g = probe_level_set(probe, z), probe_gradient(probe, z)
+        δ = φ / dot(g, z ./ norm(z))
+        z .-= δ .* (z ./ norm(z))
+        abs(δ) <= 1e-15 * L && break
+    end
+    t = dot(y .- z, probe_gradient(probe, z)) / sum(abs2, probe_gradient(probe, z))
+    converged = false
+    for _ in 1:maxiter
+        g, H = probe_gradient(probe, z), probe_hessian(probe, z)
+        res = vcat(z .+ t .* g .- y, probe_level_set(probe, z))
+        Jac = [I + t .* H g; g' 0.0]
+        δ = Jac \ res
+        z .-= δ[1:3]
+        t -= δ[4]
+        if norm(δ[1:3]) <= 1e-14 * L
+            converged = true
+            break
+        end
+    end
+    converged || throw(ErrorException("closest point on the probe did not converge from $y"))
+    g = probe_gradient(probe, z)
+    Ainv = inv(I + t .* probe_hessian(probe, z))
+    Ag = Ainv * g
+    return z, Ainv .- (Ag * Ag') ./ dot(g, Ag)
 end
 
 _probe_size(::FlatProbe) = 1.0

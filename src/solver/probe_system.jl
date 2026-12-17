@@ -14,14 +14,18 @@ using SparseArrays
 # u_p on every contact node. The three unit responses Z = M0⁻¹G give the 3×3 resistance matrix
 # C = E'SE - G'Z, F = C u_p, and every control mode is algebra on C (mixed per direction).
 #
-# M0 does not contain u_p, so one factorization serves force, velocity and mixed control. The
-# pattern is fixed for a given contact set; the normals only change values.
+# M0 does not contain u_p, so one factorization serves force, velocity and mixed control.
+#
+# Contact set: every boundary node that can touch the probe (a candidate) has a multiplier unknown,
+# so the pattern never changes when nodes join the contact. An inactive candidate's multiplier row
+# is decoupled (M0[λ_k, λ_k] = 1, so λ_k = 0); an active one carries -n_k with a zero diagonal. The
+# slip acts on the contact faces: boundary faces whose nodes are all active.
 
 """
     ProbeSystem
 
-Material system `M0` of a probe in contact with the Stokes material, on a fixed sparsity
-pattern for one contact set, with its unit responses. Build it with `_probe_system`.
+Material system `M0` of a probe in contact with the Stokes material, on a sparsity pattern fixed
+by its candidate contact nodes, with its unit responses. Build it with `_probe_system`.
 """
 mutable struct ProbeSystem
     K::SparseMatrixCSC{Float64,Int}       # M0 at the current geometry
@@ -32,14 +36,20 @@ mutable struct ProbeSystem
     btm_pos::Vector{Int}                  # K.nzval index of each bottom-slip entry
     pos_slip_btm::Matrix{Int}             # (2nS², faces) -> index into btm_nz
     btm_nz::Vector{Float64}               # bottom slip per unit β_b
-    cnodes::Vector{Int}                   # contact nodes (global node numbers)
+    cnodes::Vector{Int}                   # candidate nodes, one multiplier each (global node numbers)
+    active::BitVector                     # candidates in contact (n·u = n·u_p imposed)
+    local_of::Vector{Int}                 # (nNodes) candidate index of each node, 0 = none
+    pool::Matrix{Int}                     # (nS, n) boundary faces that can be in contact, global nodes
+    ntop::Int                             # pool columns 1:ntop are mesh_u.IEN_top's
+    faces::Vector{Int}                    # contact faces: pool columns with every node active
     cfaces::Matrix{Int}                   # (nS, nfc) contact faces, global node numbers
-    pairs::Matrix{Int}                    # (2, npair) local contact nodes (a, b) sharing a contact face
+    pairs::Matrix{Int}                    # (2, npair) candidates (a, b) sharing a contact face
     pair_of::Array{Int,3}                 # (nS, nS, nfc) pair index of face nodes (a, b)
     pos_S::Matrix{Int}                    # (9, npair) K.nzval index of (dof i of a, dof j of b), 0 = none
     pos_λ::Array{Int,3}                   # (3, nc, 2) K.nzval index of (dof i of node k, λ_k), mirror
+    pos_λλ::Vector{Int}                   # (nc) K.nzval index of (λ_k, λ_k)
     m::Vector{Float64}                    # contact-face mass ∫N_a N_b dΓ per pair
-    normals::Matrix{Float64}              # (3, nc) probe normals at the contact nodes
+    normals::Matrix{Float64}              # (3, nc) probe normals at the active candidates (0 elsewhere)
     G::Matrix{Float64}                    # (n, 3) right-hand sides of the unit probe velocities
     ESE::Matrix{Float64}                  # E'SE (3 × 3)
     Z::Matrix{Float64}                    # (n, 3) unit responses M0 Z = G
@@ -48,34 +58,19 @@ mutable struct ProbeSystem
     lu::Union{Nothing,_Pardiso,_Umfpack}
     nf::Int                               # velocity unknowns a_0
     np::Int                               # pressure unknowns
-    nc::Int                               # contact nodes (multipliers)
+    nc::Int                               # candidates (multipliers)
     node_dofs::Matrix{Int}                # (3, nNodes) unknown of each nodal velocity, 0 = eliminated
     β_c::Float64                          # probe slip S was last assembled with
     scratch::Vector{Tuple{Matrix{Float64},Array{Float64,3},Array{Float64,3}}}
 end
 
-"""
-    _probe_system(mdl::Stokes, scene::SqueezeFlow, faces) -> ProbeSystem
-
-Pattern and position maps of the probe system for the contact faces `faces` (columns of
-`mdl.mesh_u.IEN_top`). The boundary conditions are the scene's, except that the top face's
-normal velocity is free: on the contact faces the multipliers impose it.
-"""
-function _probe_system(mdl::Stokes, scene::SqueezeFlow, faces::AbstractVector{Int})
-    IEN::Matrix{Int} = mdl.mesh_u.IEN
-    ID::Matrix{Int} = mdl.mesh_u.ID
-    IEN_top::Matrix{Int} = mdl.mesh_u.IEN_top
-    IEN_bottom::Matrix{Int} = mdl.mesh_u.IEN_bottom
-    IEN_p::Matrix{Int} = mdl.mesh_p.IEN
-    nDof = mdl.nDof_u
-    nDof == 3 || throw(ArgumentError("the probe needs a 3D model, got $nDof velocity components"))
-    nU, ne = size(IEN)
-    nP = size(IEN_p, 1)
-    nS = size(IEN_top, 1)
-    isempty(faces) && throw(ArgumentError("no contact face"))
-
-    # free velocity unknowns: the scene's, plus the top face's normal components (the top plate's
-    # lifting q_top), which the contact multipliers constrain instead
+# Velocity unknowns of the probe system: the scene's free components plus the top face's normal ones
+# (the top plate's lifting q_top), which the contact multipliers constrain instead. Returns the map
+# from global dof to unknown (0 = eliminated), the number of velocity unknowns and the (3, nNodes)
+# unknown of each nodal velocity.
+function _probe_dofs(mdl::Stokes, scene::SqueezeFlow)
+    mdl.nDof_u == 3 ||
+        throw(ArgumentError("the probe needs a 3D model, got $(mdl.nDof_u) velocity components"))
     C_uc = sparse(scene.C_uc)
     red = zeros(Int, size(C_uc, 1))
     rows, cols, _ = findnz(C_uc)
@@ -85,13 +80,66 @@ function _probe_system(mdl::Stokes, scene::SqueezeFlow, faces::AbstractVector{In
         nf += 1
         red[g] = nf
     end
-    np = mdl.mesh_p.nNodes
-    node_dofs = [red[ID[i, a]] for i in 1:nDof, a in axes(ID, 2)]
+    ID = mdl.mesh_u.ID
+    return red, nf, [red[ID[i, a]] for i in 1:3, a in axes(ID, 2)]
+end
 
-    cfaces = IEN_top[:, faces]
-    cnodes = sort(unique(vec(cfaces)))
+# Boundary faces that can be in contact: the top faces and, where the mesh has them with the same
+# node count, the side faces. Returns the pool and how many of its columns are top faces.
+function _contact_pool(mdl::Stokes)
+    mesh = mdl.mesh_u
+    top = mesh.IEN_top
+    groups = hasproperty(mesh, :IEN_sides) ? (mesh.IEN_sides,) :
+             hasproperty(mesh, :IEN_front) ?
+                 (mesh.IEN_front, mesh.IEN_back, mesh.IEN_left, mesh.IEN_right) : ()
+    # a mesher that fills no side faces leaves an empty (or default) table: skip it
+    usable(F) = size(F, 1) == size(top, 1) && size(F, 2) > 0 && all(k -> 1 <= k <= mesh.nNodes, F)
+    return reduce(hcat, filter(usable, collect(groups)); init=Matrix(top)), size(top, 2)
+end
+
+# Boundary nodes that can touch the probe: the nodes of the pool and the side nodes whose three
+# velocity components are all unknowns (this leaves out the table, u_z = 0).
+function _contact_candidates(mdl::Stokes, node_dofs::Matrix{Int})
+    pool, _ = _contact_pool(mdl)
+    nodes = union(vec(pool), mdl.mesh_u.side_nodes)
+    return sort([k for k in nodes if all(!=(0), view(node_dofs, :, k))])
+end
+
+"""
+    _probe_system(mdl::Stokes, scene::SqueezeFlow, faces) -> ProbeSystem
+    _probe_system(mdl::Stokes, scene::SqueezeFlow, cnodes, active) -> ProbeSystem
+
+Pattern and position maps of the probe system. The first form is a fixed contact set: the nodes of
+the contact faces `faces` (columns of `mdl.mesh_u.IEN_top`), all in contact. The second has one
+multiplier per candidate node `cnodes` (global numbers, sorted), `active` saying which are in
+contact. The boundary conditions are the scene's, except that the top face's normal velocity is
+free: the multipliers impose it where there is contact.
+"""
+function _probe_system(mdl::Stokes, scene::SqueezeFlow, faces::AbstractVector{Int})
+    isempty(faces) && throw(ArgumentError("no contact face"))
+    cnodes = sort(unique(vec(mdl.mesh_u.IEN_top[:, faces])))
+    return _probe_system(mdl, scene, cnodes, trues(length(cnodes)))
+end
+
+function _probe_system(mdl::Stokes, scene::SqueezeFlow, cnodes::AbstractVector{Int},
+                       active::AbstractVector{Bool})
+    IEN::Matrix{Int} = mdl.mesh_u.IEN
+    ID::Matrix{Int} = mdl.mesh_u.ID
+    IEN_bottom::Matrix{Int} = mdl.mesh_u.IEN_bottom
+    IEN_p::Matrix{Int} = mdl.mesh_p.IEN
+    nDof = 3
+    red, nf, node_dofs = _probe_dofs(mdl, scene)
+    nU, ne = size(IEN)
+    nP = size(IEN_p, 1)
+    pool, ntop = _contact_pool(mdl)
+    nS = size(pool, 1)
+    length(cnodes) == length(active) || throw(DimensionMismatch("one active flag per candidate node"))
+    issorted(cnodes) && allunique(cnodes) || throw(ArgumentError("candidate nodes must be sorted and unique"))
+
+    np = mdl.mesh_p.nNodes
     nc = length(cnodes)
-    local_of = Dict(k => i for (i, k) in enumerate(cnodes))
+    local_of = zeros(Int, mdl.mesh_u.nNodes)
+    local_of[cnodes] = eachindex(cnodes)
     iλ(k) = nf + np + k
     n = nf + np + nc
 
@@ -106,24 +154,17 @@ function _probe_system(mdl::Stokes, scene::SqueezeFlow, faces::AbstractVector{In
             r != 0 && (push!(Is, r, k); push!(Js, k, r))
         end
     end
-    for (k, node) in enumerate(cnodes), i in 1:nDof
-        r = node_dofs[i, node]
-        r != 0 && (push!(Is, r, iλ(k)); push!(Js, iλ(k), r))
-    end
-    # contact node pairs sharing a face (inside the element pattern, listed for safety)
-    pair_index = Dict{Tuple{Int,Int},Int}()
-    pair_of = zeros(Int, nS, nS, length(faces))
-    for f in axes(cfaces, 2), b in 1:nS, a in 1:nS
-        key = (local_of[cfaces[a, f]], local_of[cfaces[b, f]])
-        pair_of[a, b, f] = get!(pair_index, key, length(pair_index) + 1)
-    end
-    pairs = zeros(Int, 2, length(pair_index))
-    for ((a, b), q) in pair_index
-        pairs[1, q], pairs[2, q] = a, b
-        for j in 1:nDof, i in 1:nDof
-            r, c = node_dofs[i, cnodes[a]], node_dofs[j, cnodes[b]]
-            r != 0 && c != 0 && (push!(Is, r); push!(Js, c))
+    for (k, node) in enumerate(cnodes)
+        push!(Is, iλ(k)); push!(Js, iλ(k))
+        for i in 1:nDof
+            r = node_dofs[i, node]
+            r != 0 && (push!(Is, r, iλ(k)); push!(Js, iλ(k), r))
         end
+    end
+    # node pairs of every pool face (inside the element pattern; listed for safety)
+    for f in axes(pool, 2), b in 1:nS, a in 1:nS, j in 1:nDof, i in 1:nDof
+        r, c = node_dofs[i, pool[a, f]], node_dofs[j, pool[b, f]]
+        r != 0 && c != 0 && (push!(Is, r); push!(Js, c))
     end
     K = sparse(Is, Js, ones(length(Is)), n, n)
 
@@ -157,24 +198,48 @@ function _probe_system(mdl::Stokes, scene::SqueezeFlow, faces::AbstractVector{In
     btm_index[btm_pos] = eachindex(btm_pos)
     pos_slip_btm = map(p -> p == 0 ? 0 : btm_index[p], pos_btm)
 
-    pos_S = zeros(Int, 9, size(pairs, 2))
-    for q in axes(pairs, 2), j in 1:3, i in 1:3
-        pos_S[(j-1)*3 + i, q] = _nz_index(K, node_dofs[i, cnodes[pairs[1, q]]],
-                                          node_dofs[j, cnodes[pairs[2, q]]])
-    end
     pos_λ = zeros(Int, 3, nc, 2)
     for (k, node) in enumerate(cnodes), i in 1:3
         pos_λ[i, k, 1] = _nz_index(K, node_dofs[i, node], iλ(k))
         pos_λ[i, k, 2] = _nz_index(K, iλ(k), node_dofs[i, node])
     end
+    pos_λλ = [_nz_index(K, iλ(k), iλ(k)) for k in 1:nc]
 
     nzv = length(K.nzval)
-    return ProbeSystem(K, _gather_lists(pos_visc, nzv; src_of=src_visc)..., _gather_lists(pos_div, nzv)...,
-                       btm_pos, pos_slip_btm, zeros(length(btm_pos)),
-                       cnodes, cfaces, pairs, pair_of, pos_S, pos_λ,
-                       zeros(size(pairs, 2)), zeros(3, nc), zeros(n, 3), zeros(3, 3), zeros(n, 3),
-                       zeros(nUd^2, ne), zeros(nP * nUd, ne), nothing, nf, np, nc, node_dofs, 0.0,
-                       Tuple{Matrix{Float64},Array{Float64,3},Array{Float64,3}}[])
+    sys = ProbeSystem(K, _gather_lists(pos_visc, nzv; src_of=src_visc)..., _gather_lists(pos_div, nzv)...,
+                      btm_pos, pos_slip_btm, zeros(length(btm_pos)),
+                      collect(cnodes), BitVector(active), local_of, pool, ntop, Int[], zeros(Int, nS, 0),
+                      zeros(Int, 2, 0), zeros(Int, nS, nS, 0), zeros(Int, 9, 0), pos_λ, pos_λλ,
+                      Float64[], zeros(3, nc), zeros(n, 3), zeros(3, 3), zeros(n, 3),
+                      zeros(nUd^2, ne), zeros(nP * nUd, ne), nothing, nf, np, nc, node_dofs, 0.0,
+                      Tuple{Matrix{Float64},Array{Float64,3},Array{Float64,3}}[])
+    return _set_contact_faces!(sys)
+end
+
+# Contact faces from the active set: the pool faces whose nodes are all active candidates, their
+# node pairs and the pairs' positions in K. Call after `sys.active` changed.
+function _set_contact_faces!(sys::ProbeSystem)
+    lo, pool = sys.local_of, sys.pool
+    nS = size(pool, 1)
+    sys.faces = [f for f in axes(pool, 2) if all(k -> lo[k] != 0 && sys.active[lo[k]], view(pool, :, f))]
+    sys.cfaces = pool[:, sys.faces]
+    pair_index = Dict{Tuple{Int,Int},Int}()
+    sys.pair_of = zeros(Int, nS, nS, length(sys.faces))
+    for f in axes(sys.cfaces, 2), b in 1:nS, a in 1:nS
+        key = (lo[sys.cfaces[a, f]], lo[sys.cfaces[b, f]])
+        sys.pair_of[a, b, f] = get!(pair_index, key, length(pair_index) + 1)
+    end
+    sys.pairs = zeros(Int, 2, length(pair_index))
+    sys.pos_S = zeros(Int, 9, length(pair_index))
+    for ((a, b), q) in pair_index
+        sys.pairs[1, q], sys.pairs[2, q] = a, b
+        for j in 1:3, i in 1:3
+            sys.pos_S[(j-1)*3 + i, q] = _nz_index(sys.K, sys.node_dofs[i, sys.cnodes[a]],
+                                                  sys.node_dofs[j, sys.cnodes[b]])
+        end
+    end
+    sys.m = zeros(length(pair_index))
+    return sys
 end
 
 # Scalar mass ∫ N_a N_b dΓ of the contact faces, per node pair, at the current geometry X.
@@ -230,7 +295,11 @@ function _assemble_probe_system!(sys::ProbeSystem, mdl::Stokes, cache::StokesBas
 
     _contact_face_mass!(sys.m, sys.pair_of, sys.cfaces, X, N_s_gp, ΔN_s_gp, wpoints)
     for (k, node) in enumerate(sys.cnodes)
-        sys.normals[:, k] = probe_normal(probe, view(X, :, node) .- x_p)
+        if sys.active[k]
+            sys.normals[:, k] = probe_normal(probe, view(X, :, node) .- x_p)
+        else
+            sys.normals[:, k] .= 0.0
+        end
     end
     G, ESE = sys.G, sys.ESE
     fill!(G, 0.0)
@@ -249,11 +318,14 @@ function _assemble_probe_system!(sys::ProbeSystem, mdl::Stokes, cache::StokesBas
         ESE .+= S_ab
     end
     iλ0 = sys.nf + sys.np
-    for k in 1:sys.nc, i in 1:3
-        v = -sys.normals[i, k]
-        sys.pos_λ[i, k, 1] != 0 && (nzval[sys.pos_λ[i, k, 1]] = v)
-        sys.pos_λ[i, k, 2] != 0 && (nzval[sys.pos_λ[i, k, 2]] = v)
-        G[iλ0 + k, i] = v                                 # Bc E e_i = -n_k·e_i
+    for k in 1:sys.nc
+        for i in 1:3
+            v = -sys.normals[i, k]                        # 0 for an inactive candidate
+            sys.pos_λ[i, k, 1] != 0 && (nzval[sys.pos_λ[i, k, 1]] = v)
+            sys.pos_λ[i, k, 2] != 0 && (nzval[sys.pos_λ[i, k, 2]] = v)
+            G[iλ0 + k, i] = v                             # Bc E e_i = -n_k·e_i
+        end
+        nzval[sys.pos_λλ[k]] = sys.active[k] ? 0.0 : 1.0  # inactive: λ_k = 0, decoupled
     end
     sys.β_c = β_c
     return sys
@@ -292,6 +364,104 @@ end
 # Probe directions x, y, z are the scene's rows t1, t2, n of cParam and control.
 const _PROBE_ROW = (2, 3, 1)
 
+# Contact tolerance, relative to the probe's size: a node is on the probe when |φ|/|∇φ| ≤ tol·L
+# and inside it when φ/|∇φ| < -tol·L. A node projected onto the surface is already in contact, so
+# round-off never sends it back and forth.
+const _CONTACT_TOL = 1e-9
+
+# Signed distance to the probe surface to first order, φ/|∇φ| (exact for the plane and the sphere).
+function _probe_distance(probe::AbstractProbe, X::AbstractMatrix, node::Int, x_p::AbstractVector)
+    y = view(X, :, node) .- x_p
+    return probe_level_set(probe, y) / norm(probe_gradient(probe, y))
+end
+
+# The pattern stays, but a multiplier's diagonal went from 1 to 0: Pardiso's analysis (its matching
+# and pivot order use the values) and UMFPACK's symbolic factorization are redone.
+_reanalyse!(f::_Pardiso) = (f.analysed = false; f)
+_reanalyse!(f::_Umfpack) = (f.F = nothing; f)
+_reanalyse!(::Nothing) = nothing
+
+# Contact update after a step moved the nodes to X and the probe to x_p: candidates inside the probe
+# join the contact set (it only grows), and every node in contact goes to its closest point on the
+# probe surface, with its sensitivities dX_k ← dx_p + J (dX_k - dx_p) when `dX` is given. Any other
+# node inside the probe (the table, the interior) is an error. Returns whether the set grew and the
+# largest projection move.
+function _update_contact!(sys::ProbeSystem, X::Matrix{Float64}, probe::AbstractProbe, x_p::Vector{Float64},
+                          tolL::Real; dX=nothing, dxp=nothing)
+    grew = false
+    for (k, node) in enumerate(sys.cnodes)
+        if !sys.active[k] && _probe_distance(probe, X, node, x_p) < -tolL
+            sys.active[k] = true
+            grew = true
+        end
+    end
+    for node in axes(X, 2)
+        sys.local_of[node] == 0 || continue
+        d = _probe_distance(probe, X, node, x_p)
+        d < -tolL && throw(ErrorException("node $node, which cannot be in contact (the table or the " *
+                                          "interior), is $(-d) mm inside the probe"))
+    end
+    move = 0.0
+    for (k, node) in enumerate(sys.cnodes)
+        sys.active[k] || continue
+        y = X[:, node] .- x_p
+        z, J = _closest_point(probe, y)
+        move = max(move, norm(z .- y))
+        X[:, node] = x_p .+ z
+        dX === nothing && continue
+        for j in eachindex(dX)
+            @views dX[j][:, node] = dxp[:, j] .+ J * (dX[j][:, node] .- dxp[:, j])
+        end
+    end
+    grew && (_set_contact_faces!(sys); _reanalyse!(sys.lu))
+    return grew, move
+end
+
+# Gradients of the geometry's shape functions at the points where det J is checked for a change of
+# sign: the nodes (edge midpoints included), and the Gauss points of a Hex.
+function _fold_check_gradients(shape::Symbol, order::Int)
+    if shape == :Tet
+        return order == 2 ? _tet2_jacobian_gradients() : [basis_function(0.25, 0.25, 0.25, 0.25, :Tet, 1)[2]]
+    elseif shape == :Hex
+        pts = order == 2 ? [(a, b, c) for a in -1.0:1.0, b in -1.0:1.0, c in -1.0:1.0] :
+                           [(a, b, c) for a in (-1.0, 1.0), b in (-1.0, 1.0), c in (-1.0, 1.0)]
+        g = 1 / sqrt(3)
+        pts = vcat(vec(pts), vec([(a, b, c) for a in (-g, g), b in (-g, g), c in (-g, g)]))
+        return [basis_function(p..., :Hex, order)[2] for p in pts]
+    end
+    throw(ArgumentError("no fold check for $shape elements"))
+end
+
+# det J of element e at each check point (one column of `out` per element).
+function _element_dets!(out::AbstractVector{Float64}, X::Matrix{Float64}, IEN::Matrix{Int}, e::Int, grads)
+    for (p, ΔN) in enumerate(grads)
+        J = zeros(3, 3)
+        for a in axes(IEN, 1), j in 1:3, i in 1:3
+            J[i, j] += X[i, IEN[a, e]] * ΔN[a, j]
+        end
+        out[p] = det(J)
+    end
+    return out
+end
+
+# Fold check of the elements touching the contact: a check point where det J had the element's sign
+# at the start (`det0`, multiplied by that sign) must keep it. Points already of the wrong sign at the
+# start are skipped: the structured cylinder's Hex27 elements at the core's corners have det J < 0
+# along one edge of nodes (-0.09 of their largest value), and such a point turning positive is no fold.
+function _check_folds(X::Matrix{Float64}, IEN::Matrix{Int}, elems, grads, det0::Matrix{Float64},
+                      sgn::Vector{Float64}, it::Int)
+    d = zeros(length(grads))
+    for e in elems
+        _element_dets!(d, X, IEN, e, grads)
+        for p in eachindex(d)
+            det0[p, e] > 0 && sgn[e] * d[p] <= 0 &&
+                throw(ErrorException("element $e folded at step $it (det J at its check point $p changed " *
+                                     "sign) next to the contact: reduce dt or refine the mesh"))
+        end
+    end
+    return nothing
+end
+
 """
     simulate_probe(mdl, scene, probe; x_p, faces=nothing, sensitivities=false, frozen_geometry=false)
 
@@ -303,12 +473,23 @@ by `scene.cParam` and `scene.control` as the top plate is (rows n, t1, t2 = z, x
 is negative), under `"velocity"` the probe velocity. Mixed control per direction is allowed. A
 vector `cParam` drives z only and holds the probe horizontally, as for the plate.
 
-On the contact faces the material does not penetrate the probe (n·u = n·u_p, imposed by one
-multiplier per contact node: the normal traction λ) and slips along it with traction
--β_c P(u - u_p), β_c = `scene.β_top` (or `scene.β`); the table as in `simulate`. The probe's
-moment about `x_p` is the reaction of its rotation lock, an output. The contact set is fixed
-(default: the top faces on the probe at the start, `contact_faces`); fit a flat-topped mesh to a
-curved probe first with `indent_mesh!`.
+At the contact nodes the material does not penetrate the probe (n·u = n·u_p, imposed by one
+multiplier per node: the normal traction λ), and on the contact faces (boundary faces whose nodes
+are all in contact) it slips along it with traction -β_c P(u - u_p), β_c = `scene.β_top` (or
+`scene.β`); the table as in `simulate`. The probe's moment about `x_p` is the reaction of its
+rotation lock, an output.
+
+Contact set: at the start, `nodes`, else the nodes of `faces`, else every boundary node on the
+probe (|φ_p|/|∇φ_p| within 1e-9 of the probe's size). With `contact_update` (default), after each
+step every boundary node that entered the probe (φ_p < 0: the top, the sides; not the table) joins
+the set, and every node of the set moves to its closest point on the probe surface, which also
+removes the outward drift of sliding nodes. The set only grows: contact is bilateral (λ > 0 is a
+tension that holds the material on the probe). A node joins one step after it entered, so keep
+dt·|u_p| small against the element size; elements touching the contact are checked for folds
+(det J at their nodes) after each projection, and a fold is an error. A node inside the probe at
+the start, or a table or interior node inside it later, is an error. Fit a flat-topped mesh to a
+curved probe first with `indent_mesh!`. Without `contact_update` the start set stays (no
+projection).
 
 Each step assembles the material system on the current geometry, factorizes it once, solves the
 three unit responses and the 3 × 3 resistance matrix C (F = C u_p), resolves the control, and
@@ -325,7 +506,10 @@ step's value, so the run's is with respect to a shift of the whole history.
 - `probe::AbstractProbe`: Probe shape.
 - `x_p`: Initial probe reference point (mm): the plane's point for a `FlatProbe` (default: the
   top face's centroid in x, y at its height), the centre for a sphere or an ellipsoid.
-- `faces`: Contact faces (columns of `mdl.mesh_u.IEN_top`); `nothing` = `contact_faces` at the start.
+- `faces`: Initial contact faces (columns of `mdl.mesh_u.IEN_top`).
+- `nodes`: Initial contact nodes (global numbers); take precedence over `faces`. Neither given: the
+  boundary nodes on the probe at the start.
+- `contact_update::Bool`: Grow the contact set and project it onto the probe each step (default `true`).
 - `sensitivities::Bool`: Compute the parameter sensitivities (default `false`).
 - `frozen_geometry::Bool`: Drop the geometric term (paper 1's approximation, exact after one step
   only); default `false`.
@@ -337,10 +521,15 @@ A named tuple:
 - `probe_position::Matrix{Float64}`: x_p (3 × (n_steps + 1)).
 - `probe_velocity`, `force`, `moment::Matrix{Float64}`: u_p, F = Σ f_k and M = Σ (x_k - x_p) × f_k
   per step (3 × n_steps; x, y, z).
-- `contact_pressure::Vector{Vector{Float64}}`: λ per step (negative = compression).
+- `contact_pressure::Vector{Vector{Float64}}`: λ per step at that step's contact nodes
+  (negative = compression).
+- `contact_history::Vector{Vector{Int}}`: The contact nodes of each step's solve (global numbers,
+  sorted), the order of that step's λ.
+- `projection::Vector{Float64}`: Largest move of a node onto the probe surface after each step (mm).
 - `resistance::Vector{Matrix{Float64}}`: C per step.
-- `contact_nodes::Vector{Int}`: The contact nodes (global numbers), the order of λ.
-- `faces::Vector{Int}`: The contact faces used (columns of `mdl.mesh_u.IEN_top`).
+- `contact_nodes::Vector{Int}`: The contact set after the last step (the start of a next run).
+- `faces::Vector{Int}`: The top faces in contact after the last step (columns of
+  `mdl.mesh_u.IEN_top`).
 - `volume::Vector{Float64}`: Mesh volume before the first step and after each step.
 - `sensitivity`: `nothing` without `sensitivities`, else a named tuple over the parameters `θ`
   (symbols, the third index of each array): `pos3D` (3 × nNodes × nθ per instant, as `pos3D`),
@@ -350,6 +539,7 @@ A named tuple:
 function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
                         x_p::Union{Nothing,AbstractVector}=nothing,
                         faces::Union{Nothing,AbstractVector{Int}}=nothing,
+                        nodes::Union{Nothing,AbstractVector{Int}}=nothing, contact_update::Bool=true,
                         sensitivities::Bool=false, frozen_geometry::Bool=false)
     reset_model!(mdl)
     if x_p === nothing
@@ -359,9 +549,50 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
         x_p = [sum(X0[1, top]) / length(top), sum(X0[2, top]) / length(top), maximum(X0[3, top])]
     end
     x_p = Vector{Float64}(x_p)
-    faces === nothing && (faces = contact_faces(mdl, probe, x_p))
+    tolL = _CONTACT_TOL * _probe_size(probe)
+    X0 = mdl.mesh_x.NodeList
+    _, _, node_dofs = _probe_dofs(mdl, scene)
+    candidates = _contact_candidates(mdl, node_dofs)
+    start = if nodes !== nothing
+        sort(unique(nodes))
+    elseif faces !== nothing
+        sort(unique(vec(mdl.mesh_u.IEN_top[:, faces])))
+    else
+        [k for k in candidates if abs(_probe_distance(probe, X0, k, x_p)) <= tolL]
+    end
+    isempty(start) && throw(ArgumentError("the probe touches no node at the start"))
+    if contact_update
+        bad = setdiff(start, candidates)
+        isempty(bad) || throw(ArgumentError("nodes $bad cannot be in contact (table or interior nodes)"))
+        in_start = falses(size(X0, 2))
+        in_start[start] .= true
+        for k in axes(X0, 2)
+            d = _probe_distance(probe, X0, k, x_p)
+            in_start[k] || d >= -tolL ||
+                throw(ArgumentError("node $k starts $(-d) mm inside the probe: fit the mesh with " *
+                                    "indent_mesh!"))
+        end
+        sys = _probe_system(mdl, scene, candidates, in_start[candidates])
+        mesh_x = mdl.mesh_x
+        fold_grads = _fold_check_gradients(mesh_x.volume_element_shape, mesh_x.basis_order)
+        IEN_x::Matrix{Int} = mesh_x.IEN
+        det0 = zeros(length(fold_grads), size(IEN_x, 2))
+        for e in axes(IEN_x, 2)
+            _element_dets!(view(det0, :, e), X0, IEN_x, e, fold_grads)
+        end
+        fold_sgn = vec(sign.(sum(det0, dims=1)))
+        det0 .*= fold_sgn'
+        elems_of = [Int[] for _ in sys.cnodes]
+        for e in axes(IEN_x, 2), a in axes(IEN_x, 1)
+            k = sys.local_of[IEN_x[a, e]]
+            k != 0 && push!(elems_of[k], e)
+        end
+        top_nodes = Set(vec(mdl.mesh_u.IEN_top))
+        warned_sides = false
+    else
+        sys = _probe_system(mdl, scene, start, trues(length(start)))
+    end
     cache = StokesBasisCache(mdl)
-    sys = _probe_system(mdl, scene, faces)
 
     η_all, β_all = mdl.η, scene.β
     β_c_all = isempty(scene.β_top) ? β_all : scene.β_top
@@ -385,6 +616,8 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
     force = zeros(3, len_t)
     moment = zeros(3, len_t)
     contact_pressure = Vector{Float64}[]
+    contact_history = Vector{Int}[]
+    projection = zeros(len_t)
     resistance = Matrix{Float64}[]
     volume = [mesh_volume(mdl, cache)]
     prange = (sys.nf + 1):(sys.nf + sys.np)
@@ -409,7 +642,12 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
             ctrl[j] == "force" ? (F_given[j] = c) : (u_p[j] = c)
         end
         if !isempty(If)
-            u_p[If] = C[If, If] \ (F_given[If] - C[If, Iu] * u_p[Iu])
+            Cff = Symmetric(C[If, If])
+            eigmin(Cff) > 1e-12 * max(maximum(abs, C), eps()) ||
+                throw(ErrorException("step $it: the contact resists no force along the force-driven " *
+                    "directions $(["x", "y", "z"][If]) (C singular there; e.g. tangential force on " *
+                    "contact nodes without contact faces)"))
+            u_p[If] = Cff \ (F_given[If] - C[If, Iu] * u_p[Iu])
         end
         z = sys.Z * u_p
         v = _probe_nodal_velocity(sys, z)
@@ -426,7 +664,8 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
         moment[:, it] = M
         push!(velocity, v)
         push!(pressure, z[prange])
-        push!(contact_pressure, λ)
+        push!(contact_pressure, λ[sys.active])
+        push!(contact_history, sys.cnodes[sys.active])
         push!(resistance, C)
 
         if sensitivities
@@ -444,16 +683,36 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
                 sens.dX[j] .+= dt .* das[j]
             end
             sens.dxp .+= dt .* dprobe_velocity[:, :, it]
-            push!(dpos3D, cat(sens.dX..., dims=3))
-            dprobe_position[:, :, it + 1] = sens.dxp
         end
 
         X = X .+ dt .* v
-        mdl.mesh_x.NodeList = X
         x_p = x_p .+ dt .* u_p
+        if contact_update
+            n_before = count(sys.active)
+            joined = sys.cnodes[.!sys.active]
+            _, projection[it] = sensitivities ?
+                _update_contact!(sys, X, probe, x_p, tolL; dX=sens.dX, dxp=sens.dxp) :
+                _update_contact!(sys, X, probe, x_p, tolL)
+            if !warned_sides && count(sys.active) > n_before && size(sys.pool, 2) == sys.ntop &&
+               any(k -> !(k in top_nodes), filter(k -> sys.active[sys.local_of[k]], joined))
+                @warn "simulate_probe: nodes off the top faces joined the contact, and the mesh has no " *
+                      "side faces: they carry the normal constraint without slip"
+                warned_sides = true
+            end
+            touched = Set{Int}()
+            for k in findall(sys.active)
+                union!(touched, elems_of[k])
+            end
+            _check_folds(X, IEN_x, touched, fold_grads, det0, fold_sgn, it)
+        end
+        mdl.mesh_x.NodeList = X
         probe_position[:, it + 1] = x_p
         push!(pos3D, X)
         push!(volume, mesh_volume(mdl, cache))
+        if sensitivities
+            push!(dpos3D, cat(sens.dX..., dims=3))
+            dprobe_position[:, :, it + 1] = sens.dxp
+        end
     end
     sensitivity = nothing
     if sensitivities
@@ -462,25 +721,26 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
         isempty(scene.β_top) && (sensitivity = _tie_slips(sensitivity))
     end
     return (; pos3D, velocity, pressure, probe_position, probe_velocity, force, moment, contact_pressure,
-            resistance, contact_nodes=sys.cnodes, faces=collect(faces), volume, sensitivity)
+            contact_history, projection, resistance, contact_nodes=sys.cnodes[sys.active],
+            faces=[f for f in sys.faces if f <= sys.ntop], volume, sensitivity)
 end
 
 # The scenario's probe (`scene.probe`, a ProbeContact) with sensitivities: the fits' forward model.
 # It records where the probe ended, which `_commit_probe!` makes the next window's start.
 function _simulate_probe(mdl::Stokes, scene::SqueezeFlow)
     pc = scene.probe::ProbeContact
-    res = simulate_probe(mdl, scene, pc.probe; x_p=pc.x_p, faces=pc.faces, sensitivities=true)
+    res = simulate_probe(mdl, scene, pc.probe; x_p=pc.x_p, faces=pc.faces, nodes=pc.nodes, sensitivities=true)
     pc.x_end = res.probe_position[:, end]
-    pc.faces_run = copy(res.faces)
+    pc.nodes_run = copy(res.contact_nodes)
     return res
 end
 
-# Called with `update_model!`: the probe stays on the committed mesh (same run, same faces).
+# Called with `update_model!`: the probe stays on the committed mesh (same run, same contact set).
 function _commit_probe!(scene::SqueezeFlow)
     pc = scene.probe
     (pc === nothing || pc.x_end === nothing) && return
     pc.x_p = copy(pc.x_end)
-    pc.faces = copy(pc.faces_run)
+    pc.nodes = copy(pc.nodes_run)
     return
 end
 

@@ -90,7 +90,11 @@ const PR = smearFEM
                 @test all(k -> minimum(norm(X0[:, j] - Xp[:, k]) for j in axes(X0, 2)) < 1e-12, axes(Xp, 2))
 
                 res = simulate_probe(model, scene, probe; x_p=x_p, faces=faces)
-                @test sort(res.contact_nodes) == sort(cn)
+                # the first solve uses the faces' nodes; nodes that enter the probe join later
+                @test sort(res.contact_history[1]) == sort(cn)
+                @test all(i -> issubset(res.contact_history[i - 1], res.contact_history[i]),
+                          2:length(res.contact_history))
+                @test issubset(res.contact_history[end], res.contact_nodes)
 
                 # one step's system, rebuilt: identities of the formulation (Sections 2-3)
                 reset_model!(model)
@@ -240,6 +244,224 @@ const PR = smearFEM
             fd = fd_runs(model, scene, faces, 2)
             @test rel(S.force[:, 2, :], fd.F) <= 1e-5
             @test rel(S.pos3D[end][:, :, 2], fd.pos[end]) <= 1e-5
+        end
+    end
+
+    @testset "contact set update" begin
+        rel(a, b) = norm(a - b) / norm(b)
+        dist(p, X, k, x_p) = PR._probe_distance(p, X, k, x_p)
+        problem_dt(cparam, control, Δt, probe, x_p; ne=6) = begin
+            model, scene = def_problem(Cylinder(r, h), ne, η, :Hex, 2, 3, :Hex, 1, 1, :Hex, 2, β, cparam,
+                                       control, "constant", Δt * size(cparam, 2), Δt; GMESH_MESH=false,
+                                       β_top=[80.0])
+            indent_mesh!(model, probe, x_p)
+            model, scene
+        end
+        # the contact set of each step's end: the next step's, or the run's last
+        set_after(res, it) = it < length(res.contact_history) ? res.contact_history[it + 1] :
+                                                                 res.contact_nodes
+
+        @testset "closest point on the probe and its Jacobian" begin
+            unit = eachcol(Matrix(1.0I, 3, 3))
+            fd(f, y; ε=1e-6) = hcat([(f(y .+ ε .* e) .- f(y .- ε .* e)) ./ 2ε for e in unit]...)
+            cases = ((FlatProbe(), ([0.4, -0.7, 0.2], [1.0, 2.0, -0.3])),
+                     (SphereProbe(3.0), ([0.4, -0.7, -2.6], [1.0, 0.5, -3.2])),
+                     (EllipsoidProbe(4.0, 2.5, 3.0), ([0.3, 0.5, -2.7], [1.0, -0.5, -3.3], [3.2, 1.0, -1.0])))
+            for (p, ys) in cases, y in ys
+                z, J = PR._closest_point(p, y)
+                L = PR._probe_size(p)
+                @test abs(dist(p, reshape(z, 3, 1), 1, zeros(3))) <= 1e-12 * L        # on the surface
+                g = probe_gradient(p, z)
+                @test norm(cross(y - z, g)) <= 1e-10 * norm(y - z) * norm(g)          # along its normal
+                @test fd(y -> PR._closest_point(p, y)[1], y) ≈ J rtol = 1e-6 atol = 1e-8
+                @test norm(J * probe_normal(p, z)) <= 1e-10                          # n moves y off, not z
+            end
+        end
+
+        @testset "flat probe: update on = update off" begin
+            F = vcat(fill(-9518.61, 1, 4), fill(2000.0, 1, 4), fill(-1000.0, 1, 4))
+            model, scene = problem(F, "force", 0.4; β_top=[50.0])
+            on = simulate_probe(model, scene, FlatProbe())
+            off = simulate_probe(model, scene, FlatProbe(); contact_update=false)
+            @test sort(on.contact_nodes) == sort(off.contact_nodes)
+            @test all(k -> rel(on.pos3D[k], off.pos3D[k]) <= 1e-12, 2:length(on.pos3D))
+            @test on.probe_velocity ≈ off.probe_velocity rtol = 1e-12
+            @test maximum(on.projection) <= 1e-12 * h
+        end
+
+        # R 16.7 sphere 4 mm deep pushed with 12 kN: rings of nodes join at steps 17 and 18
+        probe, x_p = SphereProbe(16.7), [0.0, 0.0, h + 16.7 - 4.0]
+        L = PR._probe_size(probe)
+        push = vcat(fill(-12000.0, 1, 20), zeros(2, 20))
+
+        @testset "nodes entering the probe join the contact" begin
+            model, scene = problem_dt(push, "force", dt, probe, x_p)
+            res = simulate_probe(model, scene, probe; x_p=x_p)
+            hist = res.contact_history
+            @test all(i -> issubset(hist[i - 1], hist[i]), 2:length(hist))
+            @test length(res.contact_nodes) >= length(hist[1]) + 12
+            first_entry = findfirst(i -> length(hist[i]) > length(hist[i - 1]), 2:length(hist)) + 1
+            for it in 1:20
+                X, xp = res.pos3D[it + 1], res.probe_position[:, it + 1]
+                @test maximum(k -> abs(dist(probe, X, k, xp)), set_after(res, it)) <= 1e-12 * L   # on it
+                @test minimum(k -> dist(probe, X, k, xp), axes(X, 2)) >= -1e-9 * L               # none in it
+            end
+            # one step late: a joining node had gone in by at most one step's motion, then moved out
+            @test maximum(res.projection) <= dt * maximum(norm.(eachcol(res.velocity[end])))
+            @test maximum(res.projection[1:(first_entry - 2)]) <= 1e-4
+            # more contact, more resistance: the push slows at once, then changes smoothly again
+            u = abs.(res.probe_velocity[3, :])
+            @test u[first_entry] < 0.9 * u[first_entry - 1]
+            @test all(i -> abs(u[i] / u[i - 1] - 1) < 0.01, 2:(first_entry - 1))
+            # without the update the same push leaves nodes inside the probe
+            reset_model!(model)
+            off = simulate_probe(model, scene, probe; x_p=x_p, contact_update=false)
+            X, xp = off.pos3D[end], off.probe_position[:, end]
+            @test minimum(k -> dist(probe, X, k, xp), axes(X, 2)) < -0.05
+            @test off.contact_nodes == hist[1]
+        end
+
+        @testset "contact nodes off the contact faces" begin
+            # 2 mm deep, the footprint is inside one face: nodes in contact, no contact face
+            x2 = [0.0, 0.0, h + 16.7 - 2.0]
+            model, scene = problem_dt(vcat(fill(-1.0, 1, 1), zeros(2, 1)), "velocity", dt, probe, x2)
+            res = simulate_probe(model, scene, probe; x_p=x2)
+            start = res.contact_history[1]
+            @test !isempty(start)
+            reset_model!(model)
+            cand = PR._contact_candidates(model, PR._probe_dofs(model, scene)[3])
+            sys = PR._probe_system(model, scene, cand, in(Set(start)).(cand))
+            @test isempty(sys.faces)
+            PR._assemble_probe_system!(sys, model, PR.StokesBasisCache(model), probe, x2, η, β, 80.0)
+            C = PR._probe_unit_responses!(sys)
+            @test C ≈ res.resistance[1] rtol = 1e-12
+            @test norm(C - C') <= 1e-12 * norm(C)
+            @test minimum(eigvals(Symmetric(C))) > 0
+            u = res.probe_velocity[:, 1]
+            z = sys.Z * u
+            v = PR._probe_nodal_velocity(sys, z)
+            λ = z[(sys.nf + sys.np + 1):end]
+            @test all(==(0), λ[.!sys.active])                       # the candidates not in contact
+            @test maximum(abs(dot(sys.normals[:, k], v[:, sys.cnodes[k]] - u))
+                          for k in findall(sys.active)) <= 1e-12 * norm(u)
+            a = z[1:sys.nf]
+            D = dot(a, sys.K[1:sys.nf, 1:sys.nf] * a) - 2dot(a, sys.G[1:sys.nf, :] * u) + dot(u, sys.ESE * u)
+            @test dot(res.force[:, 1], u) ≈ D rtol = 1e-12
+            @test norm(sys.ESE) == 0                                 # no contact face, no probe slip
+        end
+
+        @testset "sensitivities with nodes joining: whole-run finite differences" begin
+            # off-axis ellipsoid, z by velocity and x, y by force: nodes join at steps 3, 4, 6, 7, 8
+            pe, xe = EllipsoidProbe(35.0, 25.0, 20.0), [2.0, -1.0, h + 17.0]
+            cp = vcat(fill(-1.0, 1, 8), fill(500.0, 1, 8), fill(-300.0, 1, 8))
+            control = ["velocity", "force", "force"]
+            model, scene = problem_dt(cp, control, dt, pe, xe)
+            res = simulate_probe(model, scene, pe; x_p=xe, sensitivities=true)
+            hist = res.contact_history
+            @test length(res.contact_nodes) > length(hist[1]) && length(hist[end]) > length(hist[2])
+            S = res.sensitivity
+            θ0 = (η, 80.0, β)
+            set!(j, v) = j == 1 ? (model.η = model.η isa AbstractVector ? [v] : v) :
+                         j == 2 ? (scene.β_top = [v]) : (scene.β = scene.β isa AbstractVector ? [v] : v)
+            for j in 1:3
+                ε = 1e-5 * θ0[j]
+                rp, rm = map((θ0[j] + ε, θ0[j] - ε)) do v
+                    set!(j, v)
+                    simulate_probe(model, scene, pe; x_p=xe)
+                end
+                set!(j, θ0[j])
+                # the same contact history at ±ε: the derivative holds the discrete set fixed
+                @test rp.contact_history == hist && rm.contact_history == hist
+                @test rp.contact_nodes == res.contact_nodes == rm.contact_nodes
+                @test rel(S.pos3D[end][:, :, j], (rp.pos3D[end] - rm.pos3D[end]) / 2ε) <= 1e-5
+                @test rel(S.probe_position[:, j, :], (rp.probe_position - rm.probe_position) / 2ε) <= 1e-5
+                @test rel(S.force[:, j, :], (rp.force - rm.force) / 2ε) <= 1e-5
+                @test rel(S.moment[:, j, :], (rp.moment - rm.moment) / 2ε) <= 1e-5
+            end
+
+            @testset "two windows = one run" begin
+                reset_model!(model)
+                w1, w2 = deepcopy(scene), deepcopy(scene)
+                w1.cParam, w2.cParam = cp[:, 1:4], cp[:, 5:8]
+                w1.sim_time = w2.sim_time = 4dt
+                r1 = simulate_probe(model, w1, pe; x_p=xe)
+                update_model!(model)
+                r2 = simulate_probe(model, w2, pe; x_p=r1.probe_position[:, end], nodes=r1.contact_nodes)
+                @test vcat(r1.contact_history, r2.contact_history) == hist
+                @test r2.contact_nodes == res.contact_nodes
+                @test rel(r2.pos3D[end], res.pos3D[end]) <= 1e-12
+                @test rel(hcat(r1.force, r2.force), res.force) <= 1e-12
+            end
+        end
+
+        @testset "start checks" begin
+            model, scene = problem(vcat(fill(-1.0, 1, 1), zeros(2, 1)), "velocity", dt)
+            sphere, xs = SphereProbe(50.0), [0.0, 0.0, h + 47.0]       # 3 mm into the unfitted mesh
+            X0 = model.mesh_x.NodeList
+            top = unique(vec(model.mesh_u.IEN_top))
+            centre = top[argmin([norm(X0[1:2, k]) for k in top])]
+            @test_throws ArgumentError simulate_probe(model, scene, sphere; x_p=xs)      # touches no node
+            @test_throws ArgumentError simulate_probe(model, scene, sphere; x_p=xs, nodes=[centre])  # inside
+            table = first(unique(vec(model.mesh_u.IEN_bottom)))
+            @test_throws ArgumentError simulate_probe(model, scene, FlatProbe(); nodes=[table])
+        end
+
+        @testset "fold check" begin
+            model, _ = problem(fill(-1.0, 1), "velocity", dt)
+            X = copy(model.mesh_x.NodeList)
+            IEN = model.mesh_x.IEN
+            grads = PR._fold_check_gradients(:Hex, 2)
+            @test length(grads) == 35                                   # 27 nodes + 8 Gauss points
+            det0 = zeros(length(grads), size(IEN, 2))
+            for e in axes(IEN, 2)
+                PR._element_dets!(view(det0, :, e), X, IEN, e, grads)
+            end
+            sgn = vec(sign.(sum(det0, dims=1)))
+            det0 .*= sgn'
+            # the structured cylinder has elements with det J < 0 along one edge: skipped, not folds
+            @test any(<(0), det0)
+            @test PR._check_folds(X, IEN, axes(IEN, 2), grads, det0, sgn, 1) === nothing
+            e = 1
+            nodes = IEN[:, e]
+            c = sum(X[3, nodes]) / length(nodes)
+            X[3, nodes] .= 2c .- X[3, nodes]                           # the element turned inside out
+            @test_throws ErrorException PR._check_folds(X, IEN, [e], grads, det0, sgn, 1)
+        end
+
+        @testset "Gmsh Tet cylinder: side faces in the contact pool" begin
+            model, _ = def_problem(Cylinder(r, h), 6, η, :Tet, 2, 3, :Tet, 1, 1, :Tet, 2, β, fill(-1.0, 1),
+                                   "velocity", "constant", dt, dt; GMESH_MESH=true)
+            pool, ntop = PR._contact_pool(model)
+            @test size(pool, 2) > ntop
+            N_s, ΔN_s, _, _, _, _, w = PR.StokesBasisCache(model).bf_surface
+            area(F) = PR._contact_face_mass!(zeros(1), ones(Int, size(F, 1), size(F, 1), size(F, 2)), F,
+                                             model.mesh_x.NodeList, N_s, ΔN_s, w)[1]
+            @test area(pool[:, 1:ntop]) ≈ π * r^2 rtol = 1e-3
+            @test area(pool[:, (ntop + 1):end]) ≈ 2π * r * h rtol = 1e-3
+
+            # a 6 mm sphere touching the wall at one node, pushed in along -x at 1 mm/s
+            n = 10
+            model, scene = def_problem(Cylinder(r, h), 6, η, :Tet, 2, 3, :Tet, 1, 1, :Tet, 2, β,
+                                       vcat(zeros(1, n), fill(-1.0, 1, n), zeros(1, n)), "velocity",
+                                       "constant", 0.2n, 0.2; GMESH_MESH=true, β_top=[80.0])
+            X0 = model.mesh_x.NodeList
+            side = model.mesh_u.side_nodes
+            k = side[argmin([abs(X0[3, j] - h / 2) + abs(atan(X0[2, j], X0[1, j])) for j in side])]
+            sphere = SphereProbe(6.0)
+            xs = X0[:, k] .+ 6.0 .* [X0[1, k], X0[2, k], 0.0] ./ norm(X0[1:2, k])
+            res = simulate_probe(model, scene, sphere; x_p=xs)
+            @test res.contact_history[1] == [k]
+            @test length(res.contact_nodes) > 1
+            for it in 1:n
+                X, xp = res.pos3D[it + 1], res.probe_position[:, it + 1]
+                @test minimum(j -> dist(sphere, X, j, xp), axes(X, 2)) >= -1e-9 * 6.0
+            end
+            @test all(<(0), res.force[1, :])                         # the wall resists the push
+            @test norm(res.moment) <= 1e-9 * norm(res.force) * 6.0   # normal forces through the centre
+            # under force control one touching node cannot hold a force in every direction
+            scene.cParam = vcat(zeros(1, n), fill(-1500.0, 1, n), zeros(1, n))
+            scene.control = fill("force", 3)
+            @test_throws ErrorException simulate_probe(model, scene, sphere; x_p=xs)
         end
     end
 

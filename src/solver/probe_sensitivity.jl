@@ -19,6 +19,10 @@ using SparseArrays
 # (the derivative of the nodal force at fixed λ, a and u_p) it equals Σ_k g_k, while g_k is also
 # the contact part of r's velocity rows. The probe's multiplier rows of r get dn_k·(a_k - u_p).
 #
+# Contact update (`_update_contact!`): a node projected onto the probe, X_k ← x_p + z(X_k - x_p), carries
+# dX_k ← dx_p + J (dX_k - dx_p), J = ∂z/∂y; inactive candidates have no multiplier and no normal. Exact
+# for the discrete run at a fixed contact history (which step each node joined).
+#
 # Geometry: the volume (η K̄, B) and the table slip change as in `simulate` (`_shape_volume!`,
 # `_shape_slip!`); on the contact, the face mass m_q (area element) and the normals,
 # dn_k = -(I - n_k n_kᵀ) H(x_k - x_p) (dX_k - dx_p) / |∇φ_p|, through P_a = I - n_a n_aᵀ in the slip
@@ -126,13 +130,17 @@ function _contact_shape!(sens::_ProbeSensitivity, sys::ProbeSystem, mdl::Stokes,
                          probe::AbstractProbe, x_p::AbstractVector, W::Matrix{Float64}, w_p::AbstractVector)
     X::Matrix{Float64} = mdl.mesh_x.NodeList
     for (k, node) in enumerate(sys.cnodes)
+        if !sys.active[k]                    # no multiplier, no normal
+            sens.δn[:, k] .= 0.0
+            continue
+        end
         y = X[:, node] .- x_p
         n = view(sys.normals, :, k)
         δg = probe_hessian(probe, y) * (W[:, node] .- w_p)
         sens.δn[:, k] = -(δg .- n .* dot(n, δg)) ./ norm(probe_gradient(probe, y))
     end
     N_gp, ΔN_gp, _, _, _, _, wpoints = cache.bf_surface
-    δm = fill!(sens.δm, 0.0)
+    δm = fill!(resize!(sens.δm, length(sys.m)), 0.0)    # the contact faces change with the set
     cf = sys.cfaces
     nS = size(cf, 1)
     @inbounds for f in axes(cf, 2), gp in eachindex(wpoints)
