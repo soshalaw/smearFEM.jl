@@ -726,6 +726,20 @@ const PR = smearFEM
         @test stats[2]["θ"] ≈ stats[1]["θ"] rtol = 1e-7
     end
 
+    @testset "shear near no-slip (β 1e8): solves to round-off" begin
+        # entries β·area next to η·h: the residual of the refinement stalls near 1e-9 ‖b‖ (the
+        # loop stopped there after 5 rounds without a word); the backward error is at round-off
+        U = map((1e7, 1e8)) do βv
+            m, s = def_problem(Cylinder(r, h), 6, η, :Hex, 2, 3, :Hex, 1, 1, :Hex, 2, βv,
+                               repeat([-9518.61, 3000.0, 0.0], 1, 2), "force", "constant", 2dt, dt;
+                               GMESH_MESH=false, β_top=[βv])
+            res = simulate_probe(m, s, FlatProbe(); sensitivities=true)
+            @test all(isfinite, res.sensitivity.pos3D[end])
+            res.probe_velocity[:, end]
+        end
+        @test norm(U[2] - U[1]) <= 1e-5 * norm(U[1])           # slip length η/β → 0: no-slip limit
+    end
+
     @testset "input checks" begin
         model, scene = problem(fill(-1000.0, 2), "force", 0.2)
         @test_throws ArgumentError simulate_probe(model, scene, SphereProbe(10.0))           # no x_p
