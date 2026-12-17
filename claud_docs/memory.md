@@ -3993,3 +3993,11 @@ Forward-model remesh = the separate plan the owner asked for on 2026-12-15; not 
   vertices with `in_contact`, `joined`, `joined_after_step`; time = step index like geometry/pressure.pvd. Checked in
   pvbatch on beta 1000, 60 s: 277 in contact, 8 joined at the last step. ParaView 5.13: `ColorBy(rep, None)` raises
   "invalid association string 'NONE'"; use `rep.ColorArrayName = [None, ""]`.
+- **80 s, beta 500/1000 (growing set, dt 0.1):** no quadrature-point fold; contact 269 -> 296/298; nothing off the set
+  above the plate (the plate run: up to 0.66/0.75 mm through); B vs A at 80 s dh 1.6e-3/2.2e-3, dr 1.1e-2/1.2e-2, node
+  distance 0.67/0.78 mm; node-only inversions 33/38 (first at 42.9/41.0 s); 85/71 ms per step. contact.pvd written.
+- **Free side nodes go through the TABLE** (its contact set is the fixed bottom nodes, in both runs): first below z = 0
+  at ~55 s; at 80 s 31/35 nodes, deepest -0.76/-0.88 mm (plate runs 31/34, -0.74/-0.85). The table needs the growing
+  set too before long or high-slip runs are trusted near the bottom rim. Not built.
+- Owner, same evening: no GIFs and no arrows for the fields; pressure and velocity are viewed in ParaView
+  (pressure.pvd, velocity.pvd, contact.pvd of each run). Next: probes of other shapes (plan first).
