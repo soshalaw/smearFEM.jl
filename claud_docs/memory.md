@@ -3901,3 +3901,6 @@ different branch features/probe"; then "Convert all docs to ADT notation and the
   contact but not at a contact edge resolved by few elements. The rank-deficient slip mass (Tet vertex rows zero; Hex
   2×2 on 9 nodes) is a separate, real defect of the slip term; it changes the solution somewhat at high β (tensile
   count 390 → 310 at β 1e4) and its effect on results is unmeasured.
+- Owner, 2026-12-17: the release rule is NOT the focus; it goes on a separate branch later. Scenarios are designed so
+  that release does not matter (contact set only grows: push in, no retraction or lift-off phase). The sphere
+  edge-tension tests (refinement, stress-based traction) are parked with it.

@@ -69,6 +69,8 @@ pool faces with all nodes active (slip only there). Start set: `nodes`, else `fa
 fixed contact history (FD ≤ 4e-7 with entries). The Gmsh cylinder now stores its lateral faces in `IEN_sides` (it dropped
 them); `MeshgridCylinder`'s `IEN_sides` default is 0 × 0 (was an uninitialised 4 × 1). Plan, review and numbers:
 `claud_docs/plans/2026-12-17-probe-contact-update.md`.
+Release of contact nodes: not built, on purpose (owner, 2026-12-17: a later, separate branch; scenarios are designed
+so it does not matter, i.e. no retraction). Raw λ_k is not a valid release test on Tet10 faces: memory.md 2026-12-17.
 Factorization every step (no lagged solves). Flat probe = `simulate` to ~1e-9 in force, velocity,
 shear and mixed modes (the old solver's tolerance). Tests `test/probe_test.jl` 189 (~2.6 min; 332 with the contact update, ~2.8 min; immersed sphere, fits with a probe, UMFPACK = Pardiso, Tet P2/P1 Gmsh, convergence of C); squeeze_system 260 still
 pass after `_volume_matrices!`/`_gather_all!` were factored out of `_assemble_squeeze_system!` (shared by both systems).
