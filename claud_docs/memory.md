@@ -3921,3 +3921,43 @@ Results (SSD `Data/experiments/sim_data/levelset_contact_squeeze/Tet2_nz6/`, 8.4
 - vs TFEM at 5 s: δh 4.277e-4, δr 6.290e-4, identical for A and B; h 37.51 mm (TFEM).
 - Time: plate 48 ms/step, level-set probe 52 ms/step (2000 steps each, VTK writing excluded).
 Gotcha: get_r at t = 0 gives r = R at every level, so an r(z) plot there zooms into round-off; the plots use 1.25/2.5/5 s.
+## 2026-12-17 (afternoon) — surface quadrature verified; node release on `features/probe_node_release`
+
+### Surface rule (owner: "The 3-point surface rule is still a real defect ultrathink verify this")
+Scripts: scratch `quadver/` (lib.jl swaps `get_surface_basis_functions` for an exact rule: Tri Dunavant 6-point,
+Quad 3×3; rank.jl; sim.jl = one force step of `simulate`, r 25, h 40, η 100, F −9518.61, β_top = β).
+- Theory: Ciarlet's quadrature condition for P_k / Q_k is exactness on P_{2k-2} = P_2; both the Tri 3-point (edge
+  midpoints) and the Quad 2×2 rule meet it, so at FIXED β the energy-norm order is not lost (the slip term only has to
+  stay positive on the viscous kernel, the in-plane rigid modes, and it does). The defect is β-robustness.
+- Global rank of the assembled scalar slip mass (top and bottom faces): Tet10 Gmsh ne 4/6/10: null space 41/74/179 =
+  EVERY face-vertex node (null-space weight 1.00 on vertices), exact rule: none. Hex27 structured ne 4/6/10: null 17/25/41
+  = nodes − 4·faces = 4ne+1, spread over corners/edges (centres 0.08); exact rule: none. No negative eigenvalues.
+- No-slip limit β = 1e8: bottom vertex u_t RMS / side u_r: Tet code rule 0.20, 0.15, 0.11, 0.093, 0.075, 0.065
+  (ne 4…14; ~h^0.9), exact 8e-7; Hex code 0.040 → 0.0078 (ne 4…12), exact 5e-7. Mid nodes stick with either rule.
+- Code vs exact rule, plate velocity U (side u_r), Tet: β 1: ≤ 8e-6 (6e-5). β 100: 1.1e-3 → 1.0e-5 (6e-3 → 4e-4),
+  ~h^2.5, below the discretization error. β 1e4: 1.4e-2, 9.3e-3, 6.5e-3, 5.1e-3, 3.9e-3, 3.3e-3 (3.5e-2 → 7.2e-3),
+  ~h^1.2, still falling; β 1e8 alike. Hex: ≤ 2.3e-3 (6.6e-3) at β 100, ≤ 1.1e-3 (4.1e-3) at 1e4 (slow decay),
+  7e-4 → 8e-5 (h²) at 1e8; both Hex families extrapolate to the same limits (1e-4 in U).
+- Caveat that matters for a fix: on COARSE Tet meshes at high β the code rule is CLOSER to the fine exact reference
+  (ne 6, β 1e4: U 0.22 % vs 1.1 %; u_r 1.3 % vs 3.4 %): the free vertices offset the coarse mesh's no-slip stiffness.
+  Switching to the exact rule fixes the no-slip limit and the order but makes ne ≤ 10 Tet results move by ~1 % at high β.
+  The two Tet families' 3-level extrapolations differ by 0.2 % (non-nested Gmsh meshes: unreliable), so it is not
+  proven that the code rule converges to the same limit; the difference was still falling at ne 14.
+- Not changed: one line in `get_surface_basis_functions` (Tri 6, Quad 3) would do it, but it moves every result
+  (owner's decision). `get_quadrature(:Tri, 6)` now exists (added on features/probe_node_release).
+
+### Node release (owner: "put the code for release rule in to features/probe_node_release")
+Branch from `features/level_set_contact` dba8366. Design (mine, documented in the docstring; owner said not the focus):
+lagged like joins; criterion = recovered pressure, not λ_k; release_tol relative to max|p| (0.05); released nodes are
+not projected and cannot rejoin in the same update; set change → `_reanalyse!` (a 0 → 1 diagonal as well).
+Measured (scratch `release/`): Hex flat and sphere R50, push 3 / pull 3 (velocity): no release on the push, all nodes
+(169 / 81) at the first pull step, then F = 0 and v = 0 exactly. Tet flat: 39 vertex λ > 0 each push step, 0 released;
+the pull releases all 269 (230 had λ > 0). Tet sphere R50 straight push, tol 1e-6: 1 node released per step from step 4
+with 5 rejoins (chatter); tol 0.01 every other step; tol ≥ 0.05 none (also sliding [x 0.3, y −0.1]). F_z changed 0.2 %
+(straight) and 0.8 % (sliding) with tol 1e-6. Hex: never released on a push. Stokes is instantaneous: reversing u_p
+flips every traction, so a pure pull releases the whole set in one step; partial release needs a mixed motion.
+Tests "node release" (56): exact face mass (area, SPD, ∫N_vertex = 0 on a straight Tri6 face: rim faces are curved in
+plane, ∫N_vertex ≈ ±0.003 A there), uniform/linear p recovered to 1e-12 (Hex top), pull/push on Hex flat and sphere,
+force control after letting go throws, Tet vertex λ do not release, default tol keeps the Tet sphere push clean, FD with
+a release (ellipsoid, all 3 θ, ≤ 1e-5, same history at ±ε), two windows = one run split before and after the release
+(model rebuilt per split: `update_model!` moves the reset state). Full probe file 388/388 (3m37s), fem_test 13/13.
