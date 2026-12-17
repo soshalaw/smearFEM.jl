@@ -494,8 +494,10 @@ const PR = smearFEM
                     @test maximum(abs, vec(sum(Mf, dims=2))[[lo[k] for k in F[1:3, f]]]) <= 1e-12 * sum(Mf)
                 end
             end
-            # a uniform and a linear pressure on the Hex top (no side faces in the pool): λ = M p back to p
+            # a uniform and a linear pressure on the Hex top: λ = M p back to p. The side faces are taken out
+            # of the pool: with them, faces at the rim carry λ = 0 at their inactive nodes and smooth p there.
             model, scene = hexp(zrow([-1.0]), "velocity")
+            model.mesh_u.IEN_sides = Matrix{Int}(undef, 0, 0)
             sys = PR._probe_system(model, scene, collect(axes(model.mesh_u.IEN_top, 2)))
             X = model.mesh_x.NodeList
             lo = Dict(k => i for (i, k) in enumerate(sys.cnodes))
