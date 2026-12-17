@@ -4012,3 +4012,21 @@ ne 16 (1089 nodes): β 0.01, 10 with the contact update ≤ 1.2e-10; β 50-1000 
 contact (structured MeshgridCylinder has no IEN_sides, so they carry the normal constraint without slip) and element
 4096 folds at steps 37-49. With `contact_update=false` (the plate's fixed set): pos ≤ 1.9e-10 (≤ 1.9e-8 mm), vel
 ≤ 1.1e-10, F ≤ 3.1e-12, dX/dη ≤ 8.5e-10, dX/dβ ≤ 2.8e-8. ~280 s per run for each solver.
+
+## 2026-12-17 (night): structured side faces; the ne 16 fold is not a contact problem
+- Owner: "add side faces to the structured cylinder too". `_cuboid_side_faces` (mesh_structured.jl) builds the cube
+  grid's four lateral face sets in IEN_top's node order, wound outward; `_meshgrid_cylinder` passes them as
+  `IEN_sides` ((p+1)^2 × 4ne^2; checked: r = 25 to 4e-15, 64/64, 36/36, 144/144 outward for ne 4/3/6, p 2/1/2).
+  Probe tests 391/391 (the release recovery test drops the side faces explicitly, as it assumed). a2e4751.
+- The fold was NOT caused by missing side faces: the structured mesh with side faces folds element 4096 at steps 37
+  (β 1000) and 49 (β 50) exactly as before; the Gmsh cylinder (side faces since 5094d5f) folds at β 100/500/1000
+  (steps 40-48), passes β 50 (1.4e-10 vs the plate, 749 contact nodes).
+- Diagnostic (scratchpad fold/fold.jl, ne 16 β 1000, 36 steps): NO node joins the contact before the fold
+  (njoin 0, projection 0 every step), the probe run is the plate run. det J at element 4096's top corner node
+  (check point 21 = (1, -1, 1)) falls linearly 0.99 → 0.014 of its start value by step 36, while the side nodes
+  rise to 0.03 mm below the plate: the side surface rolls onto the plate under the tangential force (c ≈ 9.8e3 in
+  x and y, as large as paper 1's vertical one) and the rim corner element flattens. The plate solver has no fold
+  check and goes on with an inverted element; the probe throws. The fixed-contact runs (no fold check) agree with
+  the plate to 1.9e-10 over all 50 steps, inverted element included.
+- So: Lagrangian mesh limit of the scenario (rollover at the rim), not a contact-set bug. Needs a smaller tangential
+  force, a shorter run, or remeshing; not decided (owner).
