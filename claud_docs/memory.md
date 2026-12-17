@@ -3972,3 +3972,10 @@ Remesh (owner's rule): trigger on node-only inversions or a Jacobian floor, befo
 monitor (`_bad_elements`: 14-point inversion or mean ratio < floor) and two remeshers (interior smoothing, Gmsh
 re-tetrahedralisation), fill path only; the rim tet 1375 has all four corners on the boundary, which neither moves.
 Forward-model remesh = the separate plan the owner asked for on 2026-12-15; not started.
+- GIFs (2026-12-17, owner: "3x faster", "can't see the contact points updating", "make it play in 10 s"):
+  `contact_gif`/`contact_gifs` (0a18299) draw the boundary edges, both plates, the start set (orange) and the joined
+  nodes (red, larger) in a 3D view and from above; title t, contact count, node-only inversions. 10 s per run:
+  20 fps, every 3rd step (201 frames, 10.05 s by ffprobe). GIF delays are whole hundredths of a second and many
+  players slow delays < 2 down to 10, so speed comes from striding frames, not from fps. Files:
+  `.../paper1_slip/simtime_60.0/beta_{500.0,1000.0}/comparison_update/contact.gif` (7.3-7.5 MB). The plate runs'
+  own GIFs (write_sim_data) play at 10 fps = real time at dt 0.1 (3D) and 5 fps (2D camera view).
