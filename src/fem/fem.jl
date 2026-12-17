@@ -87,8 +87,16 @@ function _tri_quadrature(n_gauss_pts::Int64=3)
         λ2 = [0.2, 3/5, 0.2, 1/3]
         λ3 = [0.2, 0.2, 3/5, 1/3]
         w  = [25/48, 25/48, 25/48, -27/48] .* TRI_MASTER_AREA
+    elseif n_gauss_pts == 6
+        # Dunavant's degree-4 rule: exact for the mass matrix of a straight 6-node triangle
+        a, b = 0.445948490915965, 0.091576213509771
+        wa, wb = 0.223381589678011, 0.109951743655322
+        λ1 = [a, a, 1 - 2a, b, b, 1 - 2b]
+        λ2 = [a, 1 - 2a, a, b, 1 - 2b, b]
+        λ3 = [1 - 2a, a, a, 1 - 2b, b, b]
+        w  = [wa, wa, wa, wb, wb, wb] .* TRI_MASTER_AREA
     else
-        error("Unsupported n_gauss_pts=$n_gauss_pts for _tri_quadrature (supported: 1, 3, 4)")
+        error("Unsupported n_gauss_pts=$n_gauss_pts for _tri_quadrature (supported: 1, 3, 4, 6)")
     end
     return λ1, λ2, λ3, w
 end
@@ -137,7 +145,7 @@ Adding a new element type requires only a new branch here; no other function nee
 | `:Quad`| 2, 3 (per direction; total = n²) |
 | `:Line`| 2, 3 |
 | `:Tet` | 1, 4, 5 |
-| `:Tri` | 1, 3, 4 |
+| `:Tri` | 1, 3, 4, 6 |
 """
 function get_quadrature(element_shape::Symbol, n_gauss_pts::Int)
     if element_shape == :Tet

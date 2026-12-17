@@ -465,6 +465,135 @@ const PR = smearFEM
         end
     end
 
+    @testset "node release" begin
+        rel(a, b) = norm(a - b) / norm(b)
+        hexp(cparam, control; ne=6) =
+            def_problem(Cylinder(r, h), ne, η, :Hex, 2, 3, :Hex, 1, 1, :Hex, 2, β, cparam, control,
+                        "constant", dt * size(cparam, 2), dt; GMESH_MESH=false, β_top=[80.0])
+        tetp(cparam, control) =
+            def_problem(Cylinder(r, h), 6, η, :Tet, 2, 3, :Tet, 1, 1, :Tet, 2, β, cparam, control,
+                        "constant", dt * size(cparam, 2), dt; GMESH_MESH=true, β_top=[80.0])
+        zrow(v) = vcat(reshape(v, 1, :), zeros(2, length(v)))          # rows n, t1, t2 = z, x, y
+
+        @testset "exact face mass and recovered pressure" begin
+            for (shape, ne) in ((:Hex, 6), (:Tet, 6))
+                model, scene = shape == :Hex ? hexp(zrow([-1.0]), "velocity") : tetp(zrow([-1.0]), "velocity")
+                X = model.mesh_x.NodeList
+                F = model.mesh_u.IEN_top
+                nodes = sort(unique(vec(F)))
+                lo = Dict(k => i for (i, k) in enumerate(nodes))
+                fs = model.mesh_u.surface_element_shape
+                M = PR._exact_face_mass(F, X, fs, lo)
+                @test isapprox(sum(M), π * r^2; rtol=shape == :Hex ? 1e-3 : 1e-2)    # faceted disk
+                @test isposdef(Matrix(Symmetric(M)))                              # the code's rule is not
+                if shape == :Tet       # ∫N_vertex = 0 exactly on a straight face (rim faces are curved)
+                    straight(f) = all(norm(X[:, F[3 + a, f]] - (X[:, F[a, f]] + X[:, F[a % 3 + 1, f]]) / 2) <
+                                      1e-9 for a in 1:3)
+                    f = findfirst(straight, axes(F, 2))
+                    Mf = PR._exact_face_mass(F[:, f:f], X, fs, lo)
+                    @test maximum(abs, vec(sum(Mf, dims=2))[[lo[k] for k in F[1:3, f]]]) <= 1e-12 * sum(Mf)
+                end
+            end
+            # a uniform and a linear pressure on the Hex top (no side faces in the pool): λ = M p back to p
+            model, scene = hexp(zrow([-1.0]), "velocity")
+            sys = PR._probe_system(model, scene, collect(axes(model.mesh_u.IEN_top, 2)))
+            X = model.mesh_x.NodeList
+            lo = Dict(k => i for (i, k) in enumerate(sys.cnodes))
+            M = PR._exact_face_mass(sys.pool, X, :Quad, lo)
+            for p in (fill(-2.0, sys.nc), [-1.0 - 0.03X[1, k] + 0.02X[2, k] for k in sys.cnodes])
+                pc, on_face = PR._recovered_contact_pressure(sys, X, M * p, :Quad)
+                @test all(on_face) && rel(pc, p) <= 1e-12
+            end
+        end
+
+        @testset "a pull releases every node, a push none (Hex, flat probe and sphere)" begin
+            cp = zrow([-1.0, -1.0, -1.0, 1.0, 1.0, 1.0])
+            for (probe, x_p) in ((FlatProbe(), nothing), (SphereProbe(50.0), [0.0, 0.0, h + 47.0]))
+                model, scene = hexp(cp, "velocity")
+                probe isa FlatProbe || indent_mesh!(model, probe, x_p)
+                kw = probe isa FlatProbe ? (;) : (; x_p=x_p)
+                bil = simulate_probe(model, scene, probe; kw...)
+                res = simulate_probe(model, scene, probe; release=true, kw...)
+                @test all(isempty, res.released[1:3])
+                @test rel(res.pos3D[4], bil.pos3D[4]) <= 1e-14 && res.force[:, 1:4] == bil.force[:, 1:4]
+                @test all(>(0), bil.contact_pressure[4])                  # bilateral: tension at the pull
+                @test res.released[4] == bil.contact_history[4]           # all of it leaves
+                @test isempty(res.contact_nodes) && all(isempty, res.contact_history[5:6])
+                @test maximum(abs, res.force[:, 5:6]) == 0 && maximum(abs, res.velocity[6]) <= 1e-12
+                @test res.pos3D[7] == res.pos3D[5]                        # the material stays put
+                @test res.probe_position[3, 7] ≈ res.probe_position[3, 4] + 3dt
+            end
+            # under force control the probe cannot pull once it let go
+            model, scene = hexp(zrow([-9000.0, -9000.0, 9000.0, 9000.0]), "force")
+            @test_throws ErrorException simulate_probe(model, scene, FlatProbe(); release=true)
+            @test_throws ArgumentError simulate_probe(model, scene, FlatProbe(); release=true,
+                                                      contact_update=false)
+        end
+
+        @testset "Tet10: vertex multipliers under tension do not release nodes" begin
+            model, scene = tetp(zrow([-1.0, -1.0, -1.0, 1.0]), "velocity")
+            bil = simulate_probe(model, scene, FlatProbe())
+            res = simulate_probe(model, scene, FlatProbe(); release=true, release_tol=1e-6)
+            @test all(k -> count(>(0), bil.contact_pressure[k]) > 0, 1:3)  # λ_k > 0 at vertex nodes
+            @test all(isempty, res.released[1:3])                         # recovered pressure < 0
+            @test rel(res.pos3D[4], bil.pos3D[4]) <= 1e-14
+            @test res.released[4] == bil.contact_history[4]               # the pull: every node, also
+            @test count(>(0), bil.contact_pressure[4]) < length(res.released[4])  # those with λ_k < 0
+            # a sphere pushed straight down: the contact edge's 1-5 % tension stays under the default
+            sp, xs = SphereProbe(50.0), [0.0, 0.0, h + 47.0]
+            model, scene = tetp(zrow(fill(-0.3, 10)), "velocity")
+            indent_mesh!(model, sp, xs)
+            @test all(isempty, simulate_probe(model, scene, sp; x_p=xs, release=true).released)
+            @test any(!isempty, simulate_probe(model, scene, sp; x_p=xs, release=true,
+                                               release_tol=1e-6).released)
+        end
+
+        @testset "sensitivities with nodes released: whole-run finite differences" begin
+            pe, xe = EllipsoidProbe(35.0, 25.0, 20.0), [2.0, -1.0, h + 17.0]
+            cp = vcat([-1.0 -1.0 -1.0 1.0 1.0], fill(0.5, 1, 5), fill(-0.3, 1, 5))
+            model, scene = hexp(cp, "velocity")
+            indent_mesh!(model, pe, xe)
+            res = simulate_probe(model, scene, pe; x_p=xe, release=true, sensitivities=true)
+            hist = res.contact_history
+            @test length(hist[3]) > length(hist[1]) && !isempty(res.released[4]) && isempty(hist[5])
+            S = res.sensitivity
+            θ0 = (η, 80.0, β)
+            set!(j, v) = j == 1 ? (model.η = model.η isa AbstractVector ? [v] : v) :
+                         j == 2 ? (scene.β_top = [v]) : (scene.β = scene.β isa AbstractVector ? [v] : v)
+            for j in 1:3
+                ε = 1e-5 * θ0[j]
+                rp, rm = map((θ0[j] + ε, θ0[j] - ε)) do v
+                    set!(j, v)
+                    simulate_probe(model, scene, pe; x_p=xe, release=true)
+                end
+                set!(j, θ0[j])
+                @test rp.contact_history == hist && rm.contact_history == hist
+                @test rp.released == res.released == rm.released
+                @test rel(S.pos3D[end][:, :, j], (rp.pos3D[end] - rm.pos3D[end]) / 2ε) <= 1e-5
+                @test rel(S.force[:, j, :], (rp.force - rm.force) / 2ε) <= 1e-5
+                @test rel(S.moment[:, j, :], (rp.moment - rm.moment) / 2ε) <= 1e-5
+            end
+
+            @testset "two windows = one run (split before and after the release)" begin
+                for split in (3, 4)
+                    model, scene = hexp(cp, "velocity")          # update_model! moved the last one's start
+                    indent_mesh!(model, pe, xe)
+                    w1, w2 = deepcopy(scene), deepcopy(scene)
+                    w1.cParam, w2.cParam = cp[:, 1:split], cp[:, (split + 1):5]
+                    w1.sim_time, w2.sim_time = split * dt, (5 - split) * dt
+                    r1 = simulate_probe(model, w1, pe; x_p=xe, release=true)
+                    update_model!(model)
+                    r2 = simulate_probe(model, w2, pe; x_p=r1.probe_position[:, end], nodes=r1.contact_nodes,
+                                        release=true)
+                    @test vcat(r1.contact_history, r2.contact_history) == hist
+                    @test vcat(r1.released, r2.released) == res.released
+                    @test rel(r2.pos3D[end], res.pos3D[end]) <= 1e-12
+                    @test rel(hcat(r1.force, r2.force), res.force) <= 1e-12
+                end
+            end
+        end
+    end
+
     @testset "backends and meshes" begin
         probe, β_c = SphereProbe(50.0), 80.0
         rel(a, b) = norm(a - b) / norm(b)
