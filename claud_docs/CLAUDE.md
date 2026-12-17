@@ -37,7 +37,11 @@ Shear runs go to β 1e12. Tests: squeeze_system 263, linear_elasticity 62.
 quadrature (2×2 on 9 nodes) leaves the slip mass matrices singular: see memory.md 2026-12-14. Verified 2026-12-17
 (memory.md): Tet10's 3-point rule zeroes every face-vertex row (null space = all vertex nodes); at β → ∞ the vertices keep
 slipping (bottom u_t 6-20 % of the bulge velocity, ne 14-4) and the U difference to the exact rule falls only ~h^1.2
-(1.4 % → 0.33 %); at β ≤ 100 it is ≤ 0.1 % and falls ~h²; Hex 2×2 ≤ 0.1 % in U. Not changed (owner's decision).
+(1.4 % → 0.33 %); at β ≤ 100 it is ≤ 0.1 % and falls ~h²; Hex 2×2 ≤ 0.1 % in U. **Decided by testing (owner: "decide the
+best approach by testing"): KEEP the current rule.** Against extrapolated fine-mesh limits (Tet up to ne 22 = 88k nodes,
+Hex up to ne 16; 10-step squeeze h(t) and bulge profile, one-step shear U_n, U_t) it is as accurate or more accurate at
+every mesh size and β tested (Tet β 1e4: 2-4× smaller error), except the Tet bulge at β 100 (exact ≤ 15 % better, both
+< 1 %). The free vertex slip at β → ∞ is local; the integrated response does not suffer. memory.md 2026-12-17 (evening).
 **Three-parameter fit (2026-12-15):** `fit_model`/`estimate_window`/`predict_window` take θ = [η, β] (slips tied:
 `_set_params!` empties `scene.β_top`) or θ = [η, β_top, β_b] (sets `β_top`, `β`); stats add "θ", "θList", "β_top"
 ("β" = bottom slip). Synthetic 3D side-node fits recover θ to ~1e-8 noise-free (gn, lm; shear and squeeze). With 0.05 mm

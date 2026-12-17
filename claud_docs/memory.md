@@ -3961,3 +3961,22 @@ plane, ∫N_vertex ≈ ±0.003 A there), uniform/linear p recovered to 1e-12 (He
 force control after letting go throws, Tet vertex λ do not release, default tol keeps the Tet sphere push clean, FD with
 a release (ellipsoid, all 3 θ, ≤ 1e-5, same history at ±ε), two windows = one run split before and after the release
 (model rebuilt per split: `update_model!` moves the reset state). Full probe file 388/388 (3m37s), fem_test 13/13.
+
+## 2026-12-17 (evening) — surface rule decided by testing: keep Tri 3-point / Quad 2×2
+Owner: "decide the best approach by testing". Scratch `quadver/` run10.jl (10 force steps, F −9518.61, observables:
+compression 40 − h_end and the side profile r(ζ) − 25 by degree-6 least squares at 16 levels), shear.jl (one step,
+F = [−9518.61, 3000, 0]: U_n, U_t), analyse10.jl / robust.jl / an8.jl / anshear.jl. Reference: per-rule Richardson
+limit from the three finest meshes (Tet ne 14/18/22, Hex 10/12/16), error vs their mean; the ranking was also checked
+against each rule's own limit (same result). Tet limits of the two rules agree to 4e-4 (compression, β 1e4), 1e-3
+(β 1e8), 5e-3 (bulge): both converge to the same answer.
+Relative errors, code / exact rule:
+- Tet compression β 1e4: ne 4 1.2e-2/2.6e-2, ne 6 8.4e-3/1.8e-2, ne 10 4.4e-3/9.6e-3, ne 14 2.7e-3/6.0e-3,
+  ne 22 1.3e-3/3.0e-3; bulge ne 6 1.8e-2/3.1e-2, ne 22 7.4e-3/9.5e-3. β 1e8 alike (bulge ne 22 8.9e-3/9.7e-3: the
+  exact rule converges faster in the bulge and would cross beyond ne ~25). β 100: compression equal, bulge exact
+  slightly better from ne 6 (8.8e-3/8.7e-3 at ne 6, 2.5e-3/2.2e-3 at ne 22).
+- Tet shear β 1e4: U_t ne 6 7.0e-3/1.8e-2, ne 22 4.6e-4/2.2e-3; U_n alike; β 100 equal (≤ 10 %).
+- Hex (structured, first order from the rim): code ≤ exact everywhere, differences ≤ 30 % of the error.
+Decision: keep the current rule (no code change). Why it wins: the rank-deficient slip mass relaxes the coarse mesh's
+over-stiff (locking-like) no-slip, like reduced integration; the free vertex slip at β → ∞ is a local artefact.
+Separate finding: with a tangential plate force, `simulate` fails at β = 1e8 with EITHER rule ("lagged solve did not
+converge", refinement residual ~1e-8 > 1e-9; Tet ne 4 and 6); β = 1e6 works. Penalty conditioning, not the rule.
