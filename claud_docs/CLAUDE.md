@@ -86,6 +86,11 @@ and `probe.gif`; `probe_render.py` (pip vtk, offscreen: needs libosmesa6) render
 `probe_view.py` is the pvpython view (not run: no ParaView here). Output `/home/user/probe_size_runs/Tet2_nz6/` (README).
 All 8 run without a fold or node inversion; volume change ≤ 3.1e-4. Force control + level set checked against whole-run
 FD (3 cases, ≤ 7e-7). `write_stokes_scene` wrote every velocity_i.vtu on step 1's geometry until 6dddea6.
+**Probe stress test (2026-12-18):** `experiments/stokes/probe_stress.jl` (+ `probe_meshes.jl`: play-dough blobs and an
+observed cylinder from analytic fields, free surface = contact pool via IEN_sides with no IEN_top; `indent_free!`
+compresses columns under the probe) runs 7 meshes × 4 probes × 4 force directions (all force control) and paper 1's
+slips on probe × table. 220/220 runs finish 10 s, force to 5e-12; FD ≤ 5e-7 (X). Limits: no release (low β_c sideways
+on a dome drags material, volume −2.4 %), face-quantized slip on coarse Hex. Results `/home/user/probe_stress/` (README).
 Release of contact nodes: not built, on purpose (owner, 2026-12-17: a later, separate branch; scenarios are designed
 so it does not matter, i.e. no retraction). Raw λ_k is not a valid release test on Tet10 faces: memory.md 2026-12-17.
 Factorization every step (no lagged solves). Flat probe = `simulate` to ~1e-9 in force, velocity,

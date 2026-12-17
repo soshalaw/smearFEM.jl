@@ -4014,3 +4014,16 @@ Forward-model remesh = the separate plan the owner asked for on 2026-12-15; not 
   R12.5 126/12.87/35→48; 30x15x15 183/12.06/76→104; 20x20x10 155/11.37/35→110; 15x15x30 126/12.62/35→49;
   R25 off x 10: 136/11.72/40→92, held-x reaction Fx ≈ −1230 (13 % of Fz). No folds, 0 node inversions.
 - Not on this branch: the structured cylinder's side faces (a2e4751, features/probe_node_release only).
+
+## 2026-12-18 — probe stress test (meshes × probes × forces × paper-1 slips)
+
+- Pkg.test on level_set_contact (9380ee8 tree): 98 798 pass, 9 fail: Aqua stale deps + fit_model_3d on φ_s (4), both
+  known; mesh_observed 4 (lines 286, 465, 500, 501) also fail on 0fdd4e1 here (5 there): Gmsh in-process API in this
+  container (no gmsh CLI), meshes differ between calls. perception_link 50/50.
+- Free-top Stokes model: mesh_from_field Tet2 → MeshgridCylinder with IEN_top 6×0, IEN_sides = IEN_free, side_nodes =
+  free nodes off the table; set_boundary_cond pins z == max as "top", which _probe_dofs frees again: works unchanged.
+- Driver bug found on the way: surface_height tested sd at z = 0, which is ON a flat-bottomed shape's table plane (0, not
+  < 0): no column compression, surface nodes moved 5 mm alone → interior mid-node inside the probe at step 1.
+- Results: /home/user/probe_stress/README.md. All 220 runs ok; FD X ≤ 5.3e-7 except (β_c 1000, β_b 0.01) where the
+  error scales as 1/h (FD round-off). β_c 0.01 on blob_dome sideways: probe slides down the flank, travel 26-53 mm,
+  ≤ 27 node inversions, volume +0.4…2.4 % (no release). Gmsh blob meshes differ between processes (mktempdir).
