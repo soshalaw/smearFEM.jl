@@ -3921,3 +3921,28 @@ Results (SSD `Data/experiments/sim_data/levelset_contact_squeeze/Tet2_nz6/`, 8.4
 - vs TFEM at 5 s: δh 4.277e-4, δr 6.290e-4, identical for A and B; h 37.51 mm (TFEM).
 - Time: plate 48 ms/step, level-set probe 52 ms/step (2000 steps each, VTK writing excluded).
 Gotcha: get_r at t = 0 gives r = R at every level, so an r(z) plot there zooms into round-off; the plots use 1.25/2.5/5 s.
+
+## 2026-12-17 (later): step 2 of the flat-probe ladder, paper-1 slips, growing contact set
+
+Owner: test systematically, flat probe first, then curved; plate runs from `single_simulation.jl` under paper 1's slips;
+dt 0.1; 20 s ("might make sense"), fixed set first; then the update. `single_simulation.jl paper1_slip [T]` (new;
+`PAPER1_SLIP` = paper 1's six (β, F), the cylinder `const_vel` takes β, F_ext, sim_time, t_steps, filepath keywords, old
+defaults) writes `sim_experiments/.../force/constant/paper1_slip/Tet2_nz6/simtime_<T>/beta_<β>/`.
+`levelset_contact_squeeze.jl [--simtime=T] [--fixed] [--force]` rebuilds each case from the plate run's sim_params and
+writes `experiments/sim_data/levelset_contact_squeeze/Tet2_nz6/paper1_slip/simtime_<T>/beta_<β>/{levelset,comparison}_
+{update,fixed}` + `summary_<update|fixed>.csv`; per step: δh, δr, largest node distance, contact count, projection, each
+run's highest non-contact node minus the plate ("clearance"). Step 1's folders were renamed `levelset_fixed`,
+`comparison_fixed`. The stopped 5 s plate runs (β 0.01, 10) are in ~/to_delete.
+- 20 s, fixed and update (identical: no node joins): B vs A δh ≤ 5.9e-11, δr ≤ 6.4e-9 (β 0.01), node distance ≤ 2.8e-9 mm;
+  h(20 s) 31.2-31.8 mm (78-79 %); closest non-contact node 1.39 (β 1000) … 1.82 mm (β 0.01) below the plate: low slip
+  bulges toward the plate. β 100 vs TFEM at 5 s with dt 0.1: δh 3.44e-4 (4.28e-4 at dt 2.5e-3: part of the TFEM gap is
+  time error and partly cancels), δr 6.25e-4, A = B to 9 digits.
+- 60 s (β 500, 1000): plate and fixed set agree (≤ 2.4e-9 mm) and let nodes THROUGH the plate: first at 56.9 s
+  (β 500, h 23.18) and 54.9 s (β 1000, h 23.44); +0.107 / +0.181 mm at 60 s. The update run STOPS at β 500 step 429
+  (42.9 s): `_check_folds` "element 1375 folded … check point 3". The plate and fixed runs invert there at the same step,
+  element and point (fold_scan, 14-point check); β 1000 from 41.0 s. Element 1375 is the rim tet (three corners on the
+  top face, the fourth at r 29.5 on the bulge below); point 3 = corner node 8 (r 27.2, on the top face). Through 60 s
+  every inversion is at nodes (47 points / 35 elements β 500, 61 / 39 β 1000), NONE at the 4 quadrature points: by the
+  owner's definition no fold. The probe's check (10 nodes + 4 Gauss points) is stricter than "fold" and stops the run
+  ~12-14 s before any node reaches the plate. Decision for the owner: check quadrature points only (node-only
+  inversions counted), or a finer mesh at the rim.
