@@ -420,12 +420,49 @@ const PR = smearFEM
             det0 .*= sgn'
             # the structured cylinder has elements with det J < 0 along one edge: skipped, not folds
             @test any(<(0), det0)
-            @test PR._check_folds(X, IEN, axes(IEN, 2), grads, det0, sgn, 1) === nothing
+            @test PR._fold_check_nodes(:Hex, 2) == 27
+            @test PR._check_folds(X, IEN, axes(IEN, 2), grads, det0, sgn, 1, 27) == 0
             e = 1
             nodes = IEN[:, e]
             c = sum(X[3, nodes]) / length(nodes)
             X[3, nodes] .= 2c .- X[3, nodes]                           # the element turned inside out
-            @test_throws ErrorException PR._check_folds(X, IEN, [e], grads, det0, sgn, 1)
+            @test_throws ErrorException PR._check_folds(X, IEN, [e], grads, det0, sgn, 1, 27)
+            Xn = copy(model.mesh_x.NodeList)                           # a valid mesh with one NaN node
+            Xn[1, nodes[1]] = NaN
+            @test_throws ErrorException PR._check_folds(Xn, IEN, [e], grads, det0, sgn, 1, 27)
+        end
+
+        @testset "fold check: a Tet10 inverted at a corner only is counted, not a fold" begin
+            model, _ = def_problem(Cylinder(r, h), 6, η, :Tet, 2, 3, :Tet, 1, 1, :Tet, 2, β, fill(-1.0, 1),
+                                   "velocity", "constant", dt, dt; GMESH_MESH=true)
+            X = copy(model.mesh_x.NodeList)
+            IEN = model.mesh_x.IEN
+            grads = PR._fold_check_gradients(:Tet, 2)
+            n_nodes = PR._fold_check_nodes(:Tet, 2)
+            @test (length(grads), n_nodes) == (14, 10)
+            det0 = zeros(length(grads), size(IEN, 2))
+            for e in axes(IEN, 2)
+                PR._element_dets!(view(det0, :, e), X, IEN, e, grads)
+            end
+            sgn = vec(sign.(sum(det0, dims=1)))
+            det0 .*= sgn'
+            # an edge a-b with its mid-node m at the midpoint, found by position (no assumption on the
+            # Tet10 node order; curved boundary edges are skipped)
+            mid(e, a, b) = findfirst(k -> isapprox(X[:, k], (X[:, a] + X[:, b]) / 2; atol=1e-9), IEN[5:10, e])
+            e = findfirst(e -> mid(e, IEN[1, e], IEN[2, e]) !== nothing, axes(IEN, 2))
+            a, b = IEN[1, e], IEN[2, e]
+            m = IEN[4 + mid(e, a, b), e]
+            @test PR._check_folds(X, IEN, [e], grads, det0, sgn, 1, n_nodes) == 0
+            # past the quarter point det J changes sign at corner a, the quadrature points stay valid
+            X[:, m] = X[:, a] + 0.2 * (X[:, b] - X[:, a])
+            d = PR._element_dets!(zeros(length(grads)), X, IEN, e, grads) .* sgn[e]
+            @test any(<=(0), d[1:n_nodes]) && all(>(0), d[(n_nodes + 1):end])
+            @test PR._check_folds(X, IEN, [e], grads, det0, sgn, 1, n_nodes) == 1
+            # the whole element inside out is a fold
+            nodes = IEN[:, e]
+            c = sum(X[3, nodes]) / length(nodes)
+            X[3, nodes] .= 2c .- X[3, nodes]
+            @test_throws ErrorException PR._check_folds(X, IEN, [e], grads, det0, sgn, 1, n_nodes)
         end
 
         @testset "Gmsh Tet cylinder: side faces in the contact pool" begin

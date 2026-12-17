@@ -418,7 +418,8 @@ function _update_contact!(sys::ProbeSystem, X::Matrix{Float64}, probe::AbstractP
 end
 
 # Gradients of the geometry's shape functions at the points where det J is checked for a change of
-# sign: the nodes (edge midpoints included), and the Gauss points of a Hex.
+# sign: the nodes (edge midpoints included) first, then the quadrature points (`_fold_check_nodes` of them
+# are nodes).
 function _fold_check_gradients(shape::Symbol, order::Int)
     if shape == :Tet
         return order == 2 ? _tet2_jacobian_gradients() : [basis_function(0.25, 0.25, 0.25, 0.25, :Tet, 1)[2]]
@@ -432,6 +433,11 @@ function _fold_check_gradients(shape::Symbol, order::Int)
     throw(ArgumentError("no fold check for $shape elements"))
 end
 
+# How many of `_fold_check_gradients`' points are nodes; the rest are quadrature points (a P1 tet's
+# one point, its centroid, counts as a quadrature point).
+_fold_check_nodes(shape::Symbol, order::Int) =
+    shape == :Tet ? (order == 2 ? 10 : 0) : (order == 2 ? 27 : 8)
+
 # det J of element e at each check point (one column of `out` per element).
 function _element_dets!(out::AbstractVector{Float64}, X::Matrix{Float64}, IEN::Matrix{Int}, e::Int, grads)
     for (p, ΔN) in enumerate(grads)
@@ -444,22 +450,33 @@ function _element_dets!(out::AbstractVector{Float64}, X::Matrix{Float64}, IEN::M
     return out
 end
 
-# Fold check of the elements touching the contact: a check point where det J had the element's sign
-# at the start (`det0`, multiplied by that sign) must keep it. Points already of the wrong sign at the
-# start are skipped: the structured cylinder's Hex27 elements at the core's corners have det J < 0
-# along one edge of nodes (-0.09 of their largest value), and such a point turning positive is no fold.
+# Fold check of the elements touching the contact. A fold (owner, 2026-12-15: what breaks the solve) is
+# det J changing sign at a quadrature point (`grads[n_nodes+1:end]`) or a node that is not finite: an
+# error. A sign change at a node only (a corner or mid-edge point) is counted, not an error: the
+# quadrature still sees a valid element, and these are what a remesh would act on. A point is compared
+# with its sign at the start (`det0`, multiplied by the element's sign `sgn`); points already of the
+# wrong sign at the start are skipped: the structured cylinder's Hex27 elements at the core's corners
+# have det J < 0 along one edge of nodes (-0.09 of their largest value). Returns the number of elements
+# inverted at a node only.
 function _check_folds(X::Matrix{Float64}, IEN::Matrix{Int}, elems, grads, det0::Matrix{Float64},
-                      sgn::Vector{Float64}, it::Int)
+                      sgn::Vector{Float64}, it::Int, n_nodes::Int)
     d = zeros(length(grads))
+    inverted = 0
     for e in elems
+        all(isfinite, view(X, :, view(IEN, :, e))) ||
+            throw(ErrorException("element $e has a node that is not finite at step $it"))
         _element_dets!(d, X, IEN, e, grads)
+        at_node = false
         for p in eachindex(d)
-            det0[p, e] > 0 && sgn[e] * d[p] <= 0 &&
-                throw(ErrorException("element $e folded at step $it (det J at its check point $p changed " *
-                                     "sign) next to the contact: reduce dt or refine the mesh"))
+            det0[p, e] > 0 && sgn[e] * d[p] <= 0 || continue
+            p > n_nodes && throw(ErrorException("element $e folded at step $it (det J at its quadrature " *
+                                                "point $(p - n_nodes) changed sign) next to the contact: " *
+                                                "reduce dt or refine the mesh"))
+            at_node = true
         end
+        inverted += at_node
     end
-    return nothing
+    return inverted
 end
 
 """
@@ -485,8 +502,9 @@ step every boundary node that entered the probe (φ_p < 0: the top, the sides; n
 the set, and every node of the set moves to its closest point on the probe surface, which also
 removes the outward drift of sliding nodes. The set only grows: contact is bilateral (λ > 0 is a
 tension that holds the material on the probe). A node joins one step after it entered, so keep
-dt·|u_p| small against the element size; elements touching the contact are checked for folds
-(det J at their nodes) after each projection, and a fold is an error. A node inside the probe at
+dt·|u_p| small against the element size; elements touching the contact are checked after each
+projection: a fold (det J changing sign at a quadrature point, or a node that is not finite) is an
+error, an element inverted at a node only is counted (`node_inversions`). A node inside the probe at
 the start, or a table or interior node inside it later, is an error. Fit a flat-topped mesh to a
 curved probe first with `indent_mesh!`. Without `contact_update` the start set stays (no
 projection).
@@ -526,6 +544,9 @@ A named tuple:
 - `contact_history::Vector{Vector{Int}}`: The contact nodes of each step's solve (global numbers,
   sorted), the order of that step's λ.
 - `projection::Vector{Float64}`: Largest move of a node onto the probe surface after each step (mm).
+- `node_inversions::Vector{Int}`: Elements touching the contact that are inside out at a node only (a
+  corner or an edge midpoint; their quadrature points still valid) after each step; 0 without
+  `contact_update`. Candidates for remeshing, not folds.
 - `resistance::Vector{Matrix{Float64}}`: C per step.
 - `contact_nodes::Vector{Int}`: The contact set after the last step (the start of a next run).
 - `faces::Vector{Int}`: The top faces in contact after the last step (columns of
@@ -575,6 +596,7 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
         sys = _probe_system(mdl, scene, candidates, in_start[candidates])
         mesh_x = mdl.mesh_x
         fold_grads = _fold_check_gradients(mesh_x.volume_element_shape, mesh_x.basis_order)
+        fold_nodes = _fold_check_nodes(mesh_x.volume_element_shape, mesh_x.basis_order)
         IEN_x::Matrix{Int} = mesh_x.IEN
         det0 = zeros(length(fold_grads), size(IEN_x, 2))
         for e in axes(IEN_x, 2)
@@ -618,6 +640,7 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
     contact_pressure = Vector{Float64}[]
     contact_history = Vector{Int}[]
     projection = zeros(len_t)
+    node_inversions = zeros(Int, len_t)
     resistance = Matrix{Float64}[]
     volume = [mesh_volume(mdl, cache)]
     prange = (sys.nf + 1):(sys.nf + sys.np)
@@ -703,7 +726,7 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
             for k in findall(sys.active)
                 union!(touched, elems_of[k])
             end
-            _check_folds(X, IEN_x, touched, fold_grads, det0, fold_sgn, it)
+            node_inversions[it] = _check_folds(X, IEN_x, touched, fold_grads, det0, fold_sgn, it, fold_nodes)
         end
         mdl.mesh_x.NodeList = X
         probe_position[:, it + 1] = x_p
@@ -721,7 +744,7 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
         isempty(scene.β_top) && (sensitivity = _tie_slips(sensitivity))
     end
     return (; pos3D, velocity, pressure, probe_position, probe_velocity, force, moment, contact_pressure,
-            contact_history, projection, resistance, contact_nodes=sys.cnodes[sys.active],
+            contact_history, projection, node_inversions, resistance, contact_nodes=sys.cnodes[sys.active],
             faces=[f for f in sys.faces if f <= sys.ntop], volume, sensitivity)
 end
 
