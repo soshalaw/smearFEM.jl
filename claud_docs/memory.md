@@ -4030,3 +4030,9 @@ contact (structured MeshgridCylinder has no IEN_sides, so they carry the normal 
   the plate to 1.9e-10 over all 50 steps, inverted element included.
 - So: Lagrangian mesh limit of the scenario (rollover at the rim), not a contact-set bug. Needs a smaller tangential
   force, a shorter run, or remeshing; not decided (owner).
+- Owner: "Smaller sideways force". compare.jl takes TSCALE (sideways rows x, y = TSCALE × c; vertical stays paper 1's
+  -F_ext(β)). TSCALE 0.5, ne 16 structured (side faces), contact update on, sensitivities on, 50 steps: all six β
+  run through, no fold, no side node joins (1089 = top nodes). Probe vs plate: positions ≤ 2.5e-10 (≤ 2.1e-8 mm),
+  velocity ≤ 9.1e-11, force ≤ 1.9e-12, dX/dη ≤ 6.5e-8, dX/dβ ≤ 5.1e-8. Travel x = y ≈ -6.3 … -8.2 mm, z ≈ -2.8 mm
+  (β ≥ 10); β 0.01 slides 2059 mm (almost free slip: nothing resists the sideways force). 180-300 s plate, 240-350 s
+  probe. Results: /home/user/flat_probe_vs_plate/ne16_t05.csv.
