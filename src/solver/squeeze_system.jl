@@ -495,7 +495,8 @@ const SENS_TOL = 1e-8
     _lagged_solve!(sys::SqueezeSystem, z, rhs_z, w=nothing, rhs_w! =nothing; max_rounds=10)
 
 Solve `sys.K z = rhs_z` to relative residual STATE_TOL and, when `w` is given, `sys.K w = r`
-to SENS_TOL, where `rhs_w!(r, z)` builds r from z — it is rebuilt whenever z changes. Both
+to SENS_TOL (or each to a componentwise backward error at round-off, `_backward_error`), where
+`rhs_w!(r, z)` builds r from z — it is rebuilt whenever z changes. Both
 are found by iterative refinement against the factorization of an earlier geometry, starting
 from the values in `z` and `w`: the mesh moves little per step, so a stale factorization
 converges in a few cheap triangular solves. When the factorization has been found stale
@@ -525,8 +526,10 @@ function _lagged_solve!(sys::SqueezeSystem, z::Vector{Float64}, rhs_z::Vector{Fl
     rounds, ρ, refactored = 0, 0.0, false
     while true
         r_z, r_w = norm(res_z), w === nothing ? 0.0 : norm(res_w)
-        todo_z = r_z > STATE_TOL * norm(rhs_z)
-        todo_w = w !== nothing && r_w > SENS_TOL * norm(rhs_w)
+        # converged: the residual is below tolerance, or the solve is backward stable to round-off
+        todo_z = r_z > STATE_TOL * norm(rhs_z) && _backward_error(sys.K, rhs_z, z, res_z) > _ROUNDOFF
+        todo_w = w !== nothing && r_w > SENS_TOL * norm(rhs_w) &&
+                 _backward_error(sys.K, rhs_w, w, res_w) > _ROUNDOFF
         (todo_z || todo_w) || break
         rounds > 2max_rounds && error("lagged solve did not converge: relative residuals $(r_z / norm(rhs_z)), $(r_w / norm(rhs_w))")
         rounds > 0 && _stale(sys.lu, ρ) && (sys.stale = true)

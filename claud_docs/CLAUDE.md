@@ -29,6 +29,11 @@ tangentially; bit-identical outputs). `simulate` returns a 10th output `plate` (
 β_top set, sensitivities `[η, β_top, β]`. Formulation: the owner's notes pp. 14–18 as corrected
 (slip-traction plate rows, symmetric). Tests: `test/squeeze_system_test.jl` 140. The Hex2 surface
 quadrature (2×2 on 9 nodes) leaves the slip mass matrices singular: see memory.md 2026-12-14.
+**Shear near no-slip fixed (2026-12-17, ported from `features/probe_node_release`):** `_lagged_solve!` and the elastic
+`_refined_solve!` also stop when the componentwise backward error (`_backward_error` in elastic_system.jl, Oettli-Prager,
+each row's scale floored at eps × the largest) is ≤ 64 eps: at β 1e8 the residual stalls near 1e-8 ‖b‖ (K entries 2e11
+next to 6e2) and the lagged solve threw. Checked only when the residual test fails, so other runs are bit-identical.
+Shear runs go to β 1e12. Tests: squeeze_system 263, linear_elasticity 62.
 **Three-parameter fit (2026-12-15):** `fit_model`/`estimate_window`/`predict_window` take θ = [η, β] (slips tied:
 `_set_params!` empties `scene.β_top`) or θ = [η, β_top, β_b] (sets `β_top`, `β`); stats add "θ", "θList", "β_top"
 ("β" = bottom slip). Synthetic 3D side-node fits recover θ to ~1e-8 noise-free (gn, lm; shear and squeeze). With 0.05 mm

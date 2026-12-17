@@ -3799,3 +3799,9 @@ Figures for every paper-1 experiment (same night, owner: "Need plots for all run
 Heights recomputed as paper 1 (scratch `p1_heights2.jl`) reproduce paper 1's saved est_h/pred_h to ≤ 8e-9 mm for all 18 multi-window runs.
 D.II/D.III not replicable: the 4TU appendices zip has only Carreau/2 surface nodes + sim_params, no contours, nothing for Carreau/3.
 Class A β_gt is 0.01, 10, 50, 100, 500, 1000 (cases I–VI); the rendered table in the replication report had them shifted, fixed.
+
+## 2026-12-17 (late night) — round-off stop ported to features/force_controlled_shear
+- Owner: "Port to shear branch". Cherry-picked bef34ad's code and test (squeeze `_lagged_solve!` + testset "shear near
+  no-slip (β 1e8)"), with `_backward_error`/`_ROUNDOFF` moved to elastic_system.jl with the row floor (eps × max row scale)
+  and the elastic `_refined_solve!` stop, as on features/probe_node_release ee4064a. No probe code on this branch.
+- Tests: squeeze_system 263, linear_elasticity 62, volume_correspondences 11.

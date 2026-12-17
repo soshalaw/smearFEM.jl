@@ -307,13 +307,42 @@ function _refactor!(sys::ElasticSystem)
     return sys
 end
 
+# Componentwise backward error max_i |r_i| / (|K||x| + |b|)_i (Oettli-Prager) of x for K x = b,
+# r = b - K x, K symmetric in pattern and value (column j is read as row j). A slip coefficient
+# far above η/h puts entries ~β·area next to entries ~η·h in K (2e11 against 6e2 at β 1e8): the
+# residual of a backward-stable solve then stays near 1e-8 ‖b‖ and no refinement lowers it,
+# while the backward error is at round-off, the best the data allow. Rows whose scale is below
+# eps times the largest are measured against that floor: a row that pins a zero unknown has
+# (|K||x| + |b|)_i of the residual's own size, and would read 1 at round-off.
+function _backward_error(K::SparseMatrixCSC, rhs::AbstractVector, x::AbstractVector, res::AbstractVector)
+    cp, rv, nz = K.colptr, K.rowval, K.nzval
+    n = size(K, 2)
+    s = Vector{Float64}(undef, n)
+    @inbounds for j in 1:n
+        t = abs(rhs[j])
+        for k in cp[j]:(cp[j+1] - 1)
+            t += abs(nz[k]) * abs(x[rv[k]])
+        end
+        s[j] = t
+    end
+    lo = eps() * maximum(s; init=0.0)
+    ω = 0.0
+    @inbounds for j in 1:n
+        d = max(s[j], lo)
+        d > 0 && (ω = max(ω, abs(res[j]) / d))
+    end
+    return ω
+end
+const _ROUNDOFF = 64 * eps()
+
 """
     _refined_solve!(sys::ElasticSystem, x, rhs; tol, max_rounds=10) -> rounds
 
-Solve `sys.K x = rhs` to relative residual `tol` by iterative refinement against the current
-factorization, which may belong to an earlier geometry, starting from the value in `x`: the
-mesh moves little per step, so a stale factorization still converges in a few cheap triangular
-solves. Refactorizes when the factorization has been found stale (`_stale`, `_refactor_now`).
+Solve `sys.K x = rhs` to relative residual `tol`, or to a componentwise backward error at round-off
+(`_backward_error`), by iterative refinement against the current factorization, which may belong to
+an earlier geometry, starting from the value in `x`: the mesh moves little per step, so a stale
+factorization still converges in a few cheap triangular solves. Refactorizes when the factorization
+has been found stale (`_stale`, `_refactor_now`).
 Returns the number of refinement rounds.
 """
 function _refined_solve!(sys::ElasticSystem, x::Vector{Float64}, rhs::Vector{Float64};
@@ -328,7 +357,7 @@ function _refined_solve!(sys::ElasticSystem, x::Vector{Float64}, rhs::Vector{Flo
     _residual!(res, sys, rhs, x)
     r = norm(res)
     rounds, ρ, refactored = 0, 0.0, false
-    while r > tol * nb
+    while r > tol * nb && _backward_error(sys.K, rhs, x, res) > _ROUNDOFF
         rounds > 2max_rounds && error("refined solve did not converge: relative residual $(r / nb)")
         if !refactored && rounds > 0 && (rounds == max_rounds || _refactor_now(sys.lu, ρ, rounds))
             _refactor!(sys)

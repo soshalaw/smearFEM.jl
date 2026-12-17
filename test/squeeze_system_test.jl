@@ -502,5 +502,19 @@ const SQ = smearFEM
                 @test all(rel(gβ(X.grad[k]), A.grad[k][:, :, 2]) <= tol for k in eachindex(A.grad))
             end
         end
+
+        @testset "shear near no-slip (β 1e8): solves to round-off" begin
+            # entries β·area ~ 2e11 next to η·h ~ 6e2: the residual stalls near 1e-8 ‖b‖ (it threw
+            # "lagged solve did not converge"); the backward error is at round-off
+            Ut = map((1e7, 1e8)) do βv
+                m, s = def_problem(Cylinder(25.0, 40.0), 4, 100.0, :Tet, 2, 3, :Tet, 1, 1, :Tet, 2, βv,
+                                   repeat([-9518.61, 3000.0, 0.0], 1, 2), "force", "constant", 0.2, 0.1;
+                                   GMESH_MESH=true)
+                o = simulate(m, s, Conditions(); sensitivities=true)
+                @test all(isfinite, o[7][end])
+                o[10][:, end]
+            end
+            @test norm(Ut[2] - Ut[1]) <= 1e-5 * norm(Ut[1])      # slip length η/β → 0: no-slip limit
+        end
     end
 end
