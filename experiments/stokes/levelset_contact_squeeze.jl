@@ -7,6 +7,7 @@
 #   julia -O3 --threads=auto --project experiments/stokes/single_simulation.jl paper1_slip [T]
 #   julia -O3 --threads=auto --project experiments/stokes/levelset_contact_squeeze.jl [--simtime=T] [--fixed] [--force]
 #   julia ... -e 'include("experiments/stokes/levelset_contact_squeeze.jl"); contact_gifs(; sim_time=60.0)'
+#   julia ... -e 'include("experiments/stokes/levelset_contact_squeeze.jl"); contact_vtks(; sim_time=60.0)'
 
 using smearFEM
 using Plots
@@ -14,6 +15,7 @@ using DelimitedFiles
 using Statistics
 using Printf
 using Dierckx
+using WriteVTK
 
 # get_r, get_r_curves (that file runs nothing when included)
 include(joinpath(@__DIR__, "..", "convergence_analysis", "forward_convergence.jl"))
@@ -361,6 +363,55 @@ function contact_gifs(; shape=:Tet, nz=6, sim_time=60.0, duration=10.0)
         model, scene, _ = case_from_plate(joinpath(proot, c); shape, nz)
         @info "GIF of $c"
         contact_gif(model, run, joinpath(oroot, c, "comparison_update", "contact.gif"); dt=scene.t_steps, duration)
+    end
+end
+
+"""
+    contact_vtk(model, levelset_dir; dt) -> String
+
+ParaView series `data/vtkFiles/contact.pvd` of a level-set run: the boundary nodes (side and top) at
+every step, as points with `in_contact` (1/0), `joined` (1 for nodes that joined after the start),
+`joined_after_step` (-1: never in contact) and `t_s`. Its time axis is the step number, as the run's
+velocity, pressure and geometry series, so ParaView shows them together.
+"""
+function contact_vtk(model, levelset_dir; dt)
+    files = _node_files(levelset_dir)
+    data = joinpath(levelset_dir, "data")
+    joined_after = Int.(_read(joinpath(data, "contact_joined_after.csv")))
+    nodes = sort(union(model.mesh_x.side_nodes, vec(model.mesh_x.IEN_top)))
+    step_of = Dict(joined_after[r, 1] => joined_after[r, 2] for r in axes(joined_after, 1))
+    after = [get(step_of, k, -1) for k in nodes]
+    joined = Int.(after .> 0)
+    cells = [MeshCell(VTKCellTypes.VTK_VERTEX, [j]) for j in eachindex(nodes)]
+    dir = mkpath(joinpath(data, "vtkFiles"))
+    pvd_file = joinpath(dir, "contact")
+    paraview_collection(pvd_file) do pvd
+        for (i, f) in enumerate(files)
+            X = _read(f)
+            vtk_grid(joinpath(dir, "contact_$i"), X[:, nodes], cells) do vtk
+                vtk["in_contact"] = Int.(0 .<= after .< i)   # entry i is the geometry after step i - 1
+                vtk["joined"] = joined
+                vtk["joined_after_step"] = after
+                vtk["t_s", VTKFieldData()] = (i - 1) * dt
+                pvd[i - 1] = vtk
+            end
+        end
+    end
+    return pvd_file * ".pvd"
+end
+
+"""
+    contact_vtks(; shape=:Tet, nz=6, sim_time=60.0)
+
+`contact_vtk` of every growing-set run of `main`'s cases.
+"""
+function contact_vtks(; shape=:Tet, nz=6, sim_time=60.0)
+    proot, oroot = plate_root(shape, nz, sim_time), out_root(shape, nz, sim_time)
+    for c in filter(d -> startswith(d, "beta_"), readdir(oroot))
+        run = joinpath(oroot, c, "levelset_update")
+        isdir(run) || continue
+        model, scene, _ = case_from_plate(joinpath(proot, c); shape, nz)
+        @info "contact.pvd of $c: " * contact_vtk(model, run; dt=scene.t_steps)
     end
 end
 
