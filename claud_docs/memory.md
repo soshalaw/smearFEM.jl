@@ -3874,3 +3874,27 @@ different branch features/probe"; then "Convert all docs to ADT notation and the
   sphere 2 mm into the wall: 1 → 6 nodes, M = 0; force control from one touching node refused (C singular).
 - Volume: R 16.7 −1.14e-2 % with the update vs −8.0e-4 % without; ellipsoid −1.10e-2 % vs −5.5e-3 %.
 - Scripts: scratch contact/ (smoke.jl, fd_entry.jl, saw.jl, saw2.jl, side.jl, fold186.jl, startdet.jl).
+
+## 2026-12-17 (later) — signs of the contact multipliers λ (owner: "check the lambda signs", "be critical … if this is the real cause")
+
+- Hex27 runs (sphere R 50/R 16.7 with rings joining, ellipsoid sliding, sideways force, flat): no tensile λ in any step.
+  Tet10 runs (Gmsh ne 6): λ > 0 at 12–15 % of contact node-steps, ALL at face vertex nodes (never mid-nodes), every step,
+  the same nodes: flat probe up to 0.1× median |λ| (0.8 % of the force), sphere R 50 up to 0.6–0.7×.
+- First explanation (3-point edge-midpoint surface rule: vertex shape functions vanish at all its points, so the slip
+  mass has zero vertex rows) was WRONG as the cause. Checks (scratch lamsign/cause.jl, where.jl): (1) an exact 6-point
+  (Dunavant degree 4) surface rule leaves them (flat 364–400 node-steps vs 370–390; sphere 70–110 vs 85–110); (2) at
+  β_c = β_b = 1 (slip negligible) they are there too (370); (3) slip acts only through β P̂ M P̂, tangential, so it
+  adds nothing to the normal reaction. Cause: λ_k is a consistent NODAL force, and on a 6-node triangle a smooth pressure
+  gives the vertex nodes ∫p N_vertex = (A/180)(6p₁ − p₂ − p₃ − 4p_m23) per face, exactly 0 for uniform p (∫N_vertex = 0
+  exactly; the 3-point rule gets this right), either sign otherwise. 9-node quads have ∫N_corner = A/36 > 0, hence no
+  tensile λ on Hex. (Known for contact with quadratic tets in general; Abaqus' C3D10M exists for it — background
+  knowledge, not checked here.)
+- Recovered pressure p = M⁻¹λ with an exactly integrated face mass (6-point rule, computed outside the solver):
+  flat probe compressive at every node in every step (0 of 2690). Sphere R 50 (footprint ~2 elements across, 14 of 71
+  contact nodes in no full face): tensile at 4–9 outer nodes (ρ/ρmax 0.54–0.80) up to +5× median, the SAME nodes with
+  a straight push and with sliding → a recovery artefact where the contact edge cuts faces, not trailing-edge
+  separation.
+- Consequences: a release rule must not use raw λ_k on Tet meshes; M⁻¹λ fixes the sign where whole faces are in
+  contact but not at a contact edge resolved by few elements. The rank-deficient slip mass (Tet vertex rows zero; Hex
+  2×2 on 9 nodes) is a separate, real defect of the slip term; it changes the solution somewhat at high β (tensile
+  count 390 → 310 at β 1e4) and its effect on results is unmeasured.
