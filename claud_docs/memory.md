@@ -4428,3 +4428,5 @@ Forward-model remesh = the separate plan the owner asked for on 2026-12-15; not 
   frames; contact_nodes points per entry = the csv column; last title 39 / 269 = last row.
 - `probe_render.py` needs a recent VTK: pip/apt vtk 9.1 fails to parse some WriteVTK raw-appended .vtu files
   ("not well-formed"), so run it with `/opt/ParaView/bin/pvpython probe_render.py ...` (vtk 9.3).
+- Review fixes 2026-12-18: `contact_vtks` passes `pos3D[1:end-1]` (was n+1 entries); `with_slip` (probe_meshes.jl) puts `DEFAULT_SLIP` back after `stress_main`'s slip/fd cases; `move_to_trash` refuses `home` and a trash inside the path;
+  WriteVTK cannot write an empty array, so a step without contact nodes/faces has no `joined` field and `contact_surface_view.py` tolerates that.
