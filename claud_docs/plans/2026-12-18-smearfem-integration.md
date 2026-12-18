@@ -6,7 +6,7 @@ Rev 2 (2026-12-18): the Level 1 review's 11 findings, each checked against the c
 
 **Goal:** One smearFEM line that holds all current work (level-set probe contact, occlusion fill, and whichever of
 step-cost and contact release the owner picks), with the code duplicated between those branches merged into single
-helpers, all tests passing, and the old branches kept as tags.
+helpers, all tests passing; the old branches stay as they are.
 
 **Architecture:** Merge branch by branch into a new integration branch, each merge gated by the test suite and by
 reference runs that must stay bit-identical where the merged branch should not change results. Then remove the
@@ -29,7 +29,7 @@ branch sweep below (section "What the sweep found"). Owner decisions that bind t
 - step-cost: "nothing lands on features/volume_update before approval" (owner).
 - No file deletion: anything leaving the repo is moved to `~/to_delete/<original path>` and the move committed.
 - No attribution lines in commit messages. `claud_docs/` is tracked here: commit and push note updates.
-- Never delete a branch without the owner's explicit go; tags keep every tip reachable.
+- Old branches stay untouched (D6): no tags, no deletion; merges never move an existing branch's tip.
 - Tests in Claude's sandbox: `JULIA_DEPOT_PATH="$TMPDIR/depot:$HOME/.julia:" julia --project -e 'using Pkg; Pkg.test()'`.
 
 ## What the sweep found (2026-12-18, `features/level_set_contact` = 598b060)
@@ -47,7 +47,7 @@ appear in level_set_contact's history; the 2026-05-04 squash merge `0ab31f9` hid
 | gpu_optimization | GPU assembly/solver files never in LSC (`gpu_solver.jl`, `gpu_assembly.jl`, `assembly_router.jl`, …) | 22 | pre-squash, unmerged direction |
 | IGA, IGA_2, IGA_Clemens, model_optimization, dev, init_optimization | `GradDescent.jl`, `NewtonOptimizer.jl`; the rest moved/renamed (`src/visualization` → `src/io`) | 13–19 | pre-squash |
 | gmsh_intergration, bep-mink, stokes_model, force_measurements, vectorFEM*, *isoparam*, fem_higher_basis_func | superseded (renamed files, older versions) | many | pre-squash |
-| linear_elasticity, backup-before-reword, archive/dead_code | stripped branch / backup of occlusion-fill / archive by design | – | keep as tags |
+| linear_elasticity, backup-before-reword, archive/dead_code | stripped branch / backup of occlusion-fill / archive by design | – | leave as is |
 
 Duplication across the active branches (what one integrated code base should hold once):
 
@@ -62,21 +62,19 @@ Duplication across the active branches (what one integrated code base should hol
 
 ## Decisions for the owner (defaults in **bold**, used below unless the owner says otherwise)
 
-- **D1 Target:** **new branch `features/integration` (worktree `.worktrees/integration`) from LSC, then fast-forward
-  `features/volume_update` to it** | merge straight into volume_update | into main.
+- **D1 Target: decided (owner, 2026-12-18): new branch `features/integration` (worktree `.worktrees/integration`)
+  from LSC, then fast-forward `features/volume_update` to it.**
 - **D2 occlusion-fill:** **merge now; its open choices stay options with today's defaults** | wait for its decisions.
   Its worktree WIP (staged edits to elastic_system.jl, volume_update.jl and runtests.jl, the stiffening test deleted,
   unstaged volume_fill.jl and 2 experiment edits, untracked `plans/2026-12-15-safe-move.md` and inversion_effect.jl): **owner commits or
   parks it first; integration takes the committed tip** | integration commits it as is.
-- **D3 step-cost:** include in this round (re-validated) | **separate follow-up: rebase it onto the integrated line
-  and review it on its own** (it predates exact sensitivities, shear and the round-off stop).
+- **D3 step-cost: decided (owner, 2026-12-18): separate follow-up, rebased onto the integrated line.**
 - **D4 probe_node_release: decided (owner, 2026-12-18): merge all, release off by default.**
 - **D5 Probe model + fold check unification:** target approved (owner, 2026-12-18: "the state after D5 looks
   good": one `AbstractProbe` interface incl. `SampledProbe(points, normals)` for solver and fill; the owner's fold
-  rule in one function, within `safe_move!`). Timing: **separate plan after the merge** | inside this plan.
-- **D6 Old branches:** **tag `archive/<name>` and leave them** | tag and delete (needs an explicit go).
-  GPU solver and the two optimizers: **archive only** | port.
-- **D7 main:** **leave** (2026-10-14) | PR the integrated line into main.
+  rule in one function, within `safe_move!`). Timing decided (owner, 2026-12-18): separate plan after the merge.
+- **D6 Old branches: decided (owner, 2026-12-18): leave them as they are: no tags, no archiving, nothing deleted.**
+- **D7 main: decided (owner, 2026-12-18): leave it.**
 
 ## Review Focus
 
@@ -110,17 +108,15 @@ Duplication across the active branches (what one integrated code base should hol
 - [ ] **Step 1:** Commit the owner's uncommitted work on LSC (only with the owner's OK): `src/io/plotting.jl`
   (`_GIF_DPI`, moved below the `_TET_EDGES` comment it splits) as one commit; `levelset_contact_squeeze.jl` +
   `contact_surface_view.py` as a second. Push.
-- [ ] **Step 2:** Tag every branch tip locally: `git tag pre-integration-2026-12-18/<branch> <tip>` for all local
-  and origin branches.
-- [ ] **Step 3:** Baseline on this machine: `Pkg.test()` on LSC and on the committed occlusion-fill tip (its 4
+- [ ] **Step 2:** Baseline on this machine: `Pkg.test()` on LSC and on the committed occlusion-fill tip (its 4
   `NormalSearchCost` checks in fit_model_3d_test are recorded as failing there); record pass/fail per file in memory.md (known:
   Aqua stale deps, fit_model_3d on φ_s fields ×4; the 11 immersed-sphere and 4 mesh_observed failures were seen on
   the other machine only).
-- [ ] **Step 4:** Give `blob_stokes` (probe_meshes.jl) an `out_dir` keyword passed to `mesh_from_field` (default
+- [ ] **Step 3:** Give `blob_stokes` (probe_meshes.jl) an `out_dir` keyword passed to `mesh_from_field` (default
   `mktempdir()` as today); reference and A/B runs pin it to `$REF/meshes/<name>` (Gmsh meshes depend on the folder).
   Write the two scripts; run `reference_runs` on LSC → `$REF/lsc` and on the occlusion-fill tip → `$REF/of`; run it twice and
   `compare_reference` the two (must be exact: Pardiso with `iparm(34)` is bit-reproducible).
-- [ ] **Step 5:** Commit the scripts and the keyword.
+- [ ] **Step 4:** Commit the scripts and the keyword.
 
 ### Task 1: Integration branch
 
@@ -144,7 +140,7 @@ Duplication across the active branches (what one integrated code base should hol
   `@test_throws ArgumentError simulate_probe(model, scene, FlatProbe())`.
 - [ ] **Step 4:** Factor occlusion-fill's check into `_assert_topology_unchanged(mdl::Stokes)` (squeeze_system.jl)
   and call it at the top of `simulate_probe`; test passes.
-- [ ] **Step 5:** `Pkg.test()`: no failure beyond the union of the two baselines (Task 0 Step 3).
+- [ ] **Step 5:** `Pkg.test()`: no failure beyond the union of the two baselines (Task 0 Step 2).
   `compare_reference($REF/lsc, $REF/int)`: exact for every LSC case; fill case exact against `$REF/of`.
 - [ ] **Step 6:** Commit the merge (message lists the four resolutions).
 
@@ -270,9 +266,6 @@ height), `probe_view.py` and `probe_render.py` (red points from `contact_nodes.p
   with this plan; at most 3 fix rounds.
 - [ ] **Step 4:** With the owner's go: `git push origin features/integration:features/volume_update` (a
   fast-forward; refuse if not) and point the local branch there.
-- [ ] **Step 5:** D6: `git tag archive/<name> <tip>` for the pre-squash and merged branches; push the tags with
-  the owner's go. No branch deleted.
-
 ### Follow-ups (own plans, after this one)
 
 - step-cost rebased onto the integrated line (D3): squash its `fixup!` commits, resolve the `SqueezeSystem` field
