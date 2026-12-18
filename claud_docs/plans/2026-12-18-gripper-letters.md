@@ -27,7 +27,7 @@ driver.
 - Physical values (spec): cube 40 mm, η = 100, β_c = 100, β_b = 1; fingers 10 wide × 5 thick, z ∈ [−5, 60], edge
   radius 2; 0.5 mm per step, d ∈ {2, 4, 6}, finger gap ≥ 8 mm; plant elem 3 mm (field Δ 0.5), planner elem 4 mm
   (field Δ 1.0); raster 0.25 mm; IoU translation search ±4 mm; K = 12; stop at gain < 0.005 or 10 pinches; plant
-  remesh when node inversions > 0 or worst mean-ratio quality < 0.15.
+  remesh while deforming when an element at the contact is inverted at a node or its worst mean ratio < 0.15.
 - Forces in kg·mm/s². Results go to `/home/user/gripper_letters/`.
 - Run Julia as `julia -O3 --threads=auto --project ...`; tests as `julia --project -e 'include("test/<file>.jl")'`.
 
@@ -140,7 +140,7 @@ avoid region boundaries, where φ is not twice differentiable.)
     its value and `|Δz| > 1e-9` throws.
   - `simulate_probes(mdl::Stokes, scene::SqueezeFlow, probes::AbstractVector{<:AbstractProbe},
     x_ps::AbstractVector{<:AbstractVector}; probe_velocity::AbstractVector{<:AbstractMatrix}, table_contact=true,
-    on_fold=:error) -> NamedTuple` with `pos3D`, `velocity`, `pressure`, `probe_position` (3 × N × (n+1)),
+    on_fold=:error, stop_quality=0.0) -> NamedTuple` with `pos3D`, `velocity`, `pressure`, `probe_position` (3 × N × (n+1)),
     `probe_velocity` (3 × N × n), `force` (3 × N × n: each probe's force on the material, the sign of
     `simulate_probe`'s `force`), `contact_history` (per step: `Vector{Vector{Int}}`, one list per probe), `projection`,
     `node_inversions`, `volume`, `contact_nodes` (one list per probe), `steps_done::Int`, `folded::Bool`.
@@ -149,7 +149,10 @@ avoid region boundaries, where φ is not twice differentiable.)
     initial state). Per step: assemble, factorise, ONE solve `M0 z = G u` (u = all probe velocities stacked), no unit
     responses. Start set per probe = candidates with |φ|/|∇φ| ≤ tolL; an empty one → `ArgumentError`. `on_fold=:stop`:
     the step whose fold check throws (`ErrorException` containing "folded") is discarded and the run returns what it
-    has (`folded = true`); `:error` rethrows. No sensitivities.
+    has (`folded = true`); `:error` rethrows. `stop_quality > 0`: after each step's fold check, if any element next
+    to the contact has a node-only inversion or a worst mean ratio (14-point Tet10 measure, as `mesh_quality`) below
+    `stop_quality`, the step is KEPT and the run returns (`stopped = true`). Both flags in the output. No
+    sensitivities.
 
 - [ ] **Step 1: Write the failing tests** (testset "simulate_probes"):
   - one probe: `simulate_probes(model, scene, [sphere], [xs]; probe_velocity=[u], table_contact=false)` vs
@@ -219,7 +222,8 @@ avoid region boundaries, where φ is not twice differentiable.)
   - `run_pinch(mdl, g, a, centre; on_fold=:stop) -> Union{Nothing, NamedTuple}` with `res` (simulate_probes output),
     `xA`, `xB`, `d_done` (= steps_done × step), `action`. n_steps = round(d / step); velocities ±(step/dt) e.
     Throws `ErrorException("material within 1 mm of the finger top")` if any node z > zhi − 1 before or after the
-    run. It does not commit the shape (the caller does).
+    run. It does not commit the shape (the caller does). In this task it runs one `simulate_probes` call; Task 7 adds
+    the remesh loop.
   - `spike.jl` `main(; out)`: (a) centred pinch θ = 0, d = 6, plant mesh (elem 3, Δ 0.5); (b) corner-vs-face pinch
     θ = 153.43° (line from the corner (−20, 20) to the face midpoint (20, 0)), d = 4. Writes `spike.csv`: indentation
     per finger (δ = the body's volume-centroid shift along e: finger A indents d − δ, B d + δ), node_inversions max,
@@ -239,9 +243,8 @@ avoid region boundaries, where φ is not twice differentiable.)
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run, expect PASS.**
 - [ ] **Step 5: Run the spike** `julia -O3 --threads=auto --project experiments/stokes/gripper/spike.jl` →
-  `/home/user/gripper_letters/spike/spike.csv`. **Gate:** (a) reaches d = 6 without a fold. If not: try radius 2.5,
-  then 0.25 mm steps, then elem 2.5; if none works, stop and ask the owner. Record the asymmetry ratio of (b)
-  (corner indentation / face indentation) in the commit message.
+  `/home/user/gripper_letters/spike/spike.csv`. Record (with `stop_quality=0.15`, no remesh yet) the closing at which the trigger fires
+  and the asymmetry ratio of (b) (corner indentation / face indentation) in the commit message.
 - [ ] **Step 6: Commit** — `feat(gripper): finger placement, pinch runs and the spike`.
 
 ### Task 6: Outline, letter masks and the match
@@ -287,10 +290,17 @@ avoid region boundaries, where φ is not twice differentiable.)
     |distance| to the free surface's linear sub-triangles (4 per Tri6 of `IEN_sides`; the table plane is sealed by
     the mesher) for points in the band only (bin triangles in cells of μ + depth); sign from the inside flag.
   - `remesh(mdl, X; elem_size, Δ, η=mdl.η[1]) -> Stokes` (= `field_stokes(body_field(...)...)`).
+  - Remeshing while deforming (spec component 4): `run_pinch(mdl, g, a, centre; elem_size, Δ, stop_quality=0.15,
+    max_remesh=20)` loops: `simulate_probes(...; on_fold=:stop, stop_quality)` → if stopped or folded with closing
+    left: `commit_shape!`, `remesh`, back each finger off along ∓e until it just touches (bisection as
+    `place_fingers`), continue with the remaining distance (+ the back-off). Returns the concatenated frames, the final
+    model (`model`, possibly new), `remeshes::Int`, `d_done`. More than `max_remesh` → error.
 
 - [ ] **Step 1: Write the failing tests:** cube elem 5 → `remesh(m, X; elem_size=4.0, Δ=1.0)`: volume within 1 % of
   64000, shadow IoU ≥ 0.98 against the original's; after `run_pinch(..., PinchAction(0, 0, 4))` on elem 5:
-  remeshed volume within 1 % of the pinched mesh's, shadow IoU ≥ 0.97.
+  remeshed volume within 1 % of the pinched mesh's, shadow IoU ≥ 0.97. Remeshing while deforming: a pinch with
+  `stop_quality=0.9` (forces early stops) reaches `d_done == d`, `remeshes >= 1`, the final fingers' positions differ
+  from the start by d (within the back-off total), and the end shadow's IoU with the no-remesh run's is ≥ 0.95.
 - [ ] **Step 2: Run, expect FAIL.**  **Step 3: Implement.**  **Step 4: Run, expect PASS.**
 - [ ] **Step 5: Commit** — `feat(gripper): remesh a deformed body through its signed distance field`.
 
@@ -316,8 +326,8 @@ avoid region boundaries, where φ is not twice differentiable.)
     IoU and a log row per evaluated candidate (`θ, s, d, prescore, rank_pre, iou_pred, ok`).
   - `sculpt(letter; plant_elem=3.0, plant_Δ=0.5, planner_elem=4.0, max_pinches=10, min_gain=0.005, g=Gripper(),
     out) -> history` (Vector of per-pinch NamedTuples: action, predicted and achieved IoU, forces, res, the plant
-    model of that pinch). After each executed pinch `commit_shape!` on the plant; plant remesh when node
-    inversions > 0, worst mean ratio (`mesh_quality`) < 0.15, or after a fold.
+    model of that pinch). After each executed pinch the plant is `run_pinch`'s final model with `commit_shape!`
+    (remeshing happens inside `run_pinch`, for the plant and the planner's candidates alike).
 - [ ] **Step 1: Write the failing smoke test** (coarse: plant elem 5, planner elem 5, Δ 1): target = shadow of the
   coarse cube after `run_pinch(PinchAction(0, 0, 4))`; `best, log = plan_pinch(cube, X, target, Gripper(); K=6,
   planner_elem=5.0)`; `@test best.θ == 0 && abs(best.s) <= 4 && best.d == 4`; `@test maximum(r.iou_pred for r in log if r.ok) >= 0.95`.
