@@ -1,0 +1,2 @@
+# the references of test/write_scene_test.jl are compared byte for byte: no line-ending conversion
+test/data/write_scene/reference/* -text
