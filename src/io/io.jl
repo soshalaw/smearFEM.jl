@@ -521,11 +521,15 @@ end
     move_to_trash(path; trash=joinpath(homedir(), "to_delete"), home=homedir()) -> String
 
 Move `path` into `trash` instead of deleting it, keeping its path relative to `home` (a path outside
-`home` keeps its full path). An existing entry is never overwritten: a timestamp suffix is added.
+`home` keeps its full path; a file works as well as a folder). `ArgumentError` for `home` itself or a folder
+containing `trash`. An existing entry is never overwritten: a timestamp suffix is added.
 Returns the new location.
 """
 function move_to_trash(path::AbstractString; trash=joinpath(homedir(), "to_delete"), home=homedir())
-    full = abspath(path)
+    full = rstrip(abspath(path), '/')                 # "a/b/" and "a/b" are the same folder
+    full == rstrip(abspath(home), '/') && throw(ArgumentError("refusing to move the home folder $home"))
+    startswith(joinpath(abspath(trash), ""), joinpath(full, "")) &&
+        throw(ArgumentError("the trash folder $trash is inside $full"))
     rel = startswith(full, joinpath(home, "")) ? relpath(full, home) : lstrip(full, '/')
     target = joinpath(trash, rel)
     ispath(target) && (target *= "_" * Dates.format(Dates.now(), "yyyymmdd_HHMMSS_sss"))
