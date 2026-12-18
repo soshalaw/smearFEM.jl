@@ -37,10 +37,40 @@ function finger_corners(g::Gripper, θ, c)
                          for p in local_pts])
 end
 
-# Finger rectangle seen from above (closed polygon, x and y).
+# A finger's cross-section seen from above: the rectangle thickness × width with its vertical edges rounded
+# by g.radius (a circle for a cylindrical finger), `n` points per quarter arc, counter-clockwise, at centre c.
+function finger_section(g::Gripper, θ, c; n=8)
+    hx, hy, r = g.thickness / 2, g.width / 2, g.radius
+    pts = Tuple{Float64, Float64}[]
+    for (cx, cy, a0) in ((hx - r, hy - r, 0.0), (-(hx - r), hy - r, 90.0), (-(hx - r), -(hy - r), 180.0),
+                         (hx - r, -(hy - r), 270.0))
+        for t in range(a0, a0 + 90; length=n + 1)[1:n]   # the next arc starts where this one ends
+            push!(pts, (cx + r * cosd(t), cy + r * sind(t)))
+        end
+    end
+    cθ, sθ = cosd(θ), sind(θ)
+    return [c[1] + cθ * p[1] - sθ * p[2] for p in pts], [c[2] + sθ * p[1] + cθ * p[2] for p in pts]
+end
+
+# Finger outline seen from above (closed polygon, x and y).
 function finger_outline(g::Gripper, θ, c)
-    P = finger_corners(g, θ, c)
-    return P[1, [1, 2, 3, 4, 1]], P[2, [1, 2, 3, 4, 1]]
+    x, y = finger_section(g, θ, c)
+    return [x; x[1]], [y; y[1]]
+end
+
+# A finger as a prism of its rounded cross-section (points, cells): bottom and top polygons and side quads.
+function finger_prism(g::Gripper, θ, c, offset::Int)
+    x, y = finger_section(g, θ, c)
+    m = length(x)
+    hz = (g.zhi - g.zlo) / 2
+    P = hcat(vcat(x', y', fill(c[3] - hz, 1, m)), vcat(x', y', fill(c[3] + hz, 1, m)))
+    cells = [MeshCell(VTKCellTypes.VTK_POLYGON, offset .+ (m:-1:1)),
+             MeshCell(VTKCellTypes.VTK_POLYGON, offset .+ m .+ (1:m))]
+    for i in 1:m
+        j = i % m + 1
+        push!(cells, MeshCell(VTKCellTypes.VTK_QUAD, offset .+ [i, j, m + j, m + i]))
+    end
+    return P, cells
 end
 
 """
@@ -65,8 +95,9 @@ function write_letter_series(dir::AbstractString, history, g::Gripper)
                     v["pinch", VTKFieldData()] = f.pinch
                     gp[k - 1] = v
                 end
-                P = hcat(finger_corners(g, f.θ, f.xA), finger_corners(g, f.θ, f.xB))
-                fc = [MeshCell(VTKCellTypes.VTK_HEXAHEDRON, 1:8), MeshCell(VTKCellTypes.VTK_HEXAHEDRON, 9:16)]
+                PA, cA = finger_prism(g, f.θ, f.xA, 0)
+                PB, cB = finger_prism(g, f.θ, f.xB, size(PA, 2))
+                P, fc = hcat(PA, PB), vcat(cA, cB)
                 vtk_grid(joinpath(vtk, "fingers_$k"), P, fc) do v
                     v["finger", VTKCellData()] = [1, 2]
                     fp[k - 1] = v

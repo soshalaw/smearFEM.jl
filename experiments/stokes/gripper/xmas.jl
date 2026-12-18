@@ -125,5 +125,9 @@ if abspath(PROGRAM_FILE) == @__FILE__
     min_gain = length(ARGS) >= 6 ? parse(Float64, ARGS[6]) : 0.005
     s_step = length(ARGS) >= 7 ? parse(Float64, ARGS[7]) : 4.0
     ds = length(ARGS) >= 8 ? Tuple(parse.(Float64, split(ARGS[8], ','))) : (2.0, 4.0, 6.0)
-    main(; out, letters, K, eval_remesh, max_pinches, min_gain, cand=(; s_step, ds))
+    # optional: finger shape, "box" (10 × 5 mm, edges rounded 2 mm) or "cyl" (a cylinder of diameter 10 mm)
+    finger = length(ARGS) >= 9 ? ARGS[9] : "box"
+    finger in ("box", "cyl") || error("finger must be box or cyl, got $finger")
+    g = finger == "cyl" ? Gripper(thickness=10.0, radius=5.0) : Gripper()
+    main(; out, letters, K, eval_remesh, max_pinches, min_gain, cand=(; s_step, ds), g)
 end
