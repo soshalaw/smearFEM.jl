@@ -4417,3 +4417,5 @@ Forward-model remesh = the separate plan the owner asked for on 2026-12-15; not 
   PAPER1_SLIP), the old formula gave 9371.414999999999 (1 ulp), travel/drift change ≤ 7e-15.
 - Levelset smoke (1 s, old-format folder from the Task 4 script): reran, errors.csv identical to the old run.
 - Viewing the `ReadVTK` test file alone needs a project with ReadVTK (it is a test extra): `--project=<env with it>`.
+- Owner decision 2026-12-18: the `f_ext(β)` lookup stays; the 1-ulp change in stress/slip.csv at βc = 50 is accepted (the one exception to "A/B identical").
+- `move_to_trash(path)` (src/io/io.jl, exported, test/move_to_trash_test.jl) replaces `rm(dir; recursive=true)` on stale case folders in `run_levelset` and `probe_sizes.main`: moves to `~/to_delete/<path relative to ~>`, timestamp suffix if the target exists.
