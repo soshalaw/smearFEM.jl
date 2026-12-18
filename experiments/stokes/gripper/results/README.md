@@ -27,3 +27,10 @@ from z = −5 to 60 mm, unless a letter's README says cylinder (diameter 10 mm).
 | `S_box/` | 7 | 0.688 → 0.804 | box | as dash (for comparison with `S/`) |
 
 IoU end as in the combined figure (each run's plan.csv gives its own raster's value, equal to ~3e-3).
+
+## Figures
+
+- `xmas_3d.png`: the finished word in 3D, each letter with its own fingers (`../xmas_render.py`).
+- `xmas_topview.png`: start and final top-view shadows against the letters (`../xmas_combine.jl`).
+
+The GIFs (3D 24 MB, top view) are not committed; rerun the scripts as in `../README.md`.

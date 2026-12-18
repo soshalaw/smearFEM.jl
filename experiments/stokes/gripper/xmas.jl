@@ -1,7 +1,9 @@
 # "X MAS" with a two-finger gripper: each 40 mm cube is pinched into its letter, every pinch chosen by the FE
 # planner (planner.jl) and executed on the finer plant model, which is remeshed while deforming.
 #
-#   julia -O3 --threads=auto --project experiments/stokes/gripper/xmas.jl [out] [letters, e.g. XMAS]
+#   julia -O3 --threads=auto --project experiments/stokes/gripper/xmas.jl [out] [letters, e.g. X-MAS] [K]
+#         [eval_remesh] [max_pinches] [min_gain] [s_step] [ds, e.g. 1,2,4,6] [box|cyl] [per_angle]
+#   (defaults 12 4 10 0.005 4 2,4,6 box unlimited; "-" in letters is the dash; see README.md here)
 #
 # Writes, per letter, <out>/<L>/: plan.csv, topview.gif, data/vtkFiles/{geometry,fingers}.pvd (+ .vtu);
 # and <out>/xmas.png, xmas.gif, README.md. Render the 3D views afterwards with gripper_render.py <out>/<L>.
