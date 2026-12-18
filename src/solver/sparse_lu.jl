@@ -24,6 +24,7 @@ mutable struct _Pardiso
                                         # anything else is converted on every call
     from::Vector{Int}                   # K.nzval index of each A.nzval entry, 0 = added diagonal
     analysed::Bool
+    fresh::Bool                         # the last factorization ran right after its analysis
     x::Vector{Float64}                  # every solve goes through these two fixed buffers: MKL's
     b::Vector{Float64}                  # results depend on the alignment of its arguments
 end
@@ -50,7 +51,7 @@ function _Pardiso(K::SparseMatrixCSC{Float64,Int})
     set_iparm!(ps, 13, 1)
     set_iparm!(ps, 34, Pardiso.get_nprocs_mkl())   # fixed thread count: bit-identical repeats
     L = SparseMatrixCSC(n, n, colptr, rowval, zeros(length(rowval)))
-    f = _Pardiso(ps, L, from, false, zeros(n), zeros(n))
+    f = _Pardiso(ps, L, from, false, false, zeros(n), zeros(n))
     # Pardiso's memory lives outside Julia's heap
     finalizer(f) do f
         f.analysed || return
@@ -60,23 +61,29 @@ function _Pardiso(K::SparseMatrixCSC{Float64,Int})
     return f
 end
 
-function _factorize!(f::_Pardiso, K::SparseMatrixCSC{Float64,Int})
+# `analyse_on`: K.nzval-shaped values for the symbolic analysis in place of K's (the matching and pivot
+# order use the values); the numeric factorization is always of K.
+function _factorize!(f::_Pardiso, K::SparseMatrixCSC{Float64,Int}; analyse_on=nothing)
     nz, Kz, from = f.A.nzval, K.nzval, f.from
-    @inbounds for i in eachindex(from)
+    fill_from!(src) = @inbounds for i in eachindex(from)
         k = from[i]
-        nz[i] = k == 0 ? 0.0 : Kz[k]
+        nz[i] = k == 0 ? 0.0 : src[k]
     end
+    f.fresh = !f.analysed
     if !f.analysed           # the pattern never changes: one symbolic analysis per system
+        analyse_on === nothing || fill_from!(analyse_on)
+        analyse_on === nothing && fill_from!(Kz)
         set_phase!(f.ps, Pardiso.ANALYSIS)
         pardiso(f.ps, f.x, f.A, f.b)
         f.analysed = true
     end
+    fill_from!(Kz)
     set_phase!(f.ps, Pardiso.NUM_FACT)
     pardiso(f.ps, f.x, f.A, f.b)
     return f
 end
 
-function _factorize!(f::_Umfpack, K::SparseMatrixCSC{Float64,Int})
+function _factorize!(f::_Umfpack, K::SparseMatrixCSC{Float64,Int}; analyse_on=nothing)
     lock(SPARSE_LU_LOCK) do
         f.F === nothing ? (f.F = lu(K)) : lu!(f.F, K)
     end

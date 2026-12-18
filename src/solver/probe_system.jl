@@ -136,7 +136,9 @@ function _probe_system(mdl::Stokes, scene::SqueezeFlow, cnodes::AbstractVector{I
     IEN_bottom::Matrix{Int} = mdl.mesh_u.IEN_bottom
     IEN_p::Matrix{Int} = mdl.mesh_p.IEN
     nDof = 3
-    red, nf, node_dofs = _probe_dofs(mdl, scene)
+    # typed: the mesh fields are abstract, and an untyped `np` made K's type unknown, so every
+    # position lookup below went through dynamic dispatch (9 s of a 10 s build on 60k unknowns)
+    red::Vector{Int}, nf::Int, node_dofs::Matrix{Int} = _probe_dofs(mdl, scene)
     nU, ne = size(IEN)
     nP = size(IEN_p, 1)
     pool, ntop = _contact_pool(mdl)
@@ -148,21 +150,24 @@ function _probe_system(mdl::Stokes, scene::SqueezeFlow, cnodes::AbstractVector{I
                             "each inactive one none"))
     issorted(cnodes) && allunique(cnodes) || throw(ArgumentError("candidate nodes must be sorted and unique"))
 
-    np = mdl.mesh_p.nNodes
+    np::Int = mdl.mesh_p.nNodes
     nc = length(cnodes)
-    local_of = zeros(Int, mdl.mesh_u.nNodes)
+    local_of = zeros(Int, mdl.mesh_u.nNodes::Int)
     local_of[cnodes] = eachindex(cnodes)
     iλ(k) = nf + np + k
     n = nf + np + nc
 
-    ru = reshape([red[ID[i, IEN[a, e]]] for i in 1:nDof, a in 1:nU, e in 1:ne], nDof * nU, ne)
-    rp = IEN_p .+ nf
+    ru::Matrix{Int} = reshape([red[ID[i, IEN[a, e]]] for i in 1:nDof, a in 1:nU, e in 1:ne], nDof * nU, ne)
+    rp::Matrix{Int} = IEN_p .+ nf
     Is = Int[]; Js = Int[]
+    nhint = ne * (nDof * nU) * (nDof * nU + 2nP)
+    sizehint!(Is, nhint); sizehint!(Js, nhint)
     for e in 1:ne
-        for c in ru[:, e], r in ru[:, e]
+        re = view(ru, :, e)
+        for c in re, r in re
             r != 0 && c != 0 && (push!(Is, r); push!(Js, c))
         end
-        for k in rp[:, e], r in ru[:, e]
+        for k in view(rp, :, e), r in re
             r != 0 && (push!(Is, r, k); push!(Js, k, r))
         end
     end
@@ -178,12 +183,12 @@ function _probe_system(mdl::Stokes, scene::SqueezeFlow, cnodes::AbstractVector{I
         r, c = node_dofs[i, pool[a, f]], node_dofs[j, pool[b, f]]
         r != 0 && c != 0 && (push!(Is, r); push!(Js, c))
     end
-    K = sparse(Is, Js, ones(length(Is)), n, n)
+    K::SparseMatrixCSC{Float64,Int} = sparse(Is, Js, ones(length(Is)), n, n)
 
     nUd = nDof * nU
     pos_visc = zeros(Int, nUd^2, ne)
     pos_div = zeros(Int, nP * nUd, ne, 2)
-    for e in 1:ne
+    Threads.@threads for e in 1:ne      # each element fills its own columns
         for j in 1:nUd, i in 1:nUd
             pos_visc[(j-1)*nUd + i, e] = _nz_index(K, ru[i, e], ru[j, e])
         end
@@ -406,11 +411,47 @@ function _probe_distance(probe::AbstractProbe, X::AbstractMatrix, node::Int, x_p
     return probe_level_set(probe, y) / norm(probe_gradient(probe, y))
 end
 
+# Radius of a ball about the reference point that holds the whole probe, for probes whose level set
+# is a signed distance (then φ ≥ |y| - bound outside it); Inf = no such bound.
+_probe_bound(p::RoundedBoxProbe) = norm(p.half)
+_probe_bound(p::SphereProbe) = p.R
+_probe_bound(::AbstractProbe) = Inf
+
+# Whether the node is surely farther than `tol` outside the probe, so the distance check can be skipped.
+# Every node is checked against every probe each step, which took 0.35 s a step on 18k nodes.
+function _far_from_probe(probe::AbstractProbe, X::AbstractMatrix, node::Int, x_p::AbstractVector, tol::Real)
+    b = _probe_bound(probe)
+    isfinite(b) || return false
+    s = (X[1, node] - x_p[1])^2 + (X[2, node] - x_p[2])^2 + (X[3, node] - x_p[3])^2
+    return s > (1.001 * (b + abs(tol)))^2
+end
+
 # The pattern stays, but a multiplier's diagonal went from 1 to 0: Pardiso's analysis (its matching
 # and pivot order use the values) and UMFPACK's symbolic factorization are redone.
 _reanalyse!(f::_Pardiso) = (f.analysed = false; f)
 _reanalyse!(f::_Umfpack) = (f.F = nothing; f)
 _reanalyse!(::Nothing) = nothing
+# K's values with every inactive candidate's multiplier row as an active one (zero diagonal, coupled to
+# its free velocity components), for a symbolic analysis that still fits when nodes join: with the
+# identity rows of the inactive candidates in the analysis, every join made Pardiso perturb pivots.
+function _analysis_values(sys::ProbeSystem)
+    nz = copy(sys.K.nzval)
+    for k in 1:sys.nc
+        sys.active[k] && continue
+        nfree = count(i -> sys.pos_λ[i, k, 1] != 0, 1:3)
+        for i in 1:3, s in 1:2
+            sys.pos_λ[i, k, s] != 0 && (nz[sys.pos_λ[i, k, s]] = -1 / sqrt(nfree))
+        end
+        nz[sys.pos_λλ[k]] = 0.0
+    end
+    return nz
+end
+
+# Whether the next factorization runs a symbolic analysis; whether the last one ran on a fresh one.
+_needs_analysis(f::_Pardiso) = !f.analysed
+_needs_analysis(f::_Umfpack) = f.F === nothing
+_fresh(f::_Pardiso) = f.fresh
+_fresh(::_Umfpack) = true      # lu! redoes UMFPACK's pivoting numerically: nothing kept to go stale
 
 # Contact update after a step moved the nodes to X and the probe to x_p: candidates inside the probe
 # join the contact set (it only grows), and every node in contact goes to its closest point on the
@@ -452,11 +493,12 @@ end
 # The contact update with N probes (no sensitivities): a candidate inside exactly one probe joins it, inside
 # two is an error; every node in contact goes to the closest point on its own probe.
 function _update_contact!(sys::ProbeSystem, X::Matrix{Float64}, probes::AbstractVector{<:AbstractProbe},
-                          x_ps::AbstractVector, tolL::Real)
+                          x_ps::AbstractVector, tolL::Real; reanalyse::Bool=true)
     grew = false
     for (k, node) in enumerate(sys.cnodes)
         sys.active[k] && continue
-        inside = [o for o in eachindex(probes) if _probe_distance(probes[o], X, node, x_ps[o]) < -tolL]
+        inside = [o for o in eachindex(probes) if !_far_from_probe(probes[o], X, node, x_ps[o], tolL) &&
+                                                  _probe_distance(probes[o], X, node, x_ps[o]) < -tolL]
         length(inside) > 1 &&
             throw(ErrorException("node $node is inside probes $(inside[1]) and $(inside[2])"))
         if length(inside) == 1
@@ -466,7 +508,7 @@ function _update_contact!(sys::ProbeSystem, X::Matrix{Float64}, probes::Abstract
         end
     end
     for node in axes(X, 2), o in eachindex(probes)
-        sys.local_of[node] == 0 || continue
+        sys.local_of[node] == 0 && !_far_from_probe(probes[o], X, node, x_ps[o], tolL) || continue
         d = _probe_distance(probes[o], X, node, x_ps[o])
         d < -tolL && throw(ErrorException("node $node, which cannot be in contact (the table or the " *
                                           "interior), is $(-d) mm inside probe $o"))
@@ -480,7 +522,7 @@ function _update_contact!(sys::ProbeSystem, X::Matrix{Float64}, probes::Abstract
         move = max(move, norm(z .- y))
         X[:, node] = x_ps[o] .+ z
     end
-    grew && (_set_contact_faces!(sys); _reanalyse!(sys.lu))
+    grew && (_set_contact_faces!(sys); reanalyse && _reanalyse!(sys.lu))
     return grew, move
 end
 
@@ -842,6 +884,12 @@ the closest point on its own probe; a node inside two probes is an error. Viscos
   (`mesh_quality`) of an element next to the contact is below `stop_quality` and below its value at the start
   (`stopped = true`; that step is kept). The trigger for remeshing, with a fold (`on_fold = :stop`). Elements
   inverted at a node only are no fold and do not stop the run (`node_inversions` counts them).
+- `reuse_analysis::Bool=false`: When a node joins the contact, keep the factorization's symbolic analysis
+  instead of redoing it (Pardiso's matching and pivot order use the values, so it is redone by default). The
+  analysis is then run on K with every candidate's multiplier row as if active, and redone anyway when
+  Pardiso perturbs a pivot; the solves are refined to the same tolerance either way. Results differ from the
+  default at round-off (5e-14 mm on a gripper pinch) and the analysis, ~55 % of a pinch, runs about once.
+  UMFPACK keeps its symbolic factorization either way (`lu!`).
 
 # Returns
 - `pos3D`, `velocity`, `pressure`, `volume`: As `simulate_probe`, for the steps done.
@@ -851,10 +899,11 @@ the closest point on its own probe; a node inside two probes is an error. Viscos
   `contact_nodes`: one list per probe after the last step.
 - `projection`, `node_inversions`: Per step.
 - `steps_done::Int`, `folded::Bool`, `stopped::Bool`.
+- `analyses::Int`: How many symbolic analyses the factorizations needed.
 """
 function simulate_probes(mdl::Stokes, scene::SqueezeFlow, probes::AbstractVector{<:AbstractProbe},
                          x_ps::AbstractVector; probe_velocity::AbstractVector, table_contact::Bool=true,
-                         on_fold::Symbol=:error, stop_quality::Real=0.0)
+                         on_fold::Symbol=:error, stop_quality::Real=0.0, reuse_analysis::Bool=false)
     N = length(probes)
     N >= 1 && length(x_ps) == N && length(probe_velocity) == N ||
         throw(DimensionMismatch("one reference point and one velocity matrix per probe"))
@@ -872,6 +921,7 @@ function simulate_probes(mdl::Stokes, scene::SqueezeFlow, probes::AbstractVector
     is_candidate[candidates] .= true
     owner_of = zeros(Int, size(X0, 2))
     for k in axes(X0, 2), o in 1:N
+        _far_from_probe(probes[o], X0, k, xs[o], tolL) && continue     # neither inside nor on it
         d = _probe_distance(probes[o], X0, k, xs[o])
         d < -tolL && throw(ArgumentError("node $k starts $(-d) mm inside probe $o"))
         if is_candidate[k] && abs(d) <= tolL
@@ -926,10 +976,18 @@ function simulate_probes(mdl::Stokes, scene::SqueezeFlow, probes::AbstractVector
     contacts() = [sys.cnodes[sys.active .& (sys.owner .== o)] for o in 1:N]
     contact_nodes = contacts()
     steps_done, folded, stopped = 0, false, false
+    analyses = 0
     for it in 1:len_t
         _assemble_probe_system!(sys, mdl, cache, probes, xs, η, β_b, β_c)
         sys.lu === nothing && (sys.lu = _sparse_lu(sys.K))
-        _factorize!(sys.lu, sys.K)
+        analyses += _needs_analysis(sys.lu)
+        reuse_analysis ? _factorize!(sys.lu, sys.K; analyse_on=_analysis_values(sys)) :
+                         _factorize!(sys.lu, sys.K)
+        if reuse_analysis && _singular(sys.lu) && !_fresh(sys.lu)   # the kept analysis no longer fits
+            _reanalyse!(sys.lu)
+            analyses += _needs_analysis(sys.lu)
+            _factorize!(sys.lu, sys.K; analyse_on=_analysis_values(sys))
+        end
         U = reduce(hcat, [probe_velocity[o][:, it] for o in 1:N])
         z = zeros(size(sys.K, 1))
         _probe_solve!(z, sys, sys.G * vec(U))
@@ -939,7 +997,7 @@ function simulate_probes(mdl::Stokes, scene::SqueezeFlow, probes::AbstractVector
 
         Xn = X .+ dt .* v
         xn = [xs[o] .+ dt .* U[:, o] for o in 1:N]
-        _, proj = _update_contact!(sys, Xn, probes, xn, tolL)
+        _, proj = _update_contact!(sys, Xn, probes, xn, tolL; reanalyse=!reuse_analysis)
         for k in on_table
             sys.active[sys.local_of[k]] || continue
             abs(Xn[3, k] - X0[3, k]) <= 1e-9 * max(1.0, abs(X0[3, k])) ||
@@ -986,7 +1044,7 @@ function simulate_probes(mdl::Stokes, scene::SqueezeFlow, probes::AbstractVector
     return (; pos3D, velocity, pressure, volume, probe_position=probe_position[:, :, 1:(n + 1)],
             probe_velocity=cat([reshape(u[:, 1:n], 3, 1, n) for u in probe_velocity]...; dims=2),
             force=force[:, :, 1:n], contact_history, contact_nodes, projection=projection[1:n],
-            node_inversions=node_inversions[1:n], steps_done, folded, stopped)
+            node_inversions=node_inversions[1:n], steps_done, folded, stopped, analyses)
 end
 
 # The scenario's probe (`scene.probe`, a ProbeContact) with sensitivities: the fits' forward model.

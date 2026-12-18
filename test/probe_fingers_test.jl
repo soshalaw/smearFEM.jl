@@ -35,6 +35,25 @@ end
         @test_throws ArgumentError RoundedBoxProbe([2.0, 5.0, 30.0], 2.5)
         @test RoundedBoxProbe([2.5, 5.0, 30.0], 2.5).radius == 2.5                   # fully rounded side
     end
+    @testset "far-node skip never skips a node inside or near" begin
+        X = zeros(3, 1)
+        x_p = [1.0, -2.0, 3.0]
+        for p in (RoundedBoxProbe([2.5, 5.0, 32.5], 2.0; yaw=deg2rad(30)), SphereProbe(12.5))
+            nfar = nbad = 0
+            for _ in 1:20000
+                X[:, 1] .= x_p .+ 90 .* (rand(3) .- 0.5)
+                far = PR._far_from_probe(p, X, 1, x_p, 0.01)
+                nfar += far
+                nbad += far && PR._probe_distance(p, X, 1, x_p) <= 0.01
+            end
+            @test nbad == 0
+            @test nfar > 10000
+        end
+        for p in (FlatProbe(), EllipsoidProbe(30.0, 15.0, 15.0))   # no distance bound: never skipped
+            X[:, 1] .= [0.0, 0.0, 1e6]
+            @test !PR._far_from_probe(p, X, 1, x_p, 0.01)
+        end
+    end
 end
 
 # A structured Hex box (mirror-symmetric mesh) with velocity control on all rows, free side faces in the pool.
@@ -59,7 +78,8 @@ end
     # with table contact every table node that slides (x, y free) is a candidate, not only the rim: a finger
     # reaching below the table overruns the first row of table nodes once it closes more than one element
     tab = PR._contact_candidates(model, node_dofs; table=true)
-    sliding = [k for k in unique(vec(model.mesh_u.IEN_bottom)) if node_dofs[1, k] != 0 && node_dofs[2, k] != 0]
+    sliding = [k for k in unique(vec(model.mesh_u.IEN_bottom))
+               if node_dofs[1, k] != 0 && node_dofs[2, k] != 0]
     @test !isempty(setdiff(sliding, cands))
     @test issubset(sliding, tab) && issubset(cands, tab)
     @test sort(tab) == sort(union(cands, sliding))
@@ -113,6 +133,21 @@ end
             y = X[:, k] .- r.probe_position[:, o, end]
             @test abs(probe_level_set(probes[o], y)) <= 1e-9 * 32.5
         end
+    end
+
+    @testset "reuse_analysis: fewer symbolic analyses, same pinch" begin
+        model, scene, probes, xps, u, _ = _pinch_setup(6)
+        a = simulate_probes(model, scene, probes, xps; probe_velocity=u)
+        grows = count(i -> length(vcat(a.contact_history[i + 1]...)) >
+                           length(vcat(a.contact_history[i]...)), 1:(a.steps_done - 1))
+        @test grows >= 1                                  # the contact set grew, so the default re-analysed
+        @test a.analyses == 1 + grows
+        b = simulate_probes(model, scene, probes, xps; probe_velocity=u, reuse_analysis=true)
+        @test b.analyses < a.analyses       # 2 of 3 here: one join perturbs a pivot (re-analysed)
+        @test b.steps_done == a.steps_done
+        @test b.contact_nodes == a.contact_nodes
+        @test maximum(abs, b.pos3D[end] .- a.pos3D[end]) <= 1e-9 * 40
+        @test b.force ≈ a.force rtol=1e-9
     end
 
     @testset "table rim needs table contact" begin

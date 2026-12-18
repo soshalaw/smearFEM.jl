@@ -199,9 +199,9 @@ end
 Place the fingers (`place_fingers`) and close each by d at about `g.step` mm per step with `simulate_probes`,
 remeshing while deforming: when a step folds an element (`on_fold = :stop`) or an element at the contact falls
 below the mean ratio `stop_quality`, the reached shape is remeshed (`remesh`, `elem_size`, Δ), nodes inside a
-finger are snapped onto it and interior nodes kept `g.step` from it, each finger is moved along its axis to just
-touch the new surface, and the closing goes on to the same end positions. A segment in which a finger overruns
-an interior node is dropped and its start shape remeshed. Returns
+finger are snapped onto it and interior nodes kept `g.step` from it, each finger is moved along its axis to
+just touch the new surface, and the closing goes on to the same end positions. A segment in which a finger
+overruns an interior node is dropped and its start shape remeshed. Returns
 `(; res, xA, xB, d_done, action, model, remeshes, frames, models, segments)`: `res` the last segment's
 simulate_probes output, xA / xB the fingers' start positions, `d_done` the closing reached, `model` the final
 model (`mdl` itself when there was no remesh), `frames` every shape from the start with `models` the model
@@ -231,14 +231,17 @@ function run_pinch(mdl::Stokes, g::Gripper, a::PinchAction, centre::AbstractVect
         # the segment is dropped and its start shape meshed again
         run = try
             simulate_probes(model, scene, [probe, probe], [xA, xB]; probe_velocity=[uA, uB], on_fold,
-                            stop_quality)
+                            stop_quality, reuse_analysis=true)
         catch err
             (err isa ErrorException && occursin("cannot be in contact", err.msg)) || rethrow()
             k = parse(Int, match(r"node (\d+)", err.msg)[1])
             Xk = model.mesh_x.initial_state[:, k]
-            @warn "pinch θ $(round(a.θ, digits=2))°: $(err.msg); remeshing the segment's start shape" k Xk on_table =
-                k in vec(model.mesh_u.IEN_bottom) on_free = k in vec(model.mesh_u.IEN_sides) candidate =
-                k in _candidates(model, g) dA = probe_level_set(probe, Xk .- xA) dB = probe_level_set(probe, Xk .- xB)
+            on_table = k in vec(model.mesh_u.IEN_bottom)
+            on_free = k in vec(model.mesh_u.IEN_sides)
+            candidate = k in _candidates(model, g)
+            dA, dB = probe_level_set(probe, Xk .- xA), probe_level_set(probe, Xk .- xB)
+            msg = "pinch θ $(round(a.θ, digits=2))°: $(err.msg); remeshing the segment's start shape"
+            @warn msg k Xk on_table on_free candidate dA dB
             nothing
         end
         if run !== nothing
