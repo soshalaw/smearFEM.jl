@@ -71,7 +71,9 @@ Duplication across the active branches (what one integrated code base should hol
 - **D3 step-cost:** include in this round (re-validated) | **separate follow-up: rebase it onto the integrated line
   and review it on its own** (it predates exact sensitivities, shear and the round-off stop).
 - **D4 probe_node_release: decided (owner, 2026-12-18): merge all, release off by default.**
-- **D5 Probe model + fold check unification:** **separate design after the merge** | now.
+- **D5 Probe model + fold check unification:** target approved (owner, 2026-12-18: "the state after D5 looks
+  good": one `AbstractProbe` interface incl. `SampledProbe(points, normals)` for solver and fill; the owner's fold
+  rule in one function, within `safe_move!`). Timing: **separate plan after the merge** | inside this plan.
 - **D6 Old branches:** **tag `archive/<name>` and leave them** | tag and delete (needs an explicit go).
   GPU solver and the two optimizers: **archive only** | port.
 - **D7 main:** **leave** (2026-10-14) | PR the integrated line into main.
