@@ -91,17 +91,17 @@ function _inside(poly, x, y)
 end
 
 """
-    letter_mask(name, raster; shift=(0.0, 0.0)) -> BitMatrix
+    letter_mask(name, raster; shift=(0.0, 0.0), scale=1.0) -> BitMatrix
 
-The target letter `name` (`:X`, `:M`, `:A`, `:S`) on `raster`, moved by `shift` (mm): the 40 mm square minus
-the letter's removal polygons in `LETTERS`.
+The target letter `name` (`:X`, `:M`, `:A`, `:S`) on `raster`, scaled by `scale` about its centre and moved by
+`shift` (mm): the 40 mm square minus the letter's removal polygons in `LETTERS`.
 """
-function letter_mask(name::Symbol, raster::Raster; shift=(0.0, 0.0))
+function letter_mask(name::Symbol, raster::Raster; shift=(0.0, 0.0), scale=1.0)
     polys = LETTERS[name]
     xs, ys = _centres(raster)
     mask = falses(raster.nx, raster.ny)
     for (j, y) in enumerate(ys), (i, x) in enumerate(xs)
-        u, v = x - shift[1], y - shift[2]
+        u, v = (x - shift[1]) / scale, (y - shift[2]) / scale
         abs(u) <= 20 && abs(v) <= 20 && !any(p -> _inside(p, u, v), polys) && (mask[i, j] = true)
     end
     return mask
@@ -119,6 +119,12 @@ function mask_centroid(mask::AbstractMatrix{Bool}, raster::Raster)
     return [sum(xs[I[1]] for I in idx), sum(ys[I[2]] for I in idx)] ./ length(idx)
 end
 
+# Area (mm²) of a letter at scale 1: the square minus its removal polygons (shoelace; they lie inside it and do
+# not overlap).
+_poly_area(p) = abs(sum(p[i][1] * p[mod1(i + 1, end)][2] - p[mod1(i + 1, end)][1] * p[i][2]
+                        for i in eachindex(p))) / 2
+letter_area(name::Symbol) = 1600.0 - sum(_poly_area, LETTERS[name])
+
 _iou(a, b) = (u = count(a .| b); u == 0 ? 0.0 : count(a .& b) / u)
 
 # `m` moved by (di, dj) whole pixels, emptied where it comes in.
@@ -132,20 +138,23 @@ function _shift_pixels(m::BitMatrix, di::Int, dj::Int)
 end
 
 """
-    match_score(sh, target, raster; search=4.0, step=0.5) -> (iou, shift)
+    match_score(sh, target, raster; search=4.0, step=0.5) -> (iou, shift, scale)
 
 The best intersection over union of the shadow `sh` with the target over shifts of the target within ±`search`
-mm in x and y (grid `step`): `target` a letter `Symbol` (masks made at each shift) or a `BitMatrix` on the
-same raster (moved by whole pixels). Returns the IoU and the shift (mm) that gave it.
+mm in x and y (grid `step`): `target` a letter `Symbol` or a `BitMatrix` on the same raster (moved by whole
+pixels, scale 1). A letter is scaled to the shadow's area, √(A_shadow / A_letter): the material is
+incompressible, so a pinch moves material and keeps the area of the shadow nearly unchanged, and a letter at
+the cube's size could never be reached. Returns the IoU, the shift (mm) and the scale that gave it.
 """
 function match_score(sh::BitMatrix, target, raster::Raster; search=4.0, step=0.5)
     shifts = collect(-search:step:search)
+    scale = target isa Symbol ? sqrt(count(sh) * raster.h^2 / letter_area(target)) : 1.0
     best, at = -1.0, (0.0, 0.0)
     for sx in shifts, sy in shifts
-        t = target isa Symbol ? letter_mask(target, raster; shift=(sx, sy)) :
+        t = target isa Symbol ? letter_mask(target, raster; shift=(sx, sy), scale) :
             _shift_pixels(target, round(Int, sx / raster.h), round(Int, sy / raster.h))
         v = _iou(sh, t)
         v > best && ((best, at) = (v, (sx, sy)))
     end
-    return best, at
+    return best, at, scale
 end

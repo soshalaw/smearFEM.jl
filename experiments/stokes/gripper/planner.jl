@@ -56,8 +56,10 @@ _iou_to(sh, target::Symbol, raster) = match_score(sh, target, raster)[1]
 _iou_to(sh, target::BitMatrix, raster) = match_score(sh, target, raster)[1]
 
 # The target as a mask aligned with the shadow (a letter at its best shift; a mask as it is).
-_target_mask(target::Symbol, sh, raster) =
-    letter_mask(target, raster; shift=match_score(sh, target, raster)[2])
+function _target_mask(target::Symbol, sh, raster)
+    _, shift, scale = match_score(sh, target, raster)
+    return letter_mask(target, raster; shift, scale)
+end
 _target_mask(target::BitMatrix, sh, raster) = target
 
 function _snapshot(m::Stokes)

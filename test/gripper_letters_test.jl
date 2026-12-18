@@ -26,6 +26,16 @@ include(joinpath(@__DIR__, "..", "experiments", "stokes", "gripper", "planner.jl
         @test match_score(sh, sh, r)[1] == 1.0
         t = letter_mask(:X, r; shift=(2.0, -1.5))
         @test match_score(t, :X, r)[2] == (2.0, -1.5)
+        # the letter is scaled to the shadow's area (incompressible: pinching moves material, it keeps the area)
+        rb = Raster(-30.0, -30.0, 0.25, 240, 240)
+        tb = letter_mask(:X, rb; shift=(1.0, 0.5), scale=1.25)
+        @test count(tb) * rb.h^2 ≈ 1.25^2 * 1024 rtol=0.01
+        ib, sb, kb = match_score(tb, :X, rb)
+        @test sb == (1.0, 0.5)
+        @test kb ≈ 1.25 rtol=0.005
+        @test ib > 0.99
+        @test match_score(sh, :X, r)[3] ≈ sqrt(count(sh) * r.h^2 / 1024) rtol=1e-12
+        @test match_score(sh, sh, r)[3] == 1.0
         for (L, A) in ((:X, 1024), (:M, 1288), (:A, 1176), (:S, 1320))
             @test count(letter_mask(L, r)) * r.h^2 ≈ A rtol=0.01
         end
@@ -36,7 +46,7 @@ include(joinpath(@__DIR__, "..", "experiments", "stokes", "gripper", "planner.jl
         rd = body_raster(Xd)
         @test rd.x0 ≈ r.x0 + 30
         @test count(shadow(m, Xd, rd)) == count(sh)
-        @test 0.6 < match_score(sh, :X, r)[1] < 0.7                       # start IoU of X 0.64 (spec)
+        @test 0.55 < match_score(sh, :X, r)[1] < 0.65          # cube vs the X scaled to 1600 mm²: 0.595
     end
 
     @testset "finger placement and pinches" begin
