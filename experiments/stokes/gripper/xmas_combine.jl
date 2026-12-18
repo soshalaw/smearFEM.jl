@@ -73,7 +73,7 @@ function xmas_combine(out::AbstractString, dirs::AbstractVector{<:AbstractString
         row(k, k == 0 ? "X MAS   start" : "X MAS   after pinch $k")
     end
     gifpath = joinpath(out, "xmas.gif")
-    gif(anim, gifpath; fps=1)
+    gif(anim, gifpath; fps=1, loop=-1)     # play once, stop on the final shape
     for L in letters
         sh = shadow_from_triangles(tris[L][end], r)
         @info @sprintf("%s: %d pinches, final IoU %.4f", L, npinch(L), _iou(sh, _target_mask(L, sh, r)))

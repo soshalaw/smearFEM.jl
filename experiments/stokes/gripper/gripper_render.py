@@ -153,8 +153,9 @@ def render_letter(case, frames=120, duration=12.0):
                                    fill="black", font=font)
         out.append(frame)
     gif = os.path.join(case, "paraview_view.gif")
-    out[0].save(gif, save_all=True, append_images=out[1:], duration=int(1000 * duration / len(out)), loop=0,
-                optimize=True)
+    # no loop extension: the GIF plays once and stays on the final shape (owner: no cycling)
+    durations = [int(1000 * duration / len(out))] * len(out)
+    out[0].save(gif, save_all=True, append_images=out[1:], duration=durations, optimize=True)
     out[-1].save(os.path.join(case, "paraview_end.png"))
     return gif
 

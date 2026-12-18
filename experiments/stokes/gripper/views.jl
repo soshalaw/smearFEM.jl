@@ -142,7 +142,7 @@ function topview_gif(file::AbstractString, history, letter::Symbol, g::Gripper; 
                                   length(history), f.θ, iou))
         plot!(size=(560, 560))
     end
-    gif(anim, file; fps)
+    gif(anim, file; fps, loop=-1)          # play once, stop on the final shape
     return file
 end
 
@@ -187,6 +187,6 @@ function xmas_figure(out::AbstractString, histories)
         row(k)
     end
     gifpath = joinpath(out, "xmas.gif")
-    gif(anim, gifpath; fps=1)
+    gif(anim, gifpath; fps=1, loop=-1)     # play once, stop on the final shape
     return png, gifpath
 end
