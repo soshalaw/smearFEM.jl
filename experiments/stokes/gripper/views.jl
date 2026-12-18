@@ -99,7 +99,7 @@ function write_letter_series(dir::AbstractString, history, g::Gripper)
                 PB, cB = finger_prism(g, f.θ, f.xB, size(PA, 2))
                 P, fc = hcat(PA, PB), vcat(cA, cB)
                 vtk_grid(joinpath(vtk, "fingers_$k"), P, fc) do v
-                    v["finger", VTKCellData()] = [1, 2]
+                    v["finger", VTKCellData()] = [fill(1, length(cA)); fill(2, length(cB))]
                     fp[k - 1] = v
                 end
             end

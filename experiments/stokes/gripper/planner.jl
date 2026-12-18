@@ -123,8 +123,19 @@ function plan_pinch(plant::Stokes, Xplant::AbstractMatrix, target, g::Gripper; p
     # pinch at neighbouring offsets, and K of them would try one idea K times
     taken = Dict{Float64, Int}()
     order = filter(k -> (taken[cs[k].θ] = get(taken, cs[k].θ, 0) + 1) <= per_angle, order)
-    model = remesh(plant, Xplant; elem_size=planner_elem, Δ)
     log = NamedTuple[]
+    # Gmsh's in-process mesher can fail on a shape (seen: no table face on a dented A); try a finer field once
+    model = nothing
+    for δ in (Δ, 0.8Δ)
+        try
+            model = remesh(plant, Xplant; elem_size=planner_elem, Δ=δ)
+            break
+        catch err
+            err isa InterruptException && rethrow()
+            @warn "planner remesh at Δ $δ failed: $(sprint(showerror, err))"
+        end
+    end
+    model === nothing && return nothing, log
     best = nothing
     for (rank, k) in enumerate(order[1:min(K, length(order))])
         a = cs[k]

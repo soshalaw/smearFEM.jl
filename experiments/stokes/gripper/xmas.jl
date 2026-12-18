@@ -11,7 +11,7 @@ include(joinpath(@__DIR__, "outline.jl"))
 include(joinpath(@__DIR__, "planner.jl"))
 include(joinpath(@__DIR__, "views.jl"))
 
-using Dates
+using Dates, Serialization
 
 function _spike_table(out)
     f = joinpath(out, "spike", "spike.csv")
@@ -101,6 +101,8 @@ function main(; out="/home/user/gripper_letters", letters=(:X, :M, :A, :S), plan
                                             min_gain, g, eval_remesh, cand, per_angle)
         histories[L] = history
         push!(results, L => (; history, wall))
+        # the sculpted history first, so a failure in the outputs below cannot lose the run
+        serialize(joinpath(dir, "history.jls"), (; history, wall, settings, g))
         isempty(history) && (@warn "$L: no pinch executed"; continue)
         n = write_letter_series(dir, history, g)
         topview_gif(joinpath(dir, "topview.gif"), history, L, g)
