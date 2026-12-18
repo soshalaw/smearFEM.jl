@@ -45,3 +45,55 @@ end
     @test_throws ArgumentError move_to_trash(inside; trash=joinpath(inside, "to_delete"), home)
     @test isdir(inside)
 end
+
+@testset "move_to_trash: target selection and collisions" begin
+    full = "/media/ssd/SMEAR-DataFiles/experiments/case"
+    # same disk as the trash: under it, relative to home, or with the full path outside home
+    @test smearFEM.trash_target("/home/u/a/b", true, "/"; home="/home/u", trash="/home/u/to_delete") ==
+          "/home/u/to_delete/a/b"
+    @test smearFEM.trash_target("/data/x", true, "/"; home="/home/u", trash="/home/u/to_delete") ==
+          "/home/u/to_delete/data/x"
+    # another disk: its own to_delete at the mount root, never the home trash
+    @test smearFEM.trash_target(full, false, "/media/ssd"; home="/home/u", trash="/home/u/to_delete") ==
+          "/media/ssd/to_delete/SMEAR-DataFiles/experiments/case"
+
+    mktempdir() do d                                    # _free_target: stamp, then a counter
+        t = joinpath(d, "case")
+        @test smearFEM._free_target(t; stamp="S") == t
+        mkpath(t)
+        @test smearFEM._free_target(t; stamp="S") == t * "_S"
+        mkpath(t * "_S")
+        @test smearFEM._free_target(t; stamp="S") == t * "_S_1"
+        mkpath(t * "_S_1")
+        @test smearFEM._free_target(t; stamp="S") == t * "_S_2"
+    end
+
+    home, trash = mktempdir(), mktempdir()               # real moves onto an existing suffixed entry
+    targets = String[]
+    for k in 1:3
+        dir = joinpath(home, "case")
+        mkpath(dir)
+        write(joinpath(dir, "x.txt"), string(k))
+        push!(targets, move_to_trash(dir; trash, home))
+    end
+    @test length(unique(targets)) == 3
+    @test sort([read(joinpath(t, "x.txt"), String) for t in targets]) == ["1", "2", "3"]
+
+    @test smearFEM._mount_root(joinpath(home, "a", "b")) == smearFEM._mount_root(home)
+    @test_throws ArgumentError move_to_trash(joinpath(home, "not_there"); trash, home)
+
+    ssd = "/media/soshala/ZX20"
+    if isdir(ssd) && smearFEM._device(ssd) != smearFEM._device(homedir())
+        @testset "a folder on the SSD goes to the SSD's to_delete" begin
+            dir = joinpath(ssd, "scratch_t7_test_$(getpid())")
+            mkpath(joinpath(dir, "sub"))
+            write(joinpath(dir, "sub", "x.txt"), "ssd")
+            moved = move_to_trash(dir)                   # default trash: the home one
+            @test moved == joinpath(ssd, "to_delete", basename(dir))
+            @test !ispath(dir)
+            @test read(joinpath(moved, "sub", "x.txt"), String) == "ssd"
+            # the test's own entry stays in to_delete for the owner to clear; nothing else is left outside it
+            @test !ispath(joinpath(homedir(), "to_delete", basename(dir)))
+        end
+    end
+end

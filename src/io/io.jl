@@ -520,22 +520,71 @@ end
 """
     move_to_trash(path; trash=joinpath(homedir(), "to_delete"), home=homedir()) -> String
 
-Move `path` into `trash` instead of deleting it, keeping its path relative to `home` (a path outside
-`home` keeps its full path; a file works as well as a folder). `ArgumentError` for `home` itself or a folder
-containing `trash`. An existing entry is never overwritten: a timestamp suffix is added.
-Returns the new location.
+Move `path` (a folder or a file) into a `to_delete` folder on the same disk instead of deleting it, so the move is a
+rename and never a copy. On the disk of `trash`: `trash/<path relative to home>` (a path outside `home` keeps its
+full path). On another disk (e.g. the SSD behind the `SMEAR-DataFiles` link): `<mount root>/to_delete/<path relative
+to the mount root>`. A symlinked parent is resolved, the last name is not. `ArgumentError` for `home` itself, a folder
+containing `trash`, or a target on another disk than `path`. An existing entry is never overwritten: a timestamp
+suffix is added (and a counter if that exists too). Returns the new location.
 """
 function move_to_trash(path::AbstractString; trash=joinpath(homedir(), "to_delete"), home=homedir())
-    full = rstrip(abspath(path), '/')                 # "a/b/" and "a/b" are the same folder
-    full == rstrip(abspath(home), '/') && throw(ArgumentError("refusing to move the home folder $home"))
+    abs_path = rstrip(abspath(path), '/')                 # "a/b/" and "a/b" are the same folder
+    full = joinpath(realpath(dirname(abs_path)), basename(abs_path))
+    ispath(full) || islink(full) || throw(ArgumentError("nothing to move at $path"))
+    full == rstrip(realpath_or_self(home), '/') && throw(ArgumentError("refusing to move the home folder $home"))
     startswith(joinpath(abspath(trash), ""), joinpath(full, "")) &&
         throw(ArgumentError("the trash folder $trash is inside $full"))
-    rel = startswith(full, joinpath(home, "")) ? relpath(full, home) : lstrip(full, '/')
-    target = joinpath(trash, rel)
-    ispath(target) && (target *= "_" * Dates.format(Dates.now(), "yyyymmdd_HHMMSS_sss"))
+    on_trash_disk = _device(full) == _device(trash)
+    target = _free_target(trash_target(full, on_trash_disk, _mount_root(full); home=realpath_or_self(home), trash))
     mkpath(dirname(target))
+    _device(full) == _device(dirname(target)) ||
+        throw(ArgumentError("$full and $target are on different disks: not copying"))
     mv(full, target)
     return target
+end
+
+realpath_or_self(p) = ispath(p) ? realpath(p) : abspath(p)
+
+# Device of the nearest existing folder at or above `path` (a link itself is not followed).
+function _device(path::AbstractString)
+    p = abspath(path)
+    while !(ispath(p) || islink(p))
+        p = dirname(p)
+    end
+    return lstat(p).device
+end
+
+# Topmost folder on the same disk as `path`.
+function _mount_root(path::AbstractString)
+    dev, p = _device(path), dirname(abspath(path))
+    while dirname(p) != p && _device(dirname(p)) == dev
+        p = dirname(p)
+    end
+    return p
+end
+
+"""
+    trash_target(full, on_trash_disk, mount_root; home, trash) -> String
+
+Where `full` goes (pure, no disk access): `trash/<relative to home>` when it is on the trash's disk, else
+`mount_root/to_delete/<relative to mount_root>`.
+"""
+function trash_target(full::AbstractString, on_trash_disk::Bool, mount_root::AbstractString; home, trash)
+    on_trash_disk || return joinpath(mount_root, "to_delete", relpath(full, mount_root))
+    rel = startswith(full, joinpath(home, "")) ? relpath(full, home) : lstrip(full, '/')
+    return joinpath(trash, rel)
+end
+
+# `target`, or `target_<stamp>` (then `_<n>`) until nothing is there; the stamp is the same for one call.
+function _free_target(target::AbstractString; stamp=Dates.format(Dates.now(), "yyyymmdd_HHMMSS_sss"))
+    ispath(target) || islink(target) || return target
+    free = target * "_" * stamp
+    n = 0
+    while ispath(free) || islink(free)
+        n += 1
+        free = target * "_" * stamp * "_" * string(n)
+    end
+    return free
 end
 
 """
