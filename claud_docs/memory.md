@@ -4405,3 +4405,15 @@ Forward-model remesh = the separate plan the owner asked for on 2026-12-15; not 
 - Found: on `:cyl_tet`, `:cyl_hex`, `:blob_dome` the pool faces are already in VTK order (0 reordered), so the
   mid-node sorting is tested on scrambled faces.
 - `Pkg.test`: 103958 pass, 9 fail, 1 error = the same baseline set. Reference runs exact against the Task 3 merge.
+
+## 2026-12-18 — Integration Task 5: experiment glue on the shared writer
+
+- New `experiments/stokes/paper1_cases.jl` (`PAPER1`, `PAPER1_SLIP`, `f_ext` = lookup) and `probe_runs.jl`
+  (`run_until_fold`, `write_probe_run`, `contact_gif`, `contact_surface_gif`); `setup` in probe_meshes.jl replaces
+  probe_sizes' `build_case` (keywords `control`, `centre`, `nz`). Levelset script keeps its h.csv/node_points extras on
+  top of `write_probe_run`; `_complete_levelset` keys on `vtkFiles/contact_nodes.pvd`. `_TET_FACES` is gone.
+- A/B (Task 4 commit vs now, 3 probe sizes + stress cyl_tet/box_hex/blob_dome, 3 steps): 65 CSVs identical (run_s
+  dropped); the only difference is slip.csv rows with βc = 50: `f_ext(50)` is now 9371.415 (the 4TU value in
+  PAPER1_SLIP), the old formula gave 9371.414999999999 (1 ulp), travel/drift change ≤ 7e-15.
+- Levelset smoke (1 s, old-format folder from the Task 4 script): reran, errors.csv identical to the old run.
+- Viewing the `ReadVTK` test file alone needs a project with ReadVTK (it is a test extra): `--project=<env with it>`.

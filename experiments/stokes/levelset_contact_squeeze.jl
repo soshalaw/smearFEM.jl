@@ -15,7 +15,8 @@ using DelimitedFiles
 using Statistics
 using Printf
 using Dierckx
-using WriteVTK
+
+@isdefined(run_until_fold) || include(joinpath(@__DIR__, "probe_runs.jl"))   # write_probe_run, contact_gif, ...
 
 # get_r, get_r_curves (that file runs nothing when included)
 include(joinpath(@__DIR__, "..", "convergence_analysis", "forward_convergence.jl"))
@@ -54,19 +55,21 @@ end
 _steps(scene) = round(Int, scene.sim_time / scene.t_steps)
 _complete(dir, steps) = isfile(joinpath(dir, "data", "h.csv")) &&
                         size(readdlm(joinpath(dir, "data", "h.csv"), ',', Float64), 1) >= steps + 1
+# A level-set run also has the contact series of `write_probe_run`: runs written before it have to be redone.
+_complete_levelset(dir, steps) = _complete(dir, steps) && isfile(joinpath(dir, "data", "vtkFiles", "contact_nodes.pvd"))
 
 """
     run_levelset(model, scene, dir; contact_update=true, force=false)
 
 The top plate as a `FlatProbe` whose contact set is picked from the level set at t = 0, then grown
 each step (`contact_update`) or kept. Writes h, volume, node/surface/velocity/pressure histories
-and VTK in `write_sim_data`'s layout, plus the probe force, the contact nodes per step, the largest
-projection per step and the start set beside the top-face nodes. A complete run in `dir` is kept
-unless `force`.
+and VTK in `write_sim_data`'s layout, plus `write_probe_run`'s files (probe force, contact count per
+step, largest projection, contact series) and the start set beside the top-face nodes. A complete run
+in `dir` is kept unless `force`.
 """
 function run_levelset(model, scene, dir; contact_update=true, force=false)
     steps = _steps(scene)
-    if !force && _complete(dir, steps)
+    if !force && _complete_levelset(dir, steps)
         @info "Level-set run complete in $dir, reusing it"
         return dir
     end
@@ -78,39 +81,19 @@ function run_levelset(model, scene, dir; contact_update=true, force=false)
     @info @sprintf("Level-set run (update %s): %.1f s, %.1f ms per step", contact_update, elapsed,
                    1e3 * elapsed / steps)
 
+    write_probe_run(dir, model, res; dt=scene.t_steps, probe=FlatProbe(), R=nothing)
     data = joinpath(dir, "data")
     side = model.mesh_u.side_nodes
     write_csv(joinpath(data, "avg_time"), 1e3 * elapsed / (steps + 1))   # ms per entry, as write_sim_data
     write_csv(joinpath(data, "h"), res.probe_position[3, :])
-    write_csv(joinpath(data, "volume"), res.volume)
-    write_csv(joinpath(data, "force"), permutedims(res.force))
-    write_csv(joinpath(data, "contact_count"), length.(res.contact_history))
-    write_csv(joinpath(data, "projection"), res.projection)
-    write_csv(joinpath(data, "node_inversions"), res.node_inversions)
     write_csv(joinpath(data, "contact_nodes"), res.contact_history[1])
     write_csv(joinpath(data, "contact_nodes_end"), res.contact_nodes)
-    # step after which each node is in contact (0 = from the start): the contact set at any step
-    joined_after = Dict{Int,Int}()
-    for (it, nodes) in enumerate(res.contact_history), k in nodes
-        get!(joined_after, k, it - 1)
-    end
-    for k in res.contact_nodes
-        get!(joined_after, k, length(res.contact_history))   # joined after the last solve
-    end
-    write_csv(joinpath(data, "contact_joined_after"), [collect(keys(joined_after)) collect(values(joined_after))])
     write_csv(joinpath(data, "top_face_nodes"), sort(unique(vec(model.mesh_u.IEN_top))))
     write_data(joinpath(data, "sim_data", "node_points"), res.pos3D)
     write_data(joinpath(data, "sim_data", "surface_nodes"), [X[:, side]' for X in res.pos3D])
     write_data(joinpath(data, "sim_data", "velocity_fields"), res.velocity)
     write_data(joinpath(data, "sim_data", "pressure_fields"), res.pressure)
 
-    write_stokes_scene(data, model.mesh_u.NodeList, model.mesh_u.IEN, model.mesh_p.NodeList,
-                       model.mesh_p.IEN, model.ne, model.ndim, res.velocity, res.pressure;
-                       pos3D=AbstractArray[X for X in res.pos3D[1:end-1]],   # as simulate: geometry each step was solved on
-                       element_shape_u=model.mesh_u.volume_element_shape,
-                       basis_order_u=model.mesh_u.basis_order,
-                       element_shape_p=model.mesh_p.volume_element_shape,
-                       basis_order_p=model.mesh_p.basis_order)
     return dir
 end
 
@@ -169,11 +152,12 @@ function compare_runs(plate_dir, levelset_dir, out_dir, dt; β, F)
           for (a, b) in zip(_node_files(plate_dir), _node_files(levelset_dir))]
 
     data = joinpath(levelset_dir, "data")
-    ncontact = vec(Int.(_read(joinpath(data, "contact_count.csv"))))
-    proj = vec(_read(joinpath(data, "projection.csv")))
+    # the time-column CSVs of write_probe_run: the values are column 2
+    ncontact = Int.(_read(joinpath(data, "contact_count.csv"))[:, 2])
+    proj = _read(joinpath(data, "projection.csv"))[:, 2]
     # runs without the update never check (and older runs have no file): no inversions counted
     inv_file = joinpath(data, "node_inversions.csv")
-    inv = isfile(inv_file) ? vec(Int.(_read(inv_file))) : zeros(Int, length(proj))
+    inv = isfile(inv_file) ? Int.(_read(inv_file)[:, 2]) : zeros(Int, length(proj))
     start = vec(Int.(_read(joinpath(data, "contact_nodes.csv"))))
     ending = vec(Int.(_read(joinpath(data, "contact_nodes_end.csv"))))
     top = vec(Int.(_read(joinpath(data, "top_face_nodes.csv"))))
@@ -299,61 +283,25 @@ function _plot_case(out_dir, t, hA, hB, δh, δr, dX, ncontact, inv, clearA, cle
     savefig(p, joinpath(out_dir, "contact_set.pdf"))
 end
 
-"""
-    contact_gif(model, levelset_dir, out_file; dt, duration=10.0)
-
-Animation of a level-set run: the mesh's boundary edges, the plates, the start contact set (orange) and
-the nodes that joined later (red, from the step after they joined), in a 3D view and a view from above.
-The title gives t, the contact count and the elements inverted at a node only. Plays in about
-`duration` seconds: 20 fps (a GIF stores delays in hundredths of a second, and many players slow down
-delays under 2), every `stride`-th step.
-"""
-function contact_gif(model, levelset_dir, out_file; dt, duration=10.0)
-    files = _node_files(levelset_dir)
-    data = joinpath(levelset_dir, "data")
-    h = vec(_read(joinpath(data, "h.csv")))
-    joined_after = Int.(_read(joinpath(data, "contact_joined_after.csv")))
+# The run's node positions per entry, the step after which each node is in contact (-1: never), the probe's
+# position and the elements inverted at a node only per entry, read from `run_dir`'s files.
+function _read_run(model, run_dir)
+    data = joinpath(run_dir, "data")
+    pos3D = [_read(f) for f in _node_files(run_dir)]
+    ja = Int.(_read(joinpath(data, "contact_joined_after.csv")))
+    join_steps = fill(-1, model.mesh_u.nNodes)
+    join_steps[ja[:, 1]] = ja[:, 2]
+    probe_position = _read(joinpath(data, "probe_position.csv"))[:, 2:4]'
     inv_file = joinpath(data, "node_inversions.csv")
-    inv = isfile(inv_file) ? [0; vec(Int.(_read(inv_file)))] : zeros(Int, length(files))
-    edges, _ = smearFEM._tet_boundary_paths(Matrix(model.mesh_x.IEN))
-    X0, Xend = _read(first(files)), _read(last(files))
-    top_plate = plate_frames(X0, unique(vec(model.mesh_x.IEN_top)), [diff(h)'; zeros(2, length(h) - 1)])
-    table = bottom_plate_frame(X0, unique(vec(model.mesh_x.IEN_bottom)))
-    start = joined_after[joined_after[:, 2] .== 0, 1]
-    R = maximum(hypot.(Xend[1, :], Xend[2, :])) + 5     # room for the bulge at the end
-
-    fps = 20
-    stride = max(1, round(Int, length(files) / (fps * duration)))
-    frames = unique([1:stride:length(files); length(files)])
-    anim = @animate for i in frames
-        X = _read(files[i])
-        now = joined_after[joined_after[:, 2] .< i, 1]   # entry i is the geometry after step i - 1
-        joined = setdiff(now, start)
-        line(k) = [v for path in edges for v in (X[k, path]..., NaN)]
-        function panel(cam, plates)
-            p = plot(line(1), line(2), line(3); color=:gray65, lw=0.6, label="", camera=cam,
-                     xlims=(-R, R), ylims=(-R, R), zlims=(-3, maximum(h) + 3), aspect_ratio=:equal,
-                     xlabel="x (mm)", ylabel="y (mm)", zlabel="z (mm)", legend=:bottomright)
-            plates && foreach(pl -> smearFEM._draw_plate!(p, pl, i), (top_plate, table))
-            scatter3d!(p, X[1, start], X[2, start], X[3, start]; ms=2, mc=:darkorange, msw=0,
-                       label="start contact")
-            isempty(joined) || scatter3d!(p, X[1, joined], X[2, joined], X[3, joined]; ms=6, mc=:red,
-                                         msw=0, label="joined")
-            return p
-        end
-        plot(panel((30, 15), true), panel((0, 90), false); layout=(1, 2), size=(1100, 540),
-             plot_title=@sprintf("t = %.1f s   contact %d nodes (%d joined)   elements inverted at a node: %d",
-                                 (i - 1) * dt, length(now), length(joined), inv[i]),
-             plot_titlefontsize=11)
-    end
-    gif(anim, out_file; fps)
-    return out_file
+    inversions = isfile(inv_file) ? [0; Int.(_read(inv_file)[:, 2])] : zeros(Int, length(pos3D))
+    return (; pos3D, join_steps, probe_position, inversions)
 end
 
 """
     contact_gifs(; shape=:Tet, nz=6, sim_time=60.0, duration=10.0)
 
-`contact_gif` of every growing-set run of `main`'s cases, into `comparison_update/contact.gif`.
+`contact_gif` (probe_runs.jl; 3D and from above) of every growing-set run of `main`'s cases, into
+`comparison_update/contact.gif`.
 """
 function contact_gifs(; shape=:Tet, nz=6, sim_time=60.0, duration=10.0)
     proot, oroot = plate_root(shape, nz, sim_time), out_root(shape, nz, sim_time)
@@ -362,98 +310,19 @@ function contact_gifs(; shape=:Tet, nz=6, sim_time=60.0, duration=10.0)
         isdir(run) || continue
         model, scene, _ = case_from_plate(joinpath(proot, c); shape, nz)
         @info "GIF of $c"
-        contact_gif(model, run, joinpath(oroot, c, "comparison_update", "contact.gif"); dt=scene.t_steps, duration)
+        r = _read_run(model, run)
+        contact_gif(joinpath(oroot, c, "comparison_update", "contact.gif"), model, r.pos3D, r.join_steps;
+                    dt=scene.t_steps, probe_position=r.probe_position, title="level-set run", r.inversions,
+                    views=(:oblique, :above), duration)
     end
-end
-
-# Boundary faces of a Tet10 mesh as 6-node triangles in VTK's order (corners, then the mid-nodes of
-# edges 12, 23, 31): faces that only one element has.
-function _boundary_tri6(IEN::AbstractMatrix{Int})
-    mid = Dict((a, b) => m for (a, m, b) in smearFEM._TET_EDGES)
-    edge(e, a, b) = IEN[get(mid, (a, b), get(mid, (b, a), 0)), e]
-    count = Dict{NTuple{3,Int},Int}()
-    for e in axes(IEN, 2), f in smearFEM._TET_FACES
-        key = Tuple(sort(IEN[collect(f), e]))
-        count[key] = get(count, key, 0) + 1
-    end
-    faces = Vector{Vector{Int}}()
-    for e in axes(IEN, 2), (a, b, c) in smearFEM._TET_FACES
-        count[Tuple(sort(IEN[[a, b, c], e]))] == 1 || continue
-        push!(faces, [IEN[a, e], IEN[b, e], IEN[c, e], edge(e, a, b), edge(e, b, c), edge(e, c, a)])
-    end
-    return faces
-end
-
-"""
-    contact_vtk(model, levelset_dir; dt) -> String
-
-The contact surface of a level-set run as its own ParaView series, to open over the run's
-`geometry.pvd`, `pressure.pvd` and `velocity.pvd` (same time axis: the step number):
-- `data/vtkFiles/contact.pvd`: the contact surface mesh at each step, the boundary faces (6-node
-  triangles) with all six nodes in contact (the solver's slip faces). Cell field `joined`: 1 for a face
-  with a node that joined after the start. Field data `t_s`.
-- `data/vtkFiles/contact_nodes.pvd`: every node in contact, as points, with `joined` (a joined rim
-  node seldom completes a face, so it shows here first).
-"""
-function contact_vtk(model, levelset_dir; dt)
-    files = _node_files(levelset_dir)
-    data = joinpath(levelset_dir, "data")
-    ja = Int.(_read(joinpath(data, "contact_joined_after.csv")))
-    after = fill(-1, size(model.mesh_x.NodeList, 2))
-    after[ja[:, 1]] = ja[:, 2]
-    faces = _boundary_tri6(Matrix(model.mesh_x.IEN))
-    dir = mkpath(joinpath(data, "vtkFiles"))
-    collection(name) = paraview_collection(joinpath(dir, name)) do pvd
-        for (i, f) in enumerate(files)
-            X = _read(f)
-            on = findall(a -> 0 <= a < i, after)        # entry i is the geometry after step i - 1
-            in_contact = falses(length(after))
-            in_contact[on] .= true
-            if name == "contact"
-                cf = filter(c -> all(in_contact[c]), faces)
-                used = sort(unique(reduce(vcat, cf; init=Int[])))
-                local_id = Dict(k => j for (j, k) in enumerate(used))
-                cells = [MeshCell(VTKCellTypes.VTK_QUADRATIC_TRIANGLE, [local_id[k] for k in c]) for c in cf]
-                vtk = vtk_grid(joinpath(dir, "contact_$i"), X[:, used], cells)
-                vtk["joined", VTKCellData()] = [Int(any(>(0), after[c])) for c in cf]
-            else
-                vtk = vtk_grid(joinpath(dir, "contact_nodes_$i"), X[:, on],
-                               [MeshCell(VTKCellTypes.VTK_VERTEX, [j]) for j in eachindex(on)])
-                vtk["joined", VTKPointData()] = Int.(after[on] .> 0)
-            end
-            vtk["t_s", VTKFieldData()] = (i - 1) * dt
-            pvd[i - 1] = vtk
-            vtk_save(vtk)
-        end
-    end
-    collection("contact_nodes")
-    collection("contact")
-    return joinpath(dir, "contact.pvd")
-end
-
-"""
-    contact_surface_gif(levelset_dir, out_gif; duration=10.0, pvbatch="/opt/ParaView/bin/pvbatch")
-
-GIF of a run's `contact.pvd` (write it with `contact_vtk` first), rendered by ParaView's `pvbatch` with
-`contact_surface_view.py`: the surface at an angle and from straight above, faces grey (free),
-orange (in contact from the start) or red (in contact after a node joined), joined nodes as red dots.
-At most 200 frames, played in `duration` s.
-"""
-function contact_surface_gif(levelset_dir, out_gif; duration=10.0, pvbatch="/opt/ParaView/bin/pvbatch")
-    pvd = joinpath(levelset_dir, "data", "vtkFiles", "contact.pvd")
-    frames = mktempdir()
-    Base.run(`$pvbatch --force-offscreen-rendering $(joinpath(@__DIR__, "contact_surface_view.py")) $pvd $frames 200`)
-    fps = round(Int, count(endswith(".png"), readdir(frames)) / duration)   # strided frames play in ~duration
-    palette = joinpath(frames, "palette.png")
-    Base.run(`ffmpeg -v error -y -framerate $fps -i $(joinpath(frames, "f_%04d.png")) -vf palettegen $palette`)
-    Base.run(`ffmpeg -v error -y -framerate $fps -i $(joinpath(frames, "f_%04d.png")) -i $palette -lavfi paletteuse $out_gif`)
-    return out_gif
 end
 
 """
     contact_vtks(; shape=:Tet, nz=6, sim_time=60.0)
 
-`contact_vtk` and `contact_surface_gif` (into `comparison_update/contact_surface.gif`) of every growing-set run of `main`'s cases.
+`write_contact_series` on each growing-set run's node positions (the series is rewritten with one entry
+per `node_points` file) and `contact_surface_gif` (into `comparison_update/contact_surface.gif`), for every
+run of `main`'s cases.
 """
 function contact_vtks(; shape=:Tet, nz=6, sim_time=60.0)
     proot, oroot = plate_root(shape, nz, sim_time), out_root(shape, nz, sim_time)
@@ -461,7 +330,9 @@ function contact_vtks(; shape=:Tet, nz=6, sim_time=60.0)
         run = joinpath(oroot, c, "levelset_update")
         isdir(run) || continue
         model, scene, _ = case_from_plate(joinpath(proot, c); shape, nz)
-        @info "contact.pvd of $c: " * contact_vtk(model, run; dt=scene.t_steps)
+        r = _read_run(model, run)
+        @info "contact.pvd of $c: " * write_contact_series(joinpath(run, "data"), model, r.pos3D, r.join_steps;
+                                                            dt=scene.t_steps)
         @info "Contact surface GIF: " * contact_surface_gif(run, joinpath(oroot, c, "comparison_update",
                                                                          "contact_surface.gif"))
     end

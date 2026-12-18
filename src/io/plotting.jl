@@ -232,8 +232,6 @@ function _tet_edge_paths(IEN::Matrix{Int})
     return collect(values(paths))
 end
 
-const _TET_FACES = ((1, 2, 3), (1, 2, 4), (1, 3, 4), (2, 3, 4))
-
 # The boundary of a tet mesh (faces of one tet only): its edge paths, as `_tet_edge_paths`, and its nodes.
 function _tet_boundary_paths(IEN::Matrix{Int})
     paths = Dict{NTuple{2,Int},Vector{Int}}()

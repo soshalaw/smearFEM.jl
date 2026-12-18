@@ -58,7 +58,7 @@ end
 function probe_case(out, mesh, probe, R, force, n; sensitivities)
     if mesh in FREE_TOP && !haskey(_BLOBS, mesh)
         elem_size = mesh === :obs_cylinder ? 5.0 : 4.0
-        _BLOBS[mesh] = blob_stokes(mesh, elem_size, PM.η; out_dir=mkpath(joinpath(out, "meshes", string(mesh))))
+        _BLOBS[mesh] = blob_stokes(mesh, elem_size, PAPER1.η; out_dir=mkpath(joinpath(out, "meshes", string(mesh))))
     end
     model, scene, x_p, _ = setup(mesh, probe, R, n, force)
     kw = x_p === nothing ? (;) : (; x_p)

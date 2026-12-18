@@ -10,33 +10,26 @@
 #
 #   julia -O3 --threads=auto --project experiments/stokes/probe_stress.jl [--out=DIR] [--steps=100] [--fd=true]
 
-include(joinpath(@__DIR__, "probe_sizes.jl"))
-include(joinpath(@__DIR__, "probe_meshes.jl"))
+@isdefined(PAPER1) || include(joinpath(@__DIR__, "paper1_cases.jl"))
+@isdefined(setup) || include(joinpath(@__DIR__, "probe_meshes.jl"))
+@isdefined(run_until_fold) || include(joinpath(@__DIR__, "probe_runs.jl"))
+using Printf
 
 const VISUAL = Set([(m, p, "z_xy10") for m in (:cyl_tet, :box_tet, :obs_cylinder, :blob_dome, :blob_lumpy)
                     for p in ("flat", "sphere_R25", "ellipsoid_30x15x15")])
 
 function one_run(mesh, pname, probe, R, fname, frac, nsteps; out, visual)
-    n = nsteps
-    status, n_fold = "ok", 0
-    local model, scene, res, x_p, t
-    for attempt in 1:2
-        try
-            model, scene, x_p, d0 = setup(mesh, probe, R, n, frac)
-            kw = x_p === nothing ? (;) : (; x_p)
-            t = @elapsed res = simulate_probe(model, scene, probe; kw...)
-            break
-        catch e
-            msg = sprint(showerror, e)
-            m = match(r"folded at step (\d+)", msg)
-            if attempt == 1 && m !== nothing && parse(Int, m[1]) > 2
-                n_fold = parse(Int, m[1]); n = n_fold - 1; status = "fold at step $n_fold"
-                continue
-            end
-            return (; mesh, probe=pname, force=fname, status="error: " * first(replace(msg, '\n' => ' '), 160),
-                    βc=SLIP[].βc, βb=SLIP[].βb, F=SLIP[].F, steps=0)
-        end
+    local run
+    try
+        run = run_until_fold(n -> setup(mesh, probe, R, n, frac), probe, nsteps)
+    catch e
+        msg = sprint(showerror, e)
+        return (; mesh, probe=pname, force=fname, status="error: " * first(replace(msg, '\n' => ' '), 160),
+                βc=SLIP[].βc, βb=SLIP[].βb, F=SLIP[].F, steps=0)
     end
+    (; model, res, t, n_fold) = run
+    n = n_fold === nothing ? nsteps : n_fold - 1
+    status = n_fold === nothing ? "ok" : "fold at step $n_fold"
     F = res.force                                        # rows x, y, z
     want = SLIP[].F .* frac[[2, 3, 1]]
     ferr = maximum(abs.(F .- want)) / SLIP[].F
@@ -50,9 +43,10 @@ function one_run(mesh, pname, probe, R, fname, frac, nsteps; out, visual)
     if visual
         dir = joinpath(out, string(mesh), "$(pname)_$(fname)")
         mkpath(dir)
-        write_case(dir, model, scene, res, probe, R)
+        write_probe_run(dir, model, res; dt=PAPER1.dt, probe, R)
         model.mesh_x.volume_element_shape === :Tet &&
-            case_gif(joinpath(dir, "probe.gif"), model, res, "$mesh  $pname  force $fname", R)
+            contact_gif(joinpath(dir, "probe.gif"), model, res.pos3D, contact_join_steps(res, model.mesh_u.nNodes);
+                        dt=PAPER1.dt, probe_position=res.probe_position, R, title="$mesh  $pname  force $fname")
     end
     @info @sprintf("βc %-5g βb %-5g %-13s %-19s %-7s %-22s steps %3d travel %6.2f drift (%6.2f, %6.2f) contact %3d -> %3d inv %d dV %.1e Ferr %.0e %.0f s",
                    SLIP[].βc, SLIP[].βb, mesh, pname, fname, status, n, row.travel_z, row.drift_x, row.drift_y, row.contact_start,
@@ -67,7 +61,7 @@ function fd_check(mesh, pname, probe, R, fname, frac; n=15)
     kw = x_p === nothing ? (;) : (; x_p)
     res = simulate_probe(model, scene, probe; kw..., sensitivities=true)
     S = res.sensitivity
-    θ0 = (PS.η, SLIP[].βc, SLIP[].βb)
+    θ0 = (PAPER1.η, SLIP[].βc, SLIP[].βb)
     set!(j, v) = j == 1 ? (model.η = [v]) : j == 2 ? (scene.β_top = [v]) : (scene.β = [v])
     rows = []
     for j in 1:3
@@ -112,11 +106,12 @@ end
 const SLIP_SETUPS = [(:cyl_tet, "sphere_R25", "z_xy10"), (:box_hex, "ellipsoid_30x15x15", "z_x10"),
                      (:blob_dome, "sphere_R25", "z_xy10")]
 
-function stress_main(; out=joinpath(homedir(), "probe_stress"), steps=100, fd=true, meshes=MESHES, parts=(:matrix, :slip, :fd))
+function stress_main(; out=resolve_data_path("experiments/sim_data/probe_stress"), steps=100, fd=true,
+                     meshes=MESHES, parts=(:matrix, :slip, :fd))
     mkpath(out)
     rows, srows, fdrows = [], [], []
     if :matrix in parts
-        SLIP[] = (βc=PS.β, βb=PS.β, F=PS.F)
+        SLIP[] = (βc=PAPER1.β, βb=PAPER1.β, F=PAPER1.F)
         for mesh in meshes, (pname, probe, R) in PROBES, (fname, frac) in FORCES
             row = one_run(mesh, pname, probe, R, fname, frac, steps; out, visual=(mesh, pname, fname) in VISUAL)
             row.status == "ok" || @warn "$mesh $pname $fname: $(row.status)"
@@ -124,7 +119,8 @@ function stress_main(; out=joinpath(homedir(), "probe_stress"), steps=100, fd=tr
         end
     end
     if :slip in parts
-        for (mesh, pname, fname) in SLIP_SETUPS, βc in PAPER1_BETA, βb in PAPER1_BETA
+        betas = [c.β for c in PAPER1_SLIP]
+        for (mesh, pname, fname) in SLIP_SETUPS, βc in betas, βb in betas
             SLIP[] = (; βc, βb, F=f_ext(βc))
             _, probe, R = _probe(pname)
             row = one_run(mesh, pname, probe, R, fname, _force(fname), steps; out, visual=false)
@@ -154,6 +150,6 @@ end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     arg(k, d) = (a = filter(startswith("--$k="), ARGS); isempty(a) ? d : split(only(a), "=")[2])
-    stress_main(; out=String(arg("out", joinpath(homedir(), "probe_stress"))), steps=parse(Int, arg("steps", "100")),
-                fd=parse(Bool, arg("fd", "true")), parts=Tuple(Symbol.(split(arg("parts", "matrix,slip,fd"), ","))))
+    stress_main(; out=String(arg("out", resolve_data_path("experiments/sim_data/probe_stress"))),
+                steps=parse(Int, arg("steps", "100")), fd=parse(Bool, arg("fd", "true")), parts=Tuple(Symbol.(split(arg("parts", "matrix,slip,fd"), ","))))
 end

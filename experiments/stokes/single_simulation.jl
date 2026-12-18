@@ -54,9 +54,7 @@ function const_vel(r::Float64, h::Float64,
     write_sim_data(model, scene, camera_matrix, obj_pose, z_angle_list, filepath)
 end
 
-# Paper 1's six slip cases (4TU ground truth): β and the force that gives each the same squeeze.
-const PAPER1_SLIP = [(β=0.01, F=8341.05), (β=10.0, F=9126.09), (β=50.0, F=9371.415),
-                     (β=100.0, F=9518.61), (β=500.0, F=9714.87), (β=1000.0, F=9813.0)]
+@isdefined(PAPER1_SLIP) || include(joinpath(@__DIR__, "paper1_cases.jl"))
 
 """
     paper1_slip(; element_shape=:Tet, nz=6, sim_time=20.0, t_steps=0.1, cases=PAPER1_SLIP)

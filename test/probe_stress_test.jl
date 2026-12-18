@@ -17,13 +17,13 @@ end
 
 @testset "probe stress" begin
     @testset "$mesh" for mesh in MESHES
-        SLIP[] = (βc=PM.β, βb=PM.β, F=PM.F)
+        SLIP[] = (βc=PAPER1.β, βb=PAPER1.β, F=PAPER1.F)
         for (pname, probe, R) in PROBES, (fname, frac) in FORCES[[1, 3]]
             _, _, _, res = _stress_run(mesh, probe, R, frac)
             P = res.probe_position
             @test length(res.velocity) == 3
             # the prescribed force in x, y, z (res.force rows) from the scene rows (z, x, y)
-            @test maximum(abs.(res.force .- PM.F .* frac[[2, 3, 1]])) <= 1e-9 * PM.F
+            @test maximum(abs.(res.force .- PAPER1.F .* frac[[2, 3, 1]])) <= 1e-9 * PAPER1.F
             @test abs(res.volume[end] / res.volume[1] - 1) < 1e-3
             @test !isempty(res.contact_nodes) && length(res.contact_nodes) >= length(res.contact_history[1])
             @test P[3, end] < P[3, 1]
@@ -49,15 +49,15 @@ end
         @test drift[(0.01, 0.01)] > 10 * drift[(0.01, 1000.0)]
         @test drift[(1000.0, 0.01)] > 10 * drift[(1000.0, 1000.0)]
         @test drift[(0.01, 1000.0)] > drift[(1000.0, 1000.0)]
-        SLIP[] = (βc=PM.β, βb=PM.β, F=PM.F)
+        SLIP[] = (βc=PAPER1.β, βb=PAPER1.β, F=PAPER1.F)
     end
 
     @testset "sensitivities on a blob vs finite differences" begin
-        SLIP[] = (βc=PM.β, βb=PM.β, F=PM.F)
+        SLIP[] = (βc=PAPER1.β, βb=PAPER1.β, F=PAPER1.F)
         _, probe, R = _probe("sphere_R25")
         model, scene, kw, res = _stress_run(:blob_dome, probe, R, _force("z_xy10"); n=4, sensitivities=true)
         S = res.sensitivity
-        θ0 = (PM.η, PM.β, PM.β)
+        θ0 = (PAPER1.η, PAPER1.β, PAPER1.β)
         set!(j, v) = j == 1 ? (model.η = [v]) : j == 2 ? (scene.β_top = [v]) : (scene.β = [v])
         for j in 1:3
             ε = 1e-5 * θ0[j]
@@ -92,7 +92,7 @@ end
         end
     end
 
-    SLIP[] = (βc=PM.β, βb=PM.β, F=PM.F)
+    SLIP[] = (βc=PAPER1.β, βb=PAPER1.β, F=PAPER1.F)
     _, probe, R = _probe("sphere_R25")
     runs = Dict(m => _stress_run(m, probe, R, _force("z_xy10"); n=3) for m in (:cyl_tet, :cyl_hex, :blob_dome))
 
@@ -127,7 +127,7 @@ end
         model, _, _, res = runs[:cyl_tet]
         join_steps = contact_join_steps(res, model.mesh_u.nNodes)
         dir = mktempdir()
-        pvd = write_contact_series(dir, model, res.pos3D[1:end-1], join_steps; dt=PM.dt)
+        pvd = write_contact_series(dir, model, res.pos3D[1:end-1], join_steps; dt=PAPER1.dt)
         vtk_dir = joinpath(dir, "vtkFiles")
         @test pvd == joinpath(vtk_dir, "contact.pvd") && isfile(joinpath(vtk_dir, "contact_nodes.pvd"))
         @test all(isfile(joinpath(vtk_dir, "contact_$i.vtu")) for i in 1:3)
