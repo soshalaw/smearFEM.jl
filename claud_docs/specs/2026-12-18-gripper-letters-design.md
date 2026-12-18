@@ -124,8 +124,15 @@ Stylised to what flat fingers can make (owner can change them; they live in one 
    test by linear sub-tets through the mid-nodes, 8 per Tet10, since the deformed P2 edges are curved; distance to the
    boundary's linear sub-triangles, 4 per Tri6) → the perception-like band field of `_blob_field` → `mesh_from_field` → Stokes
    model (the `blob_stokes` construction). Serves two uses: the planner's coarse model of the plant's current shape
-   (every pinch) and the plant's own remesh when its mesh degrades (node inversions or worst quality < 0.15 ⓒ, and
-   after a fold, from the last good step). The initial cube comes through the same path (box signed distance), so
+   (every pinch) and **remeshing while deforming** (owner, 2026-12-18: "the pipeline should be able to remesh while
+   deforming if elements fold"): during any pinch, plant or planner candidate, the run pauses at the first step where
+   an element next to the contact is inverted at a node or its worst mean ratio drops below 0.15 ⓒ (before a fold at
+   a quadrature point), the reached shape is remeshed, each finger is backed off along its axis to just touch the new
+   surface (the new boundary can sit up to ~Δ/2 off the finger), and the pinch continues with the remaining closing
+   distance. A fold that still happens is handled the same way from the last good step. Found 2026-12-18: the forward
+   Stokes model has no remesh yet (memory.md 2026-12-17: "not started"); `occlusion-fill`'s monitor and interior
+   remeshers serve the elastic volume update only and keep the surface, while pinch folds are surface elements at the
+   finger edges, so this full remesh is new. The initial cube comes through the same path (box signed distance), so
    every model has the same boundary sets (free surface = contact pool, table = bottom).
 5. **Outline and match** (experiments): top-view shadow = union of the boundary faces projected on xy, rasterised at
    0.25 mm ⓒ; match = IoU with the letter mask, maximised over translations of the target within ±4 mm ⓒ (the cube
@@ -135,8 +142,7 @@ Stylised to what flat fingers can make (owner can change them; they live in one 
    removes excess material minus the area that removes letter. The best K = 12 ⓒ go to the FE model (planner mesh,
    elem 4 mm ⓒ); a candidate that folds or fails is infeasible. Execute the best predicted IoU on the plant (elem 3 mm
    ⓒ); stop when no candidate improves the predicted IoU by ≥ 0.005 or after 10 pinches ⓒ. Log both scores of every
-   evaluated candidate (where the FE model overrules the kinematic ranking is part of the story). A fold on the plant
-   ends that pinch at the last good step (the shape it reached is kept), the plant remeshes and the planner goes on.
+   evaluated candidate (where the FE model overrules the kinematic ranking is part of the story).
 7. **Driver and views** (experiments): `xmas.jl` runs the four letters; `gripper_render.py` (vtk offscreen, as
    probe_render.py) draws the 3D GIF with the fingers; top-view GIFs with Plots; ParaView series with a finger
    surface series (`fingers.pvd`); `xmas.png`/`xmas.gif` and a README in the output folder.
@@ -144,8 +150,8 @@ Stylised to what flat fingers can make (owner can change them; they live in one 
 ## Order of work and decision gates
 
 1. Finger shape + N-probe solver + table contact, with tests (below).
-2. **Spike (gate):** one centred pinch on the cube at plant resolution: notch depth and shape vs d, lateral bulge,
-   folds, run time; one corner-versus-face pinch to measure the asymmetry. If the plant folds before d = 4 mm, revisit
+2. **Spike (gate):** one centred pinch on the cube at plant resolution (no remesh yet): where the quality trigger
+   fires, notch depth and shape vs d, lateral bulge, run time; one corner-versus-face pinch to measure the asymmetry. If the plant folds before d = 4 mm, revisit
    finger rounding, step size or element size, and stop to ask the owner if that does not fix it; otherwise go on and
    report the spike's numbers with the results.
 3. Outline/match, letter masks, remeshing, with tests.
@@ -167,7 +173,7 @@ Stylised to what flat fingers can make (owner can change them; they live in one 
 
 ## Constraints and risks
 
-- Folds at the finger edges on deep pinches: rounded edges, 0.5 mm steps, remeshing, folds = infeasible candidates.
+- Folds at the finger edges on deep pinches: remeshing while deforming (component 4), rounded edges, 0.5 mm steps.
 - Reachability: one-sided notches (A's base slot) rely on the asymmetry above; greedy planning may stall in a local
   optimum. Mitigation: a 2-step look-ahead over the top 3 when no single pinch helps (add only if needed). The letters
   may stay rough; the IoU is reported honestly.
