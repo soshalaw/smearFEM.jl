@@ -199,7 +199,8 @@ each edge. Only hexes are generated: `element_shape` is not used beyond the erro
 - `IEN::Matrix{Int64}` : ((p+1)^3, ne^3) element connectivity
 - `ID::Matrix{Int64}` : (3, nNodes) DOF numbering
 - `IEN_top::Matrix{Int64}`, `IEN_bottom::Matrix{Int64}` : ((p+1)^2, ne^2) faces on the top and bottom
-- `IEN_side::Matrix{Int}` : empty
+- `IEN_side::Matrix{Int}` : ((p+1)^2, 4ne^2) faces on the four sides (x = ∓lx/2, then y = ∓ly/2), nodes in
+  the order of `IEN_top`, wound outward
 - `nNodes::Int` : nodes along each edge, `p*ne + 1`
 - `[BorderNodes, BottomBorderNodes, TopBorderNodes]` : nodes on the four sides, and on the bottom
   and top but not on a side
@@ -213,7 +214,7 @@ function _meshgrid_cuboid(lx::X, ly::Y, lz::Z, ne::Int64; element_shape::Symbol=
     IEN = _cuboid_connectivity(ne, basis_order)
     IEN_top, IEN_bottom = _cuboid_faces(IEN, ne, basis_order)
     ID = _dof_ids(3, nNodes^3)
-    IEN_side = Matrix{Int}(undef, 0, 0)
+    IEN_side = _cuboid_side_faces(IEN, ne, basis_order)
     return NodeList, IEN, ID, IEN_top, IEN_bottom, IEN_side, nNodes,
            [BorderNodes, BottomBorderNodes, TopBorderNodes]
 end
@@ -300,6 +301,28 @@ function _cuboid_connectivity(ne::Int, p::Int)
     return IEN
 end
 
+# Faces of the elements on the four sides of the grid: x = min, x = max, y = min, y = max. Each
+# face lists its nodes in the order of a top face (`_HEX_TOP_FACE`): the top face's in-plane
+# steps (a, b) are mapped onto the side's two in-plane axes so that the face is wound outward
+# (as the top face is), and the local node with those steps on the side is taken.
+function _cuboid_side_faces(IEN::Matrix{Int64}, ne::Int, p::Int)
+    local_nodes = _HEX_LOCAL_NODES[p]
+    template = [local_nodes[l][1:2] for l in _HEX_TOP_FACE[p]]
+    # (axis fixed, its value, axis of the template's 1st step, axis of its 2nd step)
+    sides = ((1, 0, 3, 2), (1, p, 2, 3), (2, 0, 1, 3), (2, p, 3, 1))
+    elem(i, j, k) = (k - 1)*ne^2 + (j - 1)*ne + i
+    faces = Vector{Vector{Int}}()
+    for (ax, val, sa, ta) in sides
+        order = [findfirst(t -> t[ax] == val && t[sa] == s1 && t[ta] == s2, local_nodes)
+                 for (s1, s2) in template]
+        for k in 1:ne, m in 1:ne
+            e = ax == 1 ? elem(val == 0 ? 1 : ne, m, k) : elem(m, val == 0 ? 1 : ne, k)
+            push!(faces, IEN[order, e])
+        end
+    end
+    return reduce(hcat, faces)
+end
+
 # Top faces of the last element layer and bottom faces of the first. With one layer (ne = 1) the
 # top stays zero: the original generator filled only the bottom then.
 function _cuboid_faces(IEN::Matrix{Int64}, ne::Int, p::Int)
@@ -379,12 +402,12 @@ Set up the mesh grid for a 3D cylinder
 function _meshgrid_cylinder(r::T, h::U, ne::Int64; element_shape::Symbol=:Hex,
                             basis_order::Int=1) where {T<:Number,U<:Number}
     @info "Representing fields / geometry using $element_shape order-$basis_order basis functions"
-    NodeList, IEN, ID, IEN_top, IEN_bottom, _, _, BorderNodes =
+    NodeList, IEN, ID, IEN_top, IEN_bottom, IEN_sides, _, BorderNodes =
         _meshgrid_cuboid(1, 1, 1, ne; element_shape=element_shape, basis_order=basis_order)
     NodeList = _inflate_cylinder(NodeList, -0.5, 0.5, -0.5, 0.5, r, h)
 
     mesh = MeshgridCylinder(r=r, h=h, NodeList=NodeList, IEN=IEN, IEN_top=IEN_top, IEN_bottom=IEN_bottom,
-        ID=ID, volume_element_shape=element_shape, basis_order=basis_order,
+        IEN_sides=IEN_sides, ID=ID, volume_element_shape=element_shape, basis_order=basis_order,
         nNodes=size(NodeList, 2), ne=ne^3,
         side_nodes=BorderNodes[1], top_nodes=BorderNodes[3], bottom_nodes=BorderNodes[2])
     return mesh

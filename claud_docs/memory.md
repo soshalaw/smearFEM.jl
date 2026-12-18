@@ -4132,6 +4132,121 @@ Results (SSD `Data/experiments/sim_data/levelset_contact_squeeze/Tet2_nz6/`, 8.4
 - vs TFEM at 5 s: δh 4.277e-4, δr 6.290e-4, identical for A and B; h 37.51 mm (TFEM).
 - Time: plate 48 ms/step, level-set probe 52 ms/step (2000 steps each, VTK writing excluded).
 Gotcha: get_r at t = 0 gives r = R at every level, so an r(z) plot there zooms into round-off; the plots use 1.25/2.5/5 s.
+## 2026-12-17 (afternoon) — surface quadrature verified; node release on `features/probe_node_release`
+
+### Surface rule (owner: "The 3-point surface rule is still a real defect ultrathink verify this")
+Scripts: scratch `quadver/` (lib.jl swaps `get_surface_basis_functions` for an exact rule: Tri Dunavant 6-point,
+Quad 3×3; rank.jl; sim.jl = one force step of `simulate`, r 25, h 40, η 100, F −9518.61, β_top = β).
+- Theory: Ciarlet's quadrature condition for P_k / Q_k is exactness on P_{2k-2} = P_2; both the Tri 3-point (edge
+  midpoints) and the Quad 2×2 rule meet it, so at FIXED β the energy-norm order is not lost (the slip term only has to
+  stay positive on the viscous kernel, the in-plane rigid modes, and it does). The defect is β-robustness.
+- Global rank of the assembled scalar slip mass (top and bottom faces): Tet10 Gmsh ne 4/6/10: null space 41/74/179 =
+  EVERY face-vertex node (null-space weight 1.00 on vertices), exact rule: none. Hex27 structured ne 4/6/10: null 17/25/41
+  = nodes − 4·faces = 4ne+1, spread over corners/edges (centres 0.08); exact rule: none. No negative eigenvalues.
+- No-slip limit β = 1e8: bottom vertex u_t RMS / side u_r: Tet code rule 0.20, 0.15, 0.11, 0.093, 0.075, 0.065
+  (ne 4…14; ~h^0.9), exact 8e-7; Hex code 0.040 → 0.0078 (ne 4…12), exact 5e-7. Mid nodes stick with either rule.
+- Code vs exact rule, plate velocity U (side u_r), Tet: β 1: ≤ 8e-6 (6e-5). β 100: 1.1e-3 → 1.0e-5 (6e-3 → 4e-4),
+  ~h^2.5, below the discretization error. β 1e4: 1.4e-2, 9.3e-3, 6.5e-3, 5.1e-3, 3.9e-3, 3.3e-3 (3.5e-2 → 7.2e-3),
+  ~h^1.2, still falling; β 1e8 alike. Hex: ≤ 2.3e-3 (6.6e-3) at β 100, ≤ 1.1e-3 (4.1e-3) at 1e4 (slow decay),
+  7e-4 → 8e-5 (h²) at 1e8; both Hex families extrapolate to the same limits (1e-4 in U).
+- Caveat that matters for a fix: on COARSE Tet meshes at high β the code rule is CLOSER to the fine exact reference
+  (ne 6, β 1e4: U 0.22 % vs 1.1 %; u_r 1.3 % vs 3.4 %): the free vertices offset the coarse mesh's no-slip stiffness.
+  Switching to the exact rule fixes the no-slip limit and the order but makes ne ≤ 10 Tet results move by ~1 % at high β.
+  The two Tet families' 3-level extrapolations differ by 0.2 % (non-nested Gmsh meshes: unreliable), so it is not
+  proven that the code rule converges to the same limit; the difference was still falling at ne 14.
+- Not changed: one line in `get_surface_basis_functions` (Tri 6, Quad 3) would do it, but it moves every result
+  (owner's decision). `get_quadrature(:Tri, 6)` now exists (added on features/probe_node_release).
+
+### Node release (owner: "put the code for release rule in to features/probe_node_release")
+Branch from `features/level_set_contact` dba8366. Design (mine, documented in the docstring; owner said not the focus):
+lagged like joins; criterion = recovered pressure, not λ_k; release_tol relative to max|p| (0.05); released nodes are
+not projected and cannot rejoin in the same update; set change → `_reanalyse!` (a 0 → 1 diagonal as well).
+Measured (scratch `release/`): Hex flat and sphere R50, push 3 / pull 3 (velocity): no release on the push, all nodes
+(169 / 81) at the first pull step, then F = 0 and v = 0 exactly. Tet flat: 39 vertex λ > 0 each push step, 0 released;
+the pull releases all 269 (230 had λ > 0). Tet sphere R50 straight push, tol 1e-6: 1 node released per step from step 4
+with 5 rejoins (chatter); tol 0.01 every other step; tol ≥ 0.05 none (also sliding [x 0.3, y −0.1]). F_z changed 0.2 %
+(straight) and 0.8 % (sliding) with tol 1e-6. Hex: never released on a push. Stokes is instantaneous: reversing u_p
+flips every traction, so a pure pull releases the whole set in one step; partial release needs a mixed motion.
+Tests "node release" (56): exact face mass (area, SPD, ∫N_vertex = 0 on a straight Tri6 face: rim faces are curved in
+plane, ∫N_vertex ≈ ±0.003 A there), uniform/linear p recovered to 1e-12 (Hex top), pull/push on Hex flat and sphere,
+force control after letting go throws, Tet vertex λ do not release, default tol keeps the Tet sphere push clean, FD with
+a release (ellipsoid, all 3 θ, ≤ 1e-5, same history at ±ε), two windows = one run split before and after the release
+(model rebuilt per split: `update_model!` moves the reset state). Full probe file 388/388 (3m37s), fem_test 13/13.
+
+## 2026-12-17 (evening) — surface rule decided by testing: keep Tri 3-point / Quad 2×2
+Owner: "decide the best approach by testing". Scratch `quadver/` run10.jl (10 force steps, F −9518.61, observables:
+compression 40 − h_end and the side profile r(ζ) − 25 by degree-6 least squares at 16 levels), shear.jl (one step,
+F = [−9518.61, 3000, 0]: U_n, U_t), analyse10.jl / robust.jl / an8.jl / anshear.jl. Reference: per-rule Richardson
+limit from the three finest meshes (Tet ne 14/18/22, Hex 10/12/16), error vs their mean; the ranking was also checked
+against each rule's own limit (same result). Tet limits of the two rules agree to 4e-4 (compression, β 1e4), 1e-3
+(β 1e8), 5e-3 (bulge): both converge to the same answer.
+Relative errors, code / exact rule:
+- Tet compression β 1e4: ne 4 1.2e-2/2.6e-2, ne 6 8.4e-3/1.8e-2, ne 10 4.4e-3/9.6e-3, ne 14 2.7e-3/6.0e-3,
+  ne 22 1.3e-3/3.0e-3; bulge ne 6 1.8e-2/3.1e-2, ne 22 7.4e-3/9.5e-3. β 1e8 alike (bulge ne 22 8.9e-3/9.7e-3: the
+  exact rule converges faster in the bulge and would cross beyond ne ~25). β 100: compression equal, bulge exact
+  slightly better from ne 6 (8.8e-3/8.7e-3 at ne 6, 2.5e-3/2.2e-3 at ne 22).
+- Tet shear β 1e4: U_t ne 6 7.0e-3/1.8e-2, ne 22 4.6e-4/2.2e-3; U_n alike; β 100 equal (≤ 10 %).
+- Hex (structured, first order from the rim): code ≤ exact everywhere, differences ≤ 30 % of the error.
+Decision: keep the current rule (no code change). Why it wins: the rank-deficient slip mass relaxes the coarse mesh's
+over-stiff (locking-like) no-slip, like reduced integration; the free vertex slip at β → ∞ is a local artefact.
+Separate finding: with a tangential plate force, `simulate` fails at β = 1e8 with EITHER rule ("lagged solve did not
+converge", refinement residual ~1e-8 > 1e-9; Tet ne 4 and 6); β = 1e6 works. Penalty conditioning, not the rule.
+
+## 2026-12-17 (night) — shear failure at β 1e8 fixed (owner: "fix the shear failure at β 1e8")
+Diagnosis (scratch quadver/diag8.jl, Tet ne 4, F [−9518.61, 3000, 0]): after the direct solve and 5 refinement rounds
+‖r‖/‖b‖ oscillates 1.5e-9 … 4.5e-8 for the plate unit loads, while the normwise backward error is ~1e-19 and the
+componentwise ~5e-16: the solve is backward stable, the stopping test (‖r‖ ≤ 1e-9 ‖b‖) is unreachable (K diagonal
+6.4e2 … 2.0e11). Not the surface rule (failed with the exact rule too), not Pardiso scaling (iparm 11/13 already on).
+Fix: `_backward_error` in squeeze_system.jl; `_lagged_solve!` treats z (w) as converged when the residual test passes
+OR ω ≤ 64 eps (only evaluated when the residual test fails). Results (fix8.jl, 3 steps): Hex/Tet ne 4/6, β 1e4 … 1e12
+all run; U_n, U_t at 1e7 and 1e8 equal to ≤ 1e-7; 1e12 drifts 2e-4 in U_t (round-off); max |dX/dβ| falls 100× per
+decade (∝ 1/β², the slip-length limit). squeeze_system 263/263, stokes 3770/3770. `_probe_solve!` stops after
+max_rounds without error and `_refined_solve!` (elastic) was not changed.
+
+## 2026-12-17 (late night) — the round-off stop in the probe and elastic loops (features/probe_node_release)
+- Owner: "yes" to testing both other refinement loops at β 1e8 and giving them the same stop.
+- Measured (flat probe, shear cp [-9518.61, 3000, 0], force, β = β_top): Hex β 1e8 stalls at rel. residual 5.3e-10
+  (tol 1e-12), 5 rounds, returned silently; Tet reaches 1e-12. Elastic `simulate` (Hex ne 3, force and displacement,
+  sensitivities) runs at β 0.5 … 1e12 without a stall.
+- Oettli-Prager ω read 1.0 in every probe solve, even converged ones: rows with one off-diagonal entry pin an unknown to
+  zero, so (|K||x|+|b|)_i equals |r_i| ~ 1e-17. Fix: floor each row's scale at eps × max scale (rows far below it are
+  measured normwise). Loosens the squeeze test only, so its runs stay as before.
+- `_backward_error`/`_ROUNDOFF` moved to elastic_system.jl (shared helpers there). Probe loop: stop on residual OR ω ≤
+  64 eps, else throw "probe solve did not converge" after max_rounds (was silent). Elastic: `while r > tol·nb && ω > 64 eps`.
+- After: probe Hex/Tet β 1e4 … 1e12 all run; U at 1e7 vs 1e8 agree to 5e-7; 1e12 drifts ~1e-3 in U_x (as squeeze 2e-4).
+- Tests: linear_elasticity 62, probe 391 (new "shear near no-slip (β 1e8)", 3), squeeze_system 263.
+
+## 2026-12-17 (late): flat probe vs top plate, paper-1 slips, force [c, c, c]
+Script `/home/user/flat_probe_vs_plate/compare.jl ne out.csv 1 βs [fixed]` (not committed). 50 steps, relative diffs:
+ne 6, all six β (0.01-1000): pos ≤ 1.2e-10, vel ≤ 1.4e-10, F ≤ 1e-12, dX/dη ≤ 1.9e-7, dX/dβ ≤ 1.8e-8 (169 nodes).
+ne 16 (1089 nodes): β 0.01, 10 with the contact update ≤ 1.2e-10; β 50-1000 FAIL with the update: side nodes join the
+contact (structured MeshgridCylinder has no IEN_sides, so they carry the normal constraint without slip) and element
+4096 folds at steps 37-49. With `contact_update=false` (the plate's fixed set): pos ≤ 1.9e-10 (≤ 1.9e-8 mm), vel
+≤ 1.1e-10, F ≤ 3.1e-12, dX/dη ≤ 8.5e-10, dX/dβ ≤ 2.8e-8. ~280 s per run for each solver.
+
+## 2026-12-17 (night): structured side faces; the ne 16 fold is not a contact problem
+- Owner: "add side faces to the structured cylinder too". `_cuboid_side_faces` (mesh_structured.jl) builds the cube
+  grid's four lateral face sets in IEN_top's node order, wound outward; `_meshgrid_cylinder` passes them as
+  `IEN_sides` ((p+1)^2 × 4ne^2; checked: r = 25 to 4e-15, 64/64, 36/36, 144/144 outward for ne 4/3/6, p 2/1/2).
+  Probe tests 391/391 (the release recovery test drops the side faces explicitly, as it assumed). a2e4751.
+- The fold was NOT caused by missing side faces: the structured mesh with side faces folds element 4096 at steps 37
+  (β 1000) and 49 (β 50) exactly as before; the Gmsh cylinder (side faces since 5094d5f) folds at β 100/500/1000
+  (steps 40-48), passes β 50 (1.4e-10 vs the plate, 749 contact nodes).
+- Diagnostic (scratchpad fold/fold.jl, ne 16 β 1000, 36 steps): NO node joins the contact before the fold
+  (njoin 0, projection 0 every step), the probe run is the plate run. det J at element 4096's top corner node
+  (check point 21 = (1, -1, 1)) falls linearly 0.99 → 0.014 of its start value by step 36, while the side nodes
+  rise to 0.03 mm below the plate: the side surface rolls onto the plate under the tangential force (c ≈ 9.8e3 in
+  x and y, as large as paper 1's vertical one) and the rim corner element flattens. The plate solver has no fold
+  check and goes on with an inverted element; the probe throws. The fixed-contact runs (no fold check) agree with
+  the plate to 1.9e-10 over all 50 steps, inverted element included.
+- So: Lagrangian mesh limit of the scenario (rollover at the rim), not a contact-set bug. Needs a smaller tangential
+  force, a shorter run, or remeshing; not decided (owner).
+- Owner: "Smaller sideways force". compare.jl takes TSCALE (sideways rows x, y = TSCALE × c; vertical stays paper 1's
+  -F_ext(β)). TSCALE 0.5, ne 16 structured (side faces), contact update on, sensitivities on, 50 steps: all six β
+  run through, no fold, no side node joins (1089 = top nodes). Probe vs plate: positions ≤ 2.5e-10 (≤ 2.1e-8 mm),
+  velocity ≤ 9.1e-11, force ≤ 1.9e-12, dX/dη ≤ 6.5e-8, dX/dβ ≤ 5.1e-8. Travel x = y ≈ -6.3 … -8.2 mm, z ≈ -2.8 mm
+  (β ≥ 10); β 0.01 slides 2059 mm (almost free slip: nothing resists the sideways force). 180-300 s plate, 240-350 s
+  probe. Results: /home/user/flat_probe_vs_plate/ne16_t05.csv.
 
 ## 2026-12-17 (later): step 2 of the flat-probe ladder, paper-1 slips, growing contact set
 
@@ -4268,3 +4383,15 @@ Forward-model remesh = the separate plan the owner asked for on 2026-12-15; not 
   settings, not a controlled test of the mechanism. Stages B (substeps) and C (barrier) act on the interior; given
   class B only, they are not expected to help (not tested). Open for the owner: drop the stiffening (default 0),
   keep the limiter, stage D (class-B mid-node rule / curved interior mid-nodes / accept), the fill time.
+
+## 2026-12-18 — Integration: occlusion-fill (f5cfd99) and probe_node_release merged into features/integration
+
+- Reference runs (`experiments/integration/reference_runs.jl`, compare with `compare_reference.jl`): two runs of the line
+  agree exactly (also from different Gmsh folders). After both merges every output the line had is bit-identical, in all
+  6 cases including `:cyl_hex` (expected to change with the structured side faces: it did not). The only differences are
+  the new `released` outputs, which `compare_reference` prints as "Inf" because the key is missing on the old side.
+- `Pkg.test()` on this machine: line 99145 pass / 5 fail / 1 error; occlusion-fill tip 98832 / 9 fail; integration after
+  both merges 99790 / 9 fail / 1 error. Failures are the union of the baselines: Aqua stale deps, 4 gated-cost and 4
+  `NormalSearchCost` fits on φ_s fields, immersed-sphere drag (a probe solve that does not converge, this machine).
+- Merge resolutions: `_assert_topology_unchanged(mdl)` (squeeze_system.jl) now also guards `simulate_probe`;
+  `simulate_probe` returns both `node_inversions` and `released`; `release=false` is the default.

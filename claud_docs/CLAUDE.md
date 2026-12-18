@@ -33,7 +33,17 @@ quadrature (2×2 on 9 nodes) leaves the slip mass matrices singular: see memory.
 `_refined_solve!` also stop when the componentwise backward error (`_backward_error` in elastic_system.jl, Oettli-Prager,
 each row's scale floored at eps × the largest) is ≤ 64 eps: at β 1e8 the residual stalls near 1e-8 ‖b‖ (K entries 2e11
 next to 6e2) and the lagged solve threw. Checked only when the residual test fails, so other runs are bit-identical.
-Shear runs go to β 1e12. Tests: squeeze_system 263, linear_elasticity 62.
+Shear runs go to β 1e12. Tests: squeeze_system 263, linear_elasticity 62. The probe's `_probe_solve!` has the same
+stop (on Hex at β 1e8 it stalled at 5e-10 ‖b‖ and returned silently after 5 rounds; it now throws when neither test
+is met); probe shear runs to β 1e12 (Hex, Tet), test "shear near no-slip" in probe_test.
+The Tet10 surface quadrature, verified 2026-12-17
+(memory.md): Tet10's 3-point rule zeroes every face-vertex row (null space = all vertex nodes); at β → ∞ the vertices keep
+slipping (bottom u_t 6-20 % of the bulge velocity, ne 14-4) and the U difference to the exact rule falls only ~h^1.2
+(1.4 % → 0.33 %); at β ≤ 100 it is ≤ 0.1 % and falls ~h²; Hex 2×2 ≤ 0.1 % in U. **Decided by testing (owner: "decide the
+best approach by testing"): KEEP the current rule.** Against extrapolated fine-mesh limits (Tet up to ne 22 = 88k nodes,
+Hex up to ne 16; 10-step squeeze h(t) and bulge profile, one-step shear U_n, U_t) it is as accurate or more accurate at
+every mesh size and β tested (Tet β 1e4: 2-4× smaller error), except the Tet bulge at β 100 (exact ≤ 15 % better, both
+< 1 %). The free vertex slip at β → ∞ is local; the integrated response does not suffer. memory.md 2026-12-17 (evening).
 **Three-parameter fit (2026-12-15):** `fit_model`/`estimate_window`/`predict_window` take θ = [η, β] (slips tied:
 `_set_params!` empties `scene.β_top`) or θ = [η, β_top, β_b] (sets `β_top`, `β`); stats add "θ", "θList", "β_top"
 ("β" = bottom slip). Synthetic 3D side-node fits recover θ to ~1e-8 noise-free (gn, lm; shear and squeeze). With 0.05 mm
@@ -93,6 +103,17 @@ slips on probe × table. 220/220 runs finish 10 s, force to 5e-12; FD ≤ 5e-7 (
 on a dome drags material, volume −2.4 %), face-quantized slip on coarse Hex. Results `/home/user/probe_stress/` (README).
 Release of contact nodes: not built, on purpose (owner, 2026-12-17: a later, separate branch; scenarios are designed
 so it does not matter, i.e. no retraction). Raw λ_k is not a valid release test on Tet10 faces: memory.md 2026-12-17.
+**Node release (2026-12-17), branch `features/probe_node_release` only** (from `features/level_set_contact`; owner: not
+the focus, scenarios are designed so it does not matter, i.e. no retraction): `simulate_probe(...; release=true,
+release_tol=0.05)` (default off = bilateral, bit-identical). After each step, active nodes whose RECOVERED contact
+pressure (p_h on the pool faces touching the contact, ∫p_h N_k = λ_k, λ = 0 at inactive nodes, exact face mass:
+`_exact_face_mass`, `_recovered_contact_pressure`) exceeds release_tol × max|p| leave the set (lagged one step, as joins);
+a released node rejoins only by entering the probe; any set change re-analyses Pardiso/UMFPACK. Raw λ_k is NOT used: on
+Tet10 faces vertex λ_k are tensile under a compressive pressure (∫N_vertex = 0). release_tol 0.05 because the Tet sphere's
+contact edge shows recovered tension of 1-5 % of the peak on a pure push (1e-6 releases and rejoins a node every step).
+Output `released` per step; empty `nodes` allowed with release (continuation after the probe let go); force control
+with no contact left throws. Not in the fits (`ProbeContact` runs bilateral). Tests "node release" 56 (probe 388, ~3.6 min).
+`get_quadrature(:Tri, 6)` (Dunavant degree 4) added for the exact face mass.
 Factorization every step (no lagged solves). Flat probe = `simulate` to ~1e-9 in force, velocity,
 shear and mixed modes (the old solver's tolerance). Tests `test/probe_test.jl` 189 (~2.6 min; 332 with the contact update, ~2.8 min; immersed sphere, fits with a probe, UMFPACK = Pardiso, Tet P2/P1 Gmsh, convergence of C); squeeze_system 260 still
 pass after `_volume_matrices!`/`_gather_all!` were factored out of `_assemble_squeeze_system!` (shared by both systems).

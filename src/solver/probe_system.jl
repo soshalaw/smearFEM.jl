@@ -381,18 +381,27 @@ _reanalyse!(f::_Pardiso) = (f.analysed = false; f)
 _reanalyse!(f::_Umfpack) = (f.F = nothing; f)
 _reanalyse!(::Nothing) = nothing
 
-# Contact update after a step moved the nodes to X and the probe to x_p: candidates inside the probe
-# join the contact set (it only grows), and every node in contact goes to its closest point on the
-# probe surface, with its sensitivities dX_k ← dx_p + J (dX_k - dx_p) when `dX` is given. Any other
-# node inside the probe (the table, the interior) is an error. Returns whether the set grew and the
-# largest projection move.
+# Contact update after a step moved the nodes to X and the probe to x_p: the candidates `release`
+# (local indices) leave the contact set, the other candidates inside the probe join it, and every
+# node in contact goes to its closest point on the probe surface, with its sensitivities
+# dX_k ← dx_p + J (dX_k - dx_p) when `dX` is given. A released node does not join again in the same
+# update (it held the constraint during the step, so it is on the surface to first order). Any
+# other node inside the probe (the table, the interior) is an error. Returns whether the set
+# changed and the largest projection move.
 function _update_contact!(sys::ProbeSystem, X::Matrix{Float64}, probe::AbstractProbe, x_p::Vector{Float64},
-                          tolL::Real; dX=nothing, dxp=nothing)
-    grew = false
+                          tolL::Real; dX=nothing, dxp=nothing, release::AbstractVector{Int}=Int[])
+    changed = false
+    held = falses(sys.nc)
+    for k in release
+        sys.active[k] || continue
+        sys.active[k] = false
+        held[k] = true
+        changed = true
+    end
     for (k, node) in enumerate(sys.cnodes)
-        if !sys.active[k] && _probe_distance(probe, X, node, x_p) < -tolL
+        if !sys.active[k] && !held[k] && _probe_distance(probe, X, node, x_p) < -tolL
             sys.active[k] = true
-            grew = true
+            changed = true
         end
     end
     for node in axes(X, 2)
@@ -413,8 +422,66 @@ function _update_contact!(sys::ProbeSystem, X::Matrix{Float64}, probe::AbstractP
             @views dX[j][:, node] = dxp[:, j] .+ J * (dX[j][:, node] .- dxp[:, j])
         end
     end
-    grew && (_set_contact_faces!(sys); _reanalyse!(sys.lu))
-    return grew, move
+    changed && (_set_contact_faces!(sys); _reanalyse!(sys.lu))
+    return changed, move
+end
+
+# Exact scalar face mass Σ_f ∫ N_a N_b dΓ over the faces F (nS × nf, global nodes) at the geometry X,
+# on the local numbering `local_of` (n × n). The surface rule of the assembly (3 points on a 6-node
+# triangle, 2 × 2 on a 9-node quad) leaves this matrix singular; the release test needs it exact.
+function _exact_face_mass(F::AbstractMatrix{Int}, X::AbstractMatrix, shape::Symbol, local_of::Dict{Int,Int})
+    pts, w = get_quadrature(shape, shape == :Tri ? 6 : 3)
+    basis = [basis_function((length(p) == 2 ? (p[1], p[2], nothing) : p)..., shape, 2) for p in pts]
+    I_, J_, V_ = Int[], Int[], Float64[]
+    nS = size(F, 1)
+    for f in axes(F, 2), g in eachindex(w)
+        N, ΔN = basis[g]
+        t1 = zeros(3); t2 = zeros(3)
+        for a in 1:nS
+            @views t1 .+= X[:, F[a, f]] .* ΔN[a, 1]
+            @views t2 .+= X[:, F[a, f]] .* ΔN[a, 2]
+        end
+        jw = w[g] * norm(cross(t1, t2))
+        for b in 1:nS, a in 1:nS
+            push!(I_, local_of[F[a, f]]); push!(J_, local_of[F[b, f]]); push!(V_, jw * N[a] * N[b])
+        end
+    end
+    n = length(local_of)
+    return sparse(I_, J_, V_, n, n)
+end
+
+"""
+    _recovered_contact_pressure(sys, X, λ, shape) -> (p, on_face)
+
+Normal contact pressure at the active candidates (in their order; positive = tension) recovered
+from the multipliers λ (one per candidate): p_h on the pool faces touching the contact (any node
+active) with ∫ p_h N_k dΓ = λ_k at every node of those faces (λ_k = 0 at the inactive ones), the
+face mass integrated exactly. λ_k itself is a nodal force: on a 6-node triangle a vertex node's
+shape function integrates to zero, so a compressive pressure varying over the face gives vertex
+forces of either sign, and the sign of λ_k is no test of contact there. `on_face[i]` is false for
+an active node on no pool face (no surface to recover on): its p is λ_k.
+"""
+function _recovered_contact_pressure(sys::ProbeSystem, X::AbstractMatrix, λ::AbstractVector, shape::Symbol)
+    act = findall(sys.active)
+    p = λ[act]
+    on_face = falses(length(act))
+    lo = sys.local_of
+    touching = [f for f in axes(sys.pool, 2)
+                if any(k -> lo[k] != 0 && sys.active[lo[k]], view(sys.pool, :, f))]
+    isempty(touching) && return p, on_face
+    F = sys.pool[:, touching]
+    nodes = sort(unique(vec(F)))
+    local_of = Dict(k => i for (i, k) in enumerate(nodes))
+    M = _exact_face_mass(F, X, shape, local_of)
+    rhs = [lo[k] != 0 && sys.active[lo[k]] ? λ[lo[k]] : 0.0 for k in nodes]
+    ph = cholesky(Symmetric(M)) \ rhs
+    for (i, k) in enumerate(act)
+        j = get(local_of, sys.cnodes[k], 0)
+        j == 0 && continue
+        p[i] = ph[j]
+        on_face[i] = true
+    end
+    return p, on_face
 end
 
 # Gradients of the geometry's shape functions at the points where det J is checked for a change of
@@ -500,11 +567,17 @@ Contact set: at the start, `nodes`, else the nodes of `faces`, else every bounda
 probe (|φ_p|/|∇φ_p| within 1e-9 of the probe's size). With `contact_update` (default), after each
 step every boundary node that entered the probe (φ_p < 0: the top, the sides; not the table) joins
 the set, and every node of the set moves to its closest point on the probe surface, which also
-removes the outward drift of sliding nodes. The set only grows: contact is bilateral (λ > 0 is a
-tension that holds the material on the probe). A node joins one step after it entered, so keep
-dt·|u_p| small against the element size; elements touching the contact are checked after each
-projection: a fold (det J changing sign at a quadrature point, or a node that is not finite) is an
-error, an element inverted at a node only is counted (`node_inversions`). A node inside the probe at
+removes the outward drift of sliding nodes. Without `release` the set only grows: contact is
+bilateral (λ > 0 is a tension that holds the material on the probe). With `release`, after each
+step the nodes whose recovered contact pressure is tensile (above `release_tol` times the largest
+|pressure| at the contact) leave the set and move freely from the next step on; they join again
+if they enter the probe. The pressure is recovered from the multipliers with an exactly integrated
+face mass over the faces touching the contact, not read from λ_k: λ_k is a nodal force, and on a
+6-node triangle a compressive pressure gives vertex nodes forces of either sign. A node joins or
+leaves one step after the step that decided it, so keep dt·|u_p| small against the element size;
+elements touching the contact are checked after each projection: a fold (det J changing sign at a
+quadrature point, or a node that is not finite) is an error, an element inverted at a node only is
+counted (`node_inversions`). A node inside the probe at
 the start, or a table or interior node inside it later, is an error. Fit a flat-topped mesh to a
 curved probe first with `indent_mesh!`. Without `contact_update` the start set stays (no
 projection).
@@ -526,8 +599,15 @@ step's value, so the run's is with respect to a shift of the whole history.
   top face's centroid in x, y at its height), the centre for a sphere or an ellipsoid.
 - `faces`: Initial contact faces (columns of `mdl.mesh_u.IEN_top`).
 - `nodes`: Initial contact nodes (global numbers); take precedence over `faces`. Neither given: the
-  boundary nodes on the probe at the start.
+  boundary nodes on the probe at the start. May be empty with `release` (a run continuing after
+  the probe let go).
 - `contact_update::Bool`: Grow the contact set and project it onto the probe each step (default `true`).
+- `release::Bool`: Let nodes under tension leave the contact set (needs `contact_update`; default
+  `false`: bilateral contact).
+- `release_tol::Real`: A node leaves when its recovered pressure exceeds `release_tol` times the
+  largest |recovered pressure| at the step's contact nodes (default `0.05`: at the contact edge of
+  a sphere pushed into a Tet10 mesh the recovered pressure shows tension of 1-5 % of the peak, a
+  discretization effect that a smaller value releases and re-joins step after step).
 - `sensitivities::Bool`: Compute the parameter sensitivities (default `false`).
 - `frozen_geometry::Bool`: Drop the geometric term (paper 1's approximation, exact after one step
   only); default `false`.
@@ -548,6 +628,8 @@ A named tuple:
   corner or an edge midpoint; their quadrature points still valid) after each step; 0 without
   `contact_update`. Candidates for remeshing, not folds.
 - `resistance::Vector{Matrix{Float64}}`: C per step.
+- `released::Vector{Vector{Int}}`: The nodes that left the contact set after each step (empty
+  without `release`).
 - `contact_nodes::Vector{Int}`: The contact set after the last step (the start of a next run).
 - `faces::Vector{Int}`: The top faces in contact after the last step (columns of
   `mdl.mesh_u.IEN_top`).
@@ -561,8 +643,10 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
                         x_p::Union{Nothing,AbstractVector}=nothing,
                         faces::Union{Nothing,AbstractVector{Int}}=nothing,
                         nodes::Union{Nothing,AbstractVector{Int}}=nothing, contact_update::Bool=true,
+                        release::Bool=false, release_tol::Real=0.05,
                         sensitivities::Bool=false, frozen_geometry::Bool=false)
     _assert_topology_unchanged(mdl)
+    release && !contact_update && throw(ArgumentError("release needs contact_update"))
     reset_model!(mdl)
     if x_p === nothing
         probe isa FlatProbe || throw(ArgumentError("give the probe's reference point x_p"))
@@ -582,7 +666,9 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
     else
         [k for k in candidates if abs(_probe_distance(probe, X0, k, x_p)) <= tolL]
     end
-    isempty(start) && throw(ArgumentError("the probe touches no node at the start"))
+    # an empty set is a run that continues after the probe let go (`nodes` from the last one)
+    isempty(start) && !(release && nodes !== nothing) &&
+        throw(ArgumentError("the probe touches no node at the start"))
     if contact_update
         bad = setdiff(start, candidates)
         isempty(bad) || throw(ArgumentError("nodes $bad cannot be in contact (table or interior nodes)"))
@@ -642,6 +728,7 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
     contact_history = Vector{Int}[]
     projection = zeros(len_t)
     node_inversions = zeros(Int, len_t)
+    released = [Int[] for _ in 1:len_t]
     resistance = Matrix{Float64}[]
     volume = [mesh_volume(mdl, cache)]
     prange = (sys.nf + 1):(sys.nf + sys.np)
@@ -666,6 +753,8 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
             ctrl[j] == "force" ? (F_given[j] = c) : (u_p[j] = c)
         end
         if !isempty(If)
+            any(sys.active) || throw(ErrorException("step $it: the probe has no contact left (every node " *
+                "released), so it cannot carry the force along $(["x", "y", "z"][If])"))
             Cff = Symmetric(C[If, If])
             eigmin(Cff) > 1e-12 * max(maximum(abs, C), eps()) ||
                 throw(ErrorException("step $it: the contact resists no force along the force-driven " *
@@ -691,6 +780,14 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
         push!(contact_pressure, λ[sys.active])
         push!(contact_history, sys.cnodes[sys.active])
         push!(resistance, C)
+        to_release = Int[]
+        if release && any(sys.active)
+            pc, _ = _recovered_contact_pressure(sys, X, λ, mdl.mesh_u.surface_element_shape)
+            pmax = maximum(abs, pc)
+            act = findall(sys.active)
+            to_release = [act[i] for i in eachindex(act) if pmax > 0 && pc[i] > release_tol * pmax]
+            released[it] = sys.cnodes[to_release]
+        end
 
         if sensitivities
             _gather_viscous!(sens, sys)
@@ -715,8 +812,8 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
             n_before = count(sys.active)
             joined = sys.cnodes[.!sys.active]
             _, projection[it] = sensitivities ?
-                _update_contact!(sys, X, probe, x_p, tolL; dX=sens.dX, dxp=sens.dxp) :
-                _update_contact!(sys, X, probe, x_p, tolL)
+                _update_contact!(sys, X, probe, x_p, tolL; dX=sens.dX, dxp=sens.dxp, release=to_release) :
+                _update_contact!(sys, X, probe, x_p, tolL; release=to_release)
             if !warned_sides && count(sys.active) > n_before && size(sys.pool, 2) == sys.ntop &&
                any(k -> !(k in top_nodes), filter(k -> sys.active[sys.local_of[k]], joined))
                 @warn "simulate_probe: nodes off the top faces joined the contact, and the mesh has no " *
@@ -745,7 +842,8 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
         isempty(scene.β_top) && (sensitivity = _tie_slips(sensitivity))
     end
     return (; pos3D, velocity, pressure, probe_position, probe_velocity, force, moment, contact_pressure,
-            contact_history, projection, node_inversions, resistance, contact_nodes=sys.cnodes[sys.active],
+            contact_history, projection, node_inversions, released, resistance,
+            contact_nodes=sys.cnodes[sys.active],
             faces=[f for f in sys.faces if f <= sys.ntop], volume, sensitivity)
 end
 
