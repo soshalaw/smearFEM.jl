@@ -149,6 +149,15 @@ What is left per step on the plant (60k unknowns, nnz 5.2M) is Pardiso's numeric
 one remesh per candidate, `xmas.jl out L 6 1 10`, one process per letter in parallel, ~15 min for M/S). Combined figure:
 `xmas_combine.jl <out> <X> <M> <A> <S>` (reads each run's VTU series through `shadow_tris.py`). Every GIF plays once and
 stops on the last frame (owner): Plots `gif(...; loop=-1)`, Pillow without `loop`; `gif_once.py` rewrites old ones.
+**X-MAS v2 (2026-12-18 evening, owner "can MAS be improved? … add a -"):** `:dash` letter (40 × 16 bar);
+`xmas.jl out L K remesh pinches min_gain s_step ds finger per_angle` ('-' = dash, finger box|cyl = `Gripper(thickness=10,
+radius=5)`). A fine grid (s 2 mm, d 1/2/4/6) needs `per_angle` 2, else the top K are one pinch at neighbouring offsets.
+Results (combined raster): dash 12 pinches 0.945, A 12 → 0.874 (was 0.859), S cylinder 12 → 0.819 (box 7 → 0.804,
+old 0.800), M v2 0.804 < old 0.824 (old kept). Figure `/home/user/gripper_letters/xmas_v2/`. Motions for a robot:
+`export_motions.py <letter dir>` → motions.csv (finger start/end centres, closing, 1 mm/s); committed in
+`experiments/stokes/gripper/results/<letter>/` with plan.csv. Each run serializes `history.jls` before its outputs.
+**The cloud container restarts when the session sits idle: background runs die** (14:43, and likely 13:21): keep the
+session busy while long runs go. Julia's log file stays empty until the process exits (buffered).
 
 ## Two documentation layers (user, 2026-10-14)
 

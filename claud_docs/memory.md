@@ -4084,3 +4084,18 @@ gripper_letters 62, all exit 0.
   (clear `frame.info`, else the NETSCAPE loop block is copied back); `gif_once.py` fixes existing files.
 - Prediction quality: A's plant IoU follows the coarse planner's prediction to within 0.007 on every pinch
   (plan.csv iou_pred vs iou_plant).
+
+## 2026-12-18 (night) — X-MAS v2: dash, finer planner, cylinder fingers
+
+- Owner: "x is fine can MAS be improved? and can we add a - as well so it will be x-mas"; then "would a cylindrical
+  gripper be better" → "Test cylinder fingers"; "time how long … per letter"; motions committed ("Yes", on
+  features/gripper_letters).
+- First finer-grid S (K 8, no per-angle cap, 1 remesh): 5 of the top 8 candidates were θ 22.5 at neighbouring s, the
+  second round's repeat pinches failed on the remesh limit, stopped after 1 pinch at 0.757. Fix: `per_angle` 2 and 2
+  remeshes per candidate.
+- Crashes on the way: the rounded finger prisms (many cells) broke the per-finger cell data `[1, 2]` after sculpting
+  (M, S, S-cyl lost); A's planner remesh failed in Gmsh (no table face) outside any try. Fixed: per-cell ids, planner
+  remesh retried at 0.8Δ then the letter ends, `history.jls` written first.
+- Times (from cube to final, 4–5 runs sharing 4 cores): X 88 min (first planner), M 15.5, A v1 17, S v1 14; v2 dash 67,
+  A 62, S box 43, S cyl 36 min.
+- Box vs cylinder on S (same planner): cylinder 0.819 in 12 pinches (cap hit while still improving), box 0.804 in 7.
