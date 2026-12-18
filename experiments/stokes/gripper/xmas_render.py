@@ -1,9 +1,10 @@
 """One 3D scene of the whole word: every letter's run (xmas.jl) side by side, from its ParaView files.
 
-Each letter is drawn as in gripper_render.py (body coloured by the speed |v| with its edges, its own two fingers as
-translucent blue prisms), shifted along x so the letters stand in a row. All runs are played on one clock: frame f
-shows step round(f (n_L - 1) / (F - 1)) + 1 of letter L, so every letter starts at the cube and ends on its final
-shape together. One colour scale for all. The GIF plays once and stays on the final frame.
+Each letter is drawn as in gripper_render.py (body coloured by the speed |v| with its edges, its own two
+fingers as translucent blue prisms), shifted along x so the letters stand in a row. All runs are played on
+one clock: frame f shows step round(f (n_L - 1) / (F - 1)) + 1 of letter L, so every letter starts at the
+cube and ends on its final shape together. One colour scale for all. The GIF plays once and stays on the
+final frame.
 
     python3 xmas_render.py <out dir> <letter dir> [<letter dir> ...] [--frames 120] [--duration 15] [--gap 12]
 
