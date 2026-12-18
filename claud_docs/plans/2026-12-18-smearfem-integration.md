@@ -24,7 +24,7 @@ branch sweep below (section "What the sweep found"). Owner decisions that bind t
 
 - Owner's fold definition (2026-12-17, "go with a"): a run stops only on det J changing sign at a quadrature point
   or a non-finite node; elements inverted at a node only are counted (`node_inversions`). Keep it in every merge.
-- Contact release is "a later, separate branch" (owner, 2026-12-17): nothing turns release on by default.
+- Contact release: merged with probe_node_release (owner, 2026-12-18) but off by default; nothing turns it on.
 - Every fill option keeps Tet10 (owner, 2026-12-03: the Stokes model needs P2/P1).
 - step-cost: "nothing lands on features/volume_update before approval" (owner).
 - No file deletion: anything leaving the repo is moved to `~/to_delete/<original path>` and the move committed.
@@ -70,8 +70,7 @@ Duplication across the active branches (what one integrated code base should hol
   parks it first; integration takes the committed tip** | integration commits it as is.
 - **D3 step-cost:** include in this round (re-validated) | **separate follow-up: rebase it onto the integrated line
   and review it on its own** (it predates exact sensitivities, shear and the round-off stop).
-- **D4 probe_node_release:** **cherry-pick a2e4751 only (structured cylinder side faces; release stays a later
-  branch)** | merge all with release off | leave.
+- **D4 probe_node_release: decided (owner, 2026-12-18): merge all, release off by default.**
 - **D5 Probe model + fold check unification:** **separate design after the merge** | now.
 - **D6 Old branches:** **tag `archive/<name>` and leave them** | tag and delete (needs an explicit go).
   GPU solver and the two optimizers: **archive only** | port.
@@ -147,19 +146,28 @@ Duplication across the active branches (what one integrated code base should hol
   `compare_reference($REF/lsc, $REF/int)`: exact for every LSC case; fill case exact against `$REF/of`.
 - [ ] **Step 6:** Commit the merge (message lists the four resolutions).
 
-### Task 3: probe_node_release per D4 (default: a2e4751 only)
+### Task 3: Merge probe_node_release, release off (D4, owner 2026-12-18)
 
-- [ ] **Step 1:** `git cherry-pick -x a2e4751`. Its test hunk refers to the release recovery test, absent here:
-  keep only the side-face assertions.
-- [ ] **Step 2: test** (probe_test.jl, "structured cylinder side faces"): the Hex2 structured cylinder of
-  `def_problem(Cylinder(25.0, 40.0), 6, …, :Hex, …; GMESH_MESH=false)` (the default is Gmsh) has `size(mesh_u.IEN_sides, 1) == 9`, `size(mesh_u.IEN_sides,
-  2) > 0`, every node of every side face at `hypot(x, y) ≈ 25` (rtol 1e-9) at t = 0, and every face's corner
-  normal pointing away from the axis.
-- [ ] **Step 3:** `Pkg.test()`; reference runs: every Tet and `:box_hex` case exact (`meshgrid_cuboid` drops its
-  side faces, so a2e4751 does not reach boxes); the `:cyl_hex` case may change (slip now on side faces): record
-  the change in memory.md.
-- [ ] **Step 4:** Commit. (D4 "merge all": also merge the branch, keep LSC's fold rule and docstring, return both
-  `node_inversions` and `released`, `release=false` default; then the reference runs must be exact.)
+**Files:** conflicts in `claud_docs/memory.md`, `src/solver/probe_system.jl` (3 hunks); merged as is:
+`src/fem/fem.jl` (6-point triangle rule, used only by the release's pressure recovery),
+`src/fem/meshes/mesh_structured.jl` (a2e4751, structured cylinder side faces), `test/probe_test.jl` (+145, release
+tests). Its `probe_sensitivity.jl` round-off stop (c6185d5) is LSC's b4bc9cf: take LSC's side if git asks.
+
+- [ ] **Step 1:** `git merge --no-ff origin/features/probe_node_release`.
+- [ ] **Step 2:** Resolve `simulate_probe`'s docstring: LSC's fold rule ("a fold (det J changing sign at a quadrature
+  point, or a non-finite node) is an error, an element inverted at a node only is counted") plus the branch's
+  release paragraph; the result returns BOTH `node_inversions` and `released`; `release=false` stays the default.
+  Check that the fold check code is LSC's (`_check_folds` at quadrature points), not the branch's node rule.
+- [ ] **Step 3: test** (probe_test.jl, "structured cylinder side faces"): the Hex2 structured cylinder of
+  `def_problem(Cylinder(25.0, 40.0), 6, …, :Hex, …; GMESH_MESH=false)` (the default is Gmsh) has
+  `size(mesh_u.IEN_sides, 1) == 9`, `size(mesh_u.IEN_sides, 2) > 0`, every node of every side face at
+  `hypot(x, y) ≈ 25` (rtol 1e-9) at t = 0, and every face's corner normal pointing away from the axis.
+- [ ] **Step 4: test** ("release off is the line's probe"): a `:cyl_tet` sphere_R25 run with `release=false`
+  returns `released == [Int[] for _ in 1:n]` and the same `node_inversions` as the reference run.
+- [ ] **Step 5:** `Pkg.test()` (the branch's release tests included); reference runs: every Tet and `:box_hex` case
+  exact (`meshgrid_cuboid` drops its side faces, so a2e4751 does not reach boxes); the `:cyl_hex` case may change
+  (slip now on side faces): record the change in memory.md.
+- [ ] **Step 6:** Commit the merge.
 
 ### Task 4: Contact output in src/io (one writer for plate and probe runs)
 
@@ -270,4 +278,4 @@ height), `probe_view.py` and `probe_render.py` (red points from `contact_nodes.p
 - Probe model and fold-check unification (D5): `SampledProbe(points, normals) <: AbstractProbe` so `volume_update!`
   and `simulate_probe` take the same probes; the owner's fold rule as one function, together with the pending
   `safe_move!` plan.
-- probe_node_release's contact release when the owner opens that branch (rebase on the integrated line).
+- Turning contact release on: owner's call after the merge (it is in the code, off by default).
