@@ -111,7 +111,7 @@ function stress_main(; out=resolve_data_path("experiments/sim_data/probe_stress"
     mkpath(out)
     rows, srows, fdrows = [], [], []
     if :matrix in parts
-        SLIP[] = (βc=PAPER1.β, βb=PAPER1.β, F=PAPER1.F)
+        SLIP[] = DEFAULT_SLIP
         for mesh in meshes, (pname, probe, R) in PROBES, (fname, frac) in FORCES
             row = one_run(mesh, pname, probe, R, fname, frac, steps; out, visual=(mesh, pname, fname) in VISUAL)
             row.status == "ok" || @warn "$mesh $pname $fname: $(row.status)"
@@ -121,11 +121,12 @@ function stress_main(; out=resolve_data_path("experiments/sim_data/probe_stress"
     if :slip in parts
         betas = [c.β for c in PAPER1_SLIP]
         for (mesh, pname, fname) in SLIP_SETUPS, βc in betas, βb in betas
-            SLIP[] = (; βc, βb, F=f_ext(βc))
-            _, probe, R = _probe(pname)
-            row = one_run(mesh, pname, probe, R, fname, _force(fname), steps; out, visual=false)
-            row.status == "ok" || @warn "βc $βc βb $βb $mesh $pname $fname: $(row.status)"
-            _push_write!(srows, row, joinpath(out, "slip.csv"))
+            with_slip((; βc, βb, F=f_ext(βc))) do
+                _, probe, R = _probe(pname)
+                row = one_run(mesh, pname, probe, R, fname, _force(fname), steps; out, visual=false)
+                row.status == "ok" || @warn "βc $βc βb $βb $mesh $pname $fname: $(row.status)"
+                _push_write!(srows, row, joinpath(out, "slip.csv"))
+            end
         end
     end
     if fd && :fd in parts
@@ -133,15 +134,16 @@ function stress_main(; out=resolve_data_path("experiments/sim_data/probe_stress"
         append!(cases, [(:obs_cylinder, "flat", "z_xy10", (100.0, 100.0)),
                         (:blob_lumpy, "sphere_R12.5", "z_x30", (100.0, 100.0))])
         for (mesh, pname, fname, (βc, βb)) in cases
-            SLIP[] = (; βc, βb, F=f_ext(βc))
-            _, probe, R = _probe(pname)
-            try
-                foreach(r -> _push_write!(fdrows, r, joinpath(out, "fd.csv")),
-                        fd_check(mesh, pname, probe, R, fname, _force(fname)))
-            catch e
-                _push_write!(fdrows, (; mesh, probe=pname, force=fname, βc, βb,
-                                      θ="error: " * first(replace(sprint(showerror, e), '\n' => ' '), 160)),
-                             joinpath(out, "fd.csv"))
+            with_slip((; βc, βb, F=f_ext(βc))) do
+                _, probe, R = _probe(pname)
+                try
+                    foreach(r -> _push_write!(fdrows, r, joinpath(out, "fd.csv")),
+                            fd_check(mesh, pname, probe, R, fname, _force(fname)))
+                catch e
+                    _push_write!(fdrows, (; mesh, probe=pname, force=fname, βc, βb,
+                                          θ="error: " * first(replace(sprint(showerror, e), '\n' => ' '), 160)),
+                                 joinpath(out, "fd.csv"))
+                end
             end
         end
     end

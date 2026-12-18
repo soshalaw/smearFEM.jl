@@ -145,7 +145,18 @@ const FORCES = [("z", [-1.0, 0.0, 0.0]), ("z_x10", [-1.0, 0.1, 0.0]), ("z_xy10",
 const FREE_TOP = (:obs_cylinder, :blob_dome, :blob_lumpy)
 const _BLOBS = Dict{Symbol,Stokes}()
 # slip on the probe and the table, and the force scale, of the current run
-const SLIP = Ref((βc=PAPER1.β, βb=PAPER1.β, F=PAPER1.F))
+const DEFAULT_SLIP = (βc=PAPER1.β, βb=PAPER1.β, F=PAPER1.F)
+const SLIP = Ref(DEFAULT_SLIP)
+
+# Runs `f` with `SLIP[] = slip`, then puts the default back, so a later `setup` in the session does not inherit it.
+function with_slip(f, slip)
+    SLIP[] = slip
+    try
+        return f()
+    finally
+        SLIP[] = DEFAULT_SLIP
+    end
+end
 
 function stokes_for(mesh::Symbol, n, cp; control=_CTL3, nz=6)
     T = n * PAPER1.dt
