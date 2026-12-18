@@ -13,65 +13,8 @@
 include(joinpath(@__DIR__, "probe_sizes.jl"))
 include(joinpath(@__DIR__, "probe_meshes.jl"))
 
-const MESHES = [:cyl_tet, :cyl_hex, :box_tet, :box_hex, :obs_cylinder, :blob_dome, :blob_lumpy]
-const PROBES = [("flat", FlatProbe(), nothing),
-                ("sphere_R25", SphereProbe(25.0), (25.0, 25.0, 25.0)),
-                ("sphere_R12.5", SphereProbe(12.5), (12.5, 12.5, 12.5)),
-                ("ellipsoid_30x15x15", EllipsoidProbe(30.0, 15.0, 15.0), (30.0, 15.0, 15.0))]
-# force rows (z, x, y) as fractions of PS.F
-const FORCES = [("z", [-1.0, 0.0, 0.0]), ("z_x10", [-1.0, 0.1, 0.0]), ("z_xy10", [-1.0, 0.1, -0.1]),
-                ("z_x30", [-1.0, 0.3, 0.0])]
 const VISUAL = Set([(m, p, "z_xy10") for m in (:cyl_tet, :box_tet, :obs_cylinder, :blob_dome, :blob_lumpy)
                     for p in ("flat", "sphere_R25", "ellipsoid_30x15x15")])
-const FREE_TOP = (:obs_cylinder, :blob_dome, :blob_lumpy)
-const _BLOBS = Dict{Symbol,Stokes}()
-# paper 1's slip cases and the force of each (write_gt_stokes.jl's F_ext)
-const PAPER1_BETA = [0.01, 10.0, 50.0, 100.0, 500.0, 1000.0]
-f_ext(β) = 9.813e3 * (β <= 1 ? 0.85 : β <= 10 ? 0.93 : β <= 50 ? 0.955 : β <= 100 ? 0.97 : β <= 500 ? 0.99 : 1.0)
-# slip on the probe and the table, and the force scale, of the current run
-const SLIP = Ref((βc=PS.β, βb=PS.β, F=PS.F))
-
-function stokes_for(mesh::Symbol, n, cp)
-    T = n * PS.dt
-    tet = (:Tet, 2, 3, :Tet, 1, 1, :Tet, 2)
-    hex = (:Hex, 2, 3, :Hex, 1, 1, :Hex, 2)
-    if mesh in (:cyl_tet, :cyl_hex, :box_tet, :box_hex)
-        geom = mesh in (:cyl_tet, :cyl_hex) ? Cylinder(PS.r, PS.h) : Cuboid(50.0, 50.0, PS.h)
-        el = mesh in (:cyl_tet, :box_tet) ? tet : hex
-        return def_problem(geom, 6, PS.η, el..., SLIP[].βb, cp, _CTL3, "constant", T, PS.dt;
-                           GMESH_MESH=el === tet, β_top=[SLIP[].βc])
-    end
-    # one Gmsh mesh per free-top shape for the whole test (Gmsh's mesh can depend on the folder)
-    base = get!(() -> blob_stokes(mesh, mesh === :obs_cylinder ? 5.0 : 4.0, PS.η), _BLOBS, mesh)
-    m = deepcopy(base)
-    return m, probe_scene(m, SLIP[].βb, cp, _CTL3, PS.dt; βc=SLIP[].βc)
-end
-
-# The model with the probe pressed in to its start depth; returns (model, scene, x_p or nothing, d0).
-function setup(mesh, probe, R, n, frac)
-    cp = repeat(SLIP[].F .* frac, 1, n)
-    model, scene = stokes_for(mesh, n, cp)
-    X = model.mesh_u.initial_state
-    free = mesh in FREE_TOP
-    surf = free ? model.mesh_u.side_nodes : unique(vec(model.mesh_u.IEN_top))
-    # the highest point: the top face's centre on flat tops, the apex on a blob
-    k = mesh in (:blob_dome, :blob_lumpy) ? surf[argmax(X[3, surf])] : 0
-    c0 = k > 0 ? X[1:2, k] : [sum(X[1, surf]) / length(surf), sum(X[2, surf]) / length(surf)]
-    ztop = k > 0 ? X[3, k] : maximum(X[3, surf])
-    if free
-        cz = R === nothing ? 0.0 : R[3]
-        d0 = mesh === :obs_cylinder ? (R === nothing ? 0.3 : cz * (1 - sqrt(1 - PS.a0^2 / min(R[1], R[2])^2))) : 1.5
-        x_p = [c0[1], c0[2], ztop + cz - d0]
-        indent_free!(model, probe, x_p, mesh)
-        return model, scene, x_p, d0
-    end
-    R === nothing && return model, scene, nothing, 0.0
-    a, b, c = R
-    d0 = c * (1 - sqrt(1 - PS.a0^2 / min(a, b)^2))
-    x_p = [c0[1], c0[2], ztop + c - d0]
-    indent_mesh!(model, probe, x_p)      # the start set is the nodes on the probe: whole faces are not needed
-    return model, scene, x_p, d0
-end
 
 function one_run(mesh, pname, probe, R, fname, frac, nsteps; out, visual)
     n = nsteps
@@ -164,8 +107,6 @@ function _push_write!(rows, row, file)
     write_rows(file, [NamedTuple{Tuple(ks)}(Tuple(get(r, k, "") for k in ks)) for r in rows])
 end
 
-_probe(pname) = only(filter(p -> p[1] == pname, PROBES))
-_force(fname) = only(filter(f -> f[1] == fname, FORCES))[2]
 
 # The three setups of the slip sweep and the finite differences
 const SLIP_SETUPS = [(:cyl_tet, "sphere_R25", "z_xy10"), (:box_hex, "ellipsoid_30x15x15", "z_x10"),
