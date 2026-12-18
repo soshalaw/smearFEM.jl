@@ -88,16 +88,17 @@ end
 
 function main(; out="/home/user/gripper_letters", letters=(:X, :M, :A, :S), plant_elem=3.0, plant_Δ=0.5,
               planner_elem=4.0, planner_Δ=1.0, K=12, max_pinches=10, min_gain=0.005, g=Gripper(),
-              eval_remesh=4, cand=(;))
+              eval_remesh=4, cand=(;), per_angle=typemax(Int))
     mkpath(out)
-    settings = (; plant_elem, plant_Δ, planner_elem, planner_Δ, K, max_pinches, min_gain, eval_remesh, cand)
+    settings = (; plant_elem, plant_Δ, planner_elem, planner_Δ, K, max_pinches, min_gain, eval_remesh, cand,
+                per_angle)
     results = Pair{Symbol, NamedTuple}[]
     histories = Dict{Symbol, Any}()
     for L in letters
         dir = joinpath(out, String(L))
         mkpath(dir)
         wall = @elapsed history, _ = sculpt(L; plant_elem, plant_Δ, planner_elem, planner_Δ, K, max_pinches,
-                                            min_gain, g, eval_remesh, cand)
+                                            min_gain, g, eval_remesh, cand, per_angle)
         histories[L] = history
         push!(results, L => (; history, wall))
         isempty(history) && (@warn "$L: no pinch executed"; continue)
@@ -129,5 +130,7 @@ if abspath(PROGRAM_FILE) == @__FILE__
     finger = length(ARGS) >= 9 ? ARGS[9] : "box"
     finger in ("box", "cyl") || error("finger must be box or cyl, got $finger")
     g = finger == "cyl" ? Gripper(thickness=10.0, radius=5.0) : Gripper()
-    main(; out, letters, K, eval_remesh, max_pinches, min_gain, cand=(; s_step, ds), g)
+    # optional: at most this many of the K simulated candidates per closing direction
+    per_angle = length(ARGS) >= 10 ? parse(Int, ARGS[10]) : typemax(Int)
+    main(; out, letters, K, eval_remesh, max_pinches, min_gain, cand=(; s_step, ds), g, per_angle)
 end
