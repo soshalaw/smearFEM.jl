@@ -40,7 +40,8 @@ end
 # A structured Hex box (mirror-symmetric mesh) with velocity control on all rows, free side faces in the pool.
 function _finger_box(n_steps; dt=0.5)
     model, scene = def_problem(Cuboid(40.0, 40.0, 40.0), 4, 100.0, :Hex, 2, 3, :Hex, 1, 1, :Hex, 2, 1.0,
-                               zeros(3, n_steps), ["velocity", "velocity", "velocity"], "constant", n_steps * dt, dt;
+                               zeros(3, n_steps), ["velocity", "velocity", "velocity"], "constant",
+                               n_steps * dt, dt;
                                GMESH_MESH=false, β_top=[100.0])
     return model, scene
 end
@@ -55,4 +56,73 @@ end
     @test size(sys.ESE) == (6, 6)
     @test size(sys.Z, 2) == 6
     @test all(==(0), sys.owner)
+end
+
+# Two fingers touching the box's x faces, closing at 1 mm/s along x.
+function _pinch_setup(n_steps)
+    model, scene = _finger_box(n_steps)
+    X = model.mesh_x.NodeList
+    xc, yc = (minimum(X[1, :]) + maximum(X[1, :])) / 2, (minimum(X[2, :]) + maximum(X[2, :])) / 2
+    half = (maximum(X[1, :]) - minimum(X[1, :])) / 2
+    f = RoundedBoxProbe([2.5, 5.0, 32.5], 2.0)
+    xps = [[xc - half - 2.5, yc, 27.5], [xc + half + 2.5, yc, 27.5]]
+    u = [repeat([1.0, 0.0, 0.0], 1, n_steps), repeat([-1.0, 0.0, 0.0], 1, n_steps)]
+    return model, scene, [f, f], xps, u, xc
+end
+
+@testset "simulate_probes" begin
+    @testset "one probe = simulate_probe under velocity control" begin
+        include(joinpath(@__DIR__, "..", "experiments", "stokes", "probe_meshes.jl"))
+        _, probe, R = _probe("sphere_R25")
+        model, scene, x_p, _ = setup(:cyl_tet, probe, R, 3, _force("z"))
+        scene.control = ["velocity", "velocity", "velocity"]
+        scene.cParam = repeat([-1.0, 0.2, -0.1], 1, 3)                 # rows z, x, y
+        r1 = simulate_probe(model, scene, probe; x_p)
+        r2 = simulate_probes(model, scene, [probe], [x_p]; probe_velocity=[repeat([0.2, -0.1, -1.0], 1, 3)],
+                             table_contact=false)
+        @test r2.steps_done == 3 && !r2.folded && !r2.stopped
+        @test maximum(abs, r2.pos3D[end] - r1.pos3D[end]) <= 1e-10 * 40
+        @test maximum(abs, r2.force[:, 1, :] - r1.force) <= 1e-9 * maximum(abs, r1.force)
+        @test r2.probe_position[:, 1, end] ≈ r1.probe_position[:, end]
+        @test r2.contact_history[end][1] == r1.contact_history[end]
+    end
+
+    @testset "centred pinch on a symmetric box" begin
+        model, scene, probes, xps, u, xc = _pinch_setup(4)
+        r = simulate_probes(model, scene, probes, xps; probe_velocity=u)
+        @test r.steps_done == 4
+        @test r.force[1, 1, end] ≈ -r.force[1, 2, end] rtol=1e-6
+        @test r.force[1, 1, end] > 0                                    # finger A pushes towards +x
+        X0, X = r.pos3D[1], r.pos3D[end]
+        mirror = [argmin(vec(sum(abs2, X0 .- [2xc - X0[1, k], X0[2, k], X0[3, k]], dims=1)))
+                  for k in axes(X0, 2)]
+        @test maximum(abs, X[1, :] .- (2xc .- X[1, mirror])) <= 1e-8
+        @test maximum(abs, X[2:3, :] .- X[2:3, mirror]) <= 1e-8
+        @test abs(r.volume[end] / r.volume[1] - 1) < 1e-3
+        table = Set(vec(model.mesh_u.IEN_bottom))                     # bottom_nodes leaves out the rim
+        rim = [k for k in vcat(r.contact_nodes...) if k in table]
+        @test !isempty(rim) && all(X[3, rim] .== X0[3, rim])          # rim in contact stays on the table
+        for (o, nodes) in enumerate(r.contact_nodes), k in nodes
+            y = X[:, k] .- r.probe_position[:, o, end]
+            @test abs(probe_level_set(probes[o], y)) <= 1e-9 * 32.5
+        end
+    end
+
+    @testset "table rim needs table contact" begin
+        model, scene, probes, xps, u, _ = _pinch_setup(2)
+        @test_throws ErrorException simulate_probes(model, scene, probes, xps; probe_velocity=u,
+                                                    table_contact=false)
+    end
+
+    @testset "a node on two probes" begin
+        model, scene, probes, xps, u, _ = _pinch_setup(2)
+        @test_throws ErrorException simulate_probes(model, scene, probes, [xps[1], xps[1]]; probe_velocity=u)
+    end
+
+    @testset "stop on element quality" begin
+        model, scene, probes, xps, u, _ = _pinch_setup(4)
+        r = simulate_probes(model, scene, probes, xps; probe_velocity=u, stop_quality=0.999)
+        @test r.stopped && !r.folded
+        @test r.steps_done == 1 && length(r.pos3D) == 2
+    end
 end

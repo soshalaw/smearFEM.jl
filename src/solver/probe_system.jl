@@ -100,11 +100,16 @@ function _contact_pool(mdl::Stokes)
 end
 
 # Boundary nodes that can touch the probe: the nodes of the pool and the side nodes whose three
-# velocity components are all unknowns (this leaves out the table, u_z = 0).
-function _contact_candidates(mdl::Stokes, node_dofs::Matrix{Int})
+# velocity components are all unknowns (this leaves out the table, u_z = 0). With `table`, also the
+# table's rim: pool / side nodes on the table whose x and y velocities are unknowns (a probe that
+# reaches below the table plane sweeps over them; their contact row only has n_x, n_y).
+function _contact_candidates(mdl::Stokes, node_dofs::Matrix{Int}; table::Bool=false)
     pool, _ = _contact_pool(mdl)
     nodes = union(vec(pool), mdl.mesh_u.side_nodes)
-    return sort([k for k in nodes if all(!=(0), view(node_dofs, :, k))])
+    on_table = table ? Set(vec(mdl.mesh_u.IEN_bottom)) : Set{Int}()
+    ok(k) = all(!=(0), view(node_dofs, :, k)) ||
+            (k in on_table && node_dofs[1, k] != 0 && node_dofs[2, k] != 0)
+    return sort([k for k in nodes if ok(k)])
 end
 
 """
@@ -138,7 +143,8 @@ function _probe_system(mdl::Stokes, scene::SqueezeFlow, cnodes::AbstractVector{I
     length(cnodes) == length(active) == length(owner) ||
         throw(DimensionMismatch("one active flag and one owner per candidate node"))
     all(k -> (owner[k] == 0) == !active[k] && 0 <= owner[k] <= nprobe, eachindex(owner)) ||
-        throw(ArgumentError("each active candidate needs an owner probe in 1:$nprobe, each inactive one none"))
+        throw(ArgumentError("each active candidate needs an owner probe in 1:$nprobe, " *
+                            "each inactive one none"))
     issorted(cnodes) && allunique(cnodes) || throw(ArgumentError("candidate nodes must be sorted and unique"))
 
     np = mdl.mesh_p.nNodes
@@ -292,13 +298,14 @@ function _assemble_probe_system!(sys::ProbeSystem, mdl::Stokes, cache::StokesBas
     return _assemble_probe_system!(sys, mdl, cache, [probe], [x_p], η, β_b, β_c)
 end
 
-# N probes: each active candidate's normal comes from its owner probe; the slip and multiplier right-hand sides of
-# probe o fill G's columns 3(o-1)+1 : 3o and E'SE's block (o, o).
+# N probes: each active candidate's normal comes from its owner probe; the slip and multiplier right-hand
+# sides of probe o fill G's columns 3(o-1)+1 : 3o and E'SE's block (o, o).
 function _assemble_probe_system!(sys::ProbeSystem, mdl::Stokes, cache::StokesBasisCache,
                                  probes::AbstractVector{<:AbstractProbe},
                                  x_ps::AbstractVector, η::Real, β_b::Real, β_c::Real)
     length(probes) == length(x_ps) == sys.nprobe ||
-        throw(DimensionMismatch("$(sys.nprobe) probes in the system, got $(length(probes)) and $(length(x_ps))"))
+        throw(DimensionMismatch("$(sys.nprobe) probes in the system, " *
+                                "got $(length(probes)) and $(length(x_ps))"))
     _volume_matrices!(sys, mdl, cache)
     _gather_all!(sys, η)
     nzval = sys.K.nzval
@@ -441,15 +448,16 @@ function _update_contact!(sys::ProbeSystem, X::Matrix{Float64}, probe::AbstractP
     return grew, move
 end
 
-# The contact update with N probes (no sensitivities): a candidate inside exactly one probe joins it, inside two is
-# an error; every node in contact goes to the closest point on its own probe.
+# The contact update with N probes (no sensitivities): a candidate inside exactly one probe joins it, inside
+# two is an error; every node in contact goes to the closest point on its own probe.
 function _update_contact!(sys::ProbeSystem, X::Matrix{Float64}, probes::AbstractVector{<:AbstractProbe},
                           x_ps::AbstractVector, tolL::Real)
     grew = false
     for (k, node) in enumerate(sys.cnodes)
         sys.active[k] && continue
         inside = [o for o in eachindex(probes) if _probe_distance(probes[o], X, node, x_ps[o]) < -tolL]
-        length(inside) > 1 && throw(ErrorException("node $node is inside probes $(inside[1]) and $(inside[2])"))
+        length(inside) > 1 &&
+            throw(ErrorException("node $node is inside probes $(inside[1]) and $(inside[2])"))
         if length(inside) == 1
             sys.active[k] = true
             sys.owner[k] = inside[1]
@@ -804,6 +812,178 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
     return (; pos3D, velocity, pressure, probe_position, probe_velocity, force, moment, contact_pressure,
             contact_history, projection, node_inversions, resistance, contact_nodes=sys.cnodes[sys.active],
             faces=[f for f in sys.faces if f <= sys.ntop], volume, sensitivity)
+end
+
+"""
+    simulate_probes(mdl, scene, probes, x_ps; probe_velocity, table_contact=true, on_fold=:error,
+                    stop_quality=0.0) -> NamedTuple
+
+Several rigid probes (e.g. the two fingers of a gripper) pressed into the Stokes material in one solve, each
+moving at a prescribed velocity: `probe_velocity[o]` is 3 × n_steps (x, y, z; mm/s) for probe `o` with its
+reference point starting at `x_ps[o]`. The level-set contact update of `simulate_probe` runs for every probe:
+a candidate node inside a probe joins that probe's contact (never released) and every node in contact goes to
+the closest point on its own probe; a node inside two probes is an error. Viscosity `mdl.η[1]`, table slip
+`scene.β[1]`, probe slip `scene.β_top[1]` (else β), time step `scene.t_steps`; `scene.cParam` and
+`scene.control` are not used. No sensitivities.
+
+# Arguments
+- `mdl::Stokes`, `scene::SqueezeFlow`: Model and boundary conditions (the top's normal velocity is freed, as
+  in `simulate_probe`).
+- `probes::AbstractVector{<:AbstractProbe}`, `x_ps`: Probe shapes and initial reference points (mm). Each
+  probe must touch at least one candidate node at the start (within the contact tolerance) and no node may
+  start inside.
+- `probe_velocity`: One 3 × n_steps matrix per probe.
+- `table_contact::Bool=true`: The table's rim nodes (z fixed, x, y free) can touch a probe.
+- `on_fold::Symbol=:error`: `:stop` ends the run before the step in which an element folds (det J changes sign
+  at a quadrature point) and returns what it has, `folded = true`.
+- `stop_quality::Real=0.0`: When > 0, the run ends after the first step in which an element next to the
+  contact is inverted at a node, or its worst mean ratio (`mesh_quality`) is below `stop_quality` and below
+  its value at the start (`stopped = true`; that step is kept). The trigger for remeshing.
+
+# Returns
+- `pos3D`, `velocity`, `pressure`, `volume`: As `simulate_probe`, for the steps done.
+- `probe_position` (3 × N × (steps + 1)), `probe_velocity`, `force` (3 × N × steps): reference points,
+  velocities and each probe's force on the material (kg·mm/s²).
+- `contact_history`: Per step, one list of contact nodes per probe (before the step's update), and
+  `contact_nodes`: one list per probe after the last step.
+- `projection`, `node_inversions`: Per step.
+- `steps_done::Int`, `folded::Bool`, `stopped::Bool`.
+"""
+function simulate_probes(mdl::Stokes, scene::SqueezeFlow, probes::AbstractVector{<:AbstractProbe},
+                         x_ps::AbstractVector; probe_velocity::AbstractVector, table_contact::Bool=true,
+                         on_fold::Symbol=:error, stop_quality::Real=0.0)
+    N = length(probes)
+    N >= 1 && length(x_ps) == N && length(probe_velocity) == N ||
+        throw(DimensionMismatch("one reference point and one velocity matrix per probe"))
+    len_t = size(probe_velocity[1], 2)
+    all(u -> size(u) == (3, len_t), probe_velocity) ||
+        throw(DimensionMismatch("every probe_velocity must be 3 × $len_t"))
+    on_fold in (:error, :stop) || throw(ArgumentError("on_fold must be :error or :stop, got $on_fold"))
+    reset_model!(mdl)
+    xs = [Vector{Float64}(x) for x in x_ps]
+    tolL = _CONTACT_TOL * minimum(_probe_size, probes)
+    X0 = mdl.mesh_x.NodeList
+    _, _, node_dofs = _probe_dofs(mdl, scene)
+    candidates = _contact_candidates(mdl, node_dofs; table=table_contact)
+    is_candidate = falses(size(X0, 2))
+    is_candidate[candidates] .= true
+    owner_of = zeros(Int, size(X0, 2))
+    for k in axes(X0, 2), o in 1:N
+        d = _probe_distance(probes[o], X0, k, xs[o])
+        d < -tolL && throw(ArgumentError("node $k starts $(-d) mm inside probe $o"))
+        if is_candidate[k] && abs(d) <= tolL
+            owner_of[k] == 0 ||
+                throw(ErrorException("node $k is on probes $(owner_of[k]) and $o at the start"))
+            owner_of[k] = o
+        end
+    end
+    for o in 1:N
+        any(==(o), owner_of) || throw(ArgumentError("probe $o touches no node at the start"))
+    end
+    owner = owner_of[candidates]
+    sys = _probe_system(mdl, scene, candidates, owner .> 0; nprobe=N, owner)
+    cache = StokesBasisCache(mdl)
+    mesh_x = mdl.mesh_x
+    IEN_x::Matrix{Int} = mesh_x.IEN
+    fold_grads = _fold_check_gradients(mesh_x.volume_element_shape, mesh_x.basis_order)
+    fold_nodes = _fold_check_nodes(mesh_x.volume_element_shape, mesh_x.basis_order)
+    det0 = zeros(length(fold_grads), size(IEN_x, 2))
+    for e in axes(IEN_x, 2)
+        _element_dets!(view(det0, :, e), X0, IEN_x, e, fold_grads)
+    end
+    fold_sgn = vec(sign.(sum(det0, dims=1)))
+    det0 .*= fold_sgn'
+    elems_of = [Int[] for _ in sys.cnodes]
+    for e in axes(IEN_x, 2), a in axes(IEN_x, 1)
+        k = sys.local_of[IEN_x[a, e]]
+        k != 0 && push!(elems_of[k], e)
+    end
+    ΔN_x = cache.bf_volume[6]
+    q0 = stop_quality > 0 ? mesh_quality(X0, IEN_x, ΔN_x).mean_ratio : Float64[]
+    on_table = [k for k in sys.cnodes if node_dofs[3, k] == 0]
+
+    η, β_b = mdl.η[1], scene.β[1]
+    β_c = isempty(scene.β_top) ? β_b : scene.β_top[1]
+    dt = scene.t_steps
+    X = copy(X0)
+    pos3D = [X]
+    velocity = Matrix{Float64}[]
+    pressure = Vector{Float64}[]
+    probe_position = zeros(3, N, len_t + 1)
+    for o in 1:N
+        probe_position[:, o, 1] = xs[o]
+    end
+    force = zeros(3, N, len_t)
+    contact_history = Vector{Vector{Int}}[]
+    projection = zeros(len_t)
+    node_inversions = zeros(Int, len_t)
+    volume = [mesh_volume(mdl, cache)]
+    prange = (sys.nf + 1):(sys.nf + sys.np)
+    λrange = (sys.nf + sys.np + 1):(sys.nf + sys.np + sys.nc)
+    contacts() = [sys.cnodes[sys.active .& (sys.owner .== o)] for o in 1:N]
+    contact_nodes = contacts()
+    steps_done, folded, stopped = 0, false, false
+    for it in 1:len_t
+        _assemble_probe_system!(sys, mdl, cache, probes, xs, η, β_b, β_c)
+        sys.lu === nothing && (sys.lu = _sparse_lu(sys.K))
+        _factorize!(sys.lu, sys.K)
+        U = reduce(hcat, [probe_velocity[o][:, it] for o in 1:N])
+        z = zeros(size(sys.K, 1))
+        _probe_solve!(z, sys, sys.G * vec(U))
+        v = _probe_nodal_velocity(sys, z)
+        f = _probe_nodal_forces(sys, v, z[λrange], U)
+        hist = contacts()
+
+        Xn = X .+ dt .* v
+        xn = [xs[o] .+ dt .* U[:, o] for o in 1:N]
+        _, proj = _update_contact!(sys, Xn, probes, xn, tolL)
+        for k in on_table
+            sys.active[sys.local_of[k]] || continue
+            abs(Xn[3, k] - X0[3, k]) <= 1e-9 * max(1.0, abs(X0[3, k])) ||
+                throw(ErrorException("table node $k left the table plane by " *
+                                     "$(Xn[3, k] - X0[3, k]) mm in contact"))
+            Xn[3, k] = X0[3, k]
+        end
+        touched = Set{Int}()
+        for k in findall(sys.active)
+            union!(touched, elems_of[k])
+        end
+        local ninv
+        try
+            ninv = _check_folds(Xn, IEN_x, touched, fold_grads, det0, fold_sgn, it, fold_nodes)
+        catch e
+            (on_fold == :stop && e isa ErrorException && occursin("folded", e.msg)) || rethrow()
+            folded = true
+            break
+        end
+        if stop_quality > 0
+            tl = collect(touched)
+            q = isempty(tl) ? Float64[] : mesh_quality(Xn, IEN_x[:, tl], ΔN_x).mean_ratio
+            stopped = ninv > 0 || any(i -> q[i] < stop_quality && q[i] < q0[tl[i]], eachindex(tl))
+        end
+        X = Xn
+        xs = xn
+        mdl.mesh_x.NodeList = X
+        push!(pos3D, X)
+        push!(velocity, v)
+        push!(pressure, z[prange])
+        push!(volume, mesh_volume(mdl, cache))
+        push!(contact_history, hist)
+        for o in 1:N
+            force[:, o, it] = vec(sum(f[:, sys.owner .== o], dims=2))
+            probe_position[:, o, it + 1] = xs[o]
+        end
+        projection[it] = proj
+        node_inversions[it] = ninv
+        contact_nodes = contacts()
+        steps_done = it
+        stopped && break
+    end
+    n = steps_done
+    return (; pos3D, velocity, pressure, volume, probe_position=probe_position[:, :, 1:(n + 1)],
+            probe_velocity=cat([reshape(u[:, 1:n], 3, 1, n) for u in probe_velocity]...; dims=2),
+            force=force[:, :, 1:n], contact_history, contact_nodes, projection=projection[1:n],
+            node_inversions=node_inversions[1:n], steps_done, folded, stopped)
 end
 
 # The scenario's probe (`scene.probe`, a ProbeContact) with sensitivities: the fits' forward model.

@@ -38,7 +38,7 @@ export write_gt_data # solver/run_example.jl
 export def_problem, set_model # solver/stokes_setup.jl
 export AbstractProbe, FlatProbe, SphereProbe, EllipsoidProbe, RoundedBoxProbe, probe_level_set, probe_gradient,
        probe_hessian, probe_normal, indent_mesh!, contact_faces, ProbeContact # solver/probe.jl
-export simulate_probe # solver/probe_system.jl
+export simulate_probe, simulate_probes # solver/probe_system.jl
 export volume_update! # solver/volume_update.jl
 export fit_model # optimization/smearOptimize.jl
 export set_time_window, estimate_window, predict_window # optimization/window_estimation.jl
