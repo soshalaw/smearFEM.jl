@@ -518,6 +518,23 @@ function write_2d_data(filepath::String, data_array::AbstractArray)
 end
 
 """
+    move_to_trash(path; trash=joinpath(homedir(), "to_delete"), home=homedir()) -> String
+
+Move `path` into `trash` instead of deleting it, keeping its path relative to `home` (a path outside
+`home` keeps its full path). An existing entry is never overwritten: a timestamp suffix is added.
+Returns the new location.
+"""
+function move_to_trash(path::AbstractString; trash=joinpath(homedir(), "to_delete"), home=homedir())
+    full = abspath(path)
+    rel = startswith(full, joinpath(home, "")) ? relpath(full, home) : lstrip(full, '/')
+    target = joinpath(trash, rel)
+    ispath(target) && (target *= "_" * Dates.format(Dates.now(), "yyyymmdd_HHMMSS_sss"))
+    mkpath(dirname(target))
+    mv(full, target)
+    return target
+end
+
+"""
 set_file(filepath)
 
 Create the directories to store the data

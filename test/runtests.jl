@@ -24,6 +24,7 @@ using Aqua
     include("node_surface_matching_test.jl")
     include("volume_fill_test.jl")
     include("write_scene_test.jl")
+    include("move_to_trash_test.jl")
     include("sliver_flips_test.jl")
     include("gmsh_interior_test.jl")
     include("interior_stiffening_test.jl")

@@ -49,7 +49,7 @@ export ContourCost, ClosestPointCost, ChamferCost, GatedClosestPointCost, Normal
 # io.jl
 export rearrange, read_csv, sorted_csv_files, write_vtk, write_scene, write_point_series, write_csv,
        write_json, write_data, write_2d_data, read_h5, read_json, read_perception_data, get_time_windows,
-       set_file, write_stokes_scene
+       set_file, move_to_trash, write_stokes_scene
 # io/perception_link.jl
 export PerceptionGrid, PerceptionStep, PerceptionLink, read_perception_steps, open_perception_link,
        next_step!, close_link, sample_field

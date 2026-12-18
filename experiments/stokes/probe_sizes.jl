@@ -70,7 +70,7 @@ function main(; out=resolve_data_path("experiments/sim_data/probe_sizes"), nz=6,
         @info "$name: $n steps"
         (; model, res, d0, t, n_fold) = run_until_fold(_build(probe, R, nz, offset), probe, n)
         dir = joinpath(out, name)
-        isdir(dir) && rm(dir; recursive=true)
+        isdir(dir) && @info "Stale folder moved to $(move_to_trash(dir))"
         write_probe_run(dir, model, res; dt=PAPER1.dt, probe, R)
         gifs && contact_gif(joinpath(dir, "probe.gif"), model, res.pos3D, contact_join_steps(res, model.mesh_u.nNodes);
                             dt=PAPER1.dt, probe_position=res.probe_position, R, title=name)

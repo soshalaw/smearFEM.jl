@@ -73,7 +73,7 @@ function run_levelset(model, scene, dir; contact_update=true, force=false)
         @info "Level-set run complete in $dir, reusing it"
         return dir
     end
-    isdir(dir) && rm(dir; recursive=true)
+    isdir(dir) && @info "Stale folder moved to $(move_to_trash(dir))"
 
     t0 = time()
     res = simulate_probe(model, scene, FlatProbe(); contact_update)
