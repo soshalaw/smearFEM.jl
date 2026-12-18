@@ -366,44 +366,94 @@ function contact_gifs(; shape=:Tet, nz=6, sim_time=60.0, duration=10.0)
     end
 end
 
+# Boundary faces of a Tet10 mesh as 6-node triangles in VTK's order (corners, then the mid-nodes of
+# edges 12, 23, 31): faces that only one element has.
+function _boundary_tri6(IEN::AbstractMatrix{Int})
+    mid = Dict((a, b) => m for (a, m, b) in smearFEM._TET_EDGES)
+    edge(e, a, b) = IEN[get(mid, (a, b), get(mid, (b, a), 0)), e]
+    count = Dict{NTuple{3,Int},Int}()
+    for e in axes(IEN, 2), f in smearFEM._TET_FACES
+        key = Tuple(sort(IEN[collect(f), e]))
+        count[key] = get(count, key, 0) + 1
+    end
+    faces = Vector{Vector{Int}}()
+    for e in axes(IEN, 2), (a, b, c) in smearFEM._TET_FACES
+        count[Tuple(sort(IEN[[a, b, c], e]))] == 1 || continue
+        push!(faces, [IEN[a, e], IEN[b, e], IEN[c, e], edge(e, a, b), edge(e, b, c), edge(e, c, a)])
+    end
+    return faces
+end
+
 """
     contact_vtk(model, levelset_dir; dt) -> String
 
-ParaView series `data/vtkFiles/contact.pvd` of a level-set run: the boundary nodes (side and top) at
-every step, as points with `in_contact` (1/0), `joined` (1 for nodes that joined after the start),
-`joined_after_step` (-1: never in contact) and `t_s`. Its time axis is the step number, as the run's
-velocity, pressure and geometry series, so ParaView shows them together.
+The contact surface of a level-set run as its own ParaView series, to open over the run's
+`geometry.pvd`, `pressure.pvd` and `velocity.pvd` (same time axis: the step number):
+- `data/vtkFiles/contact.pvd`: the contact surface mesh at each step, the boundary faces (6-node
+  triangles) with all six nodes in contact (the solver's slip faces). Cell field `joined`: 1 for a face
+  with a node that joined after the start. Field data `t_s`.
+- `data/vtkFiles/contact_nodes.pvd`: every node in contact, as points, with `joined` (a joined rim
+  node seldom completes a face, so it shows here first).
 """
 function contact_vtk(model, levelset_dir; dt)
     files = _node_files(levelset_dir)
     data = joinpath(levelset_dir, "data")
-    joined_after = Int.(_read(joinpath(data, "contact_joined_after.csv")))
-    nodes = sort(union(model.mesh_x.side_nodes, vec(model.mesh_x.IEN_top)))
-    step_of = Dict(joined_after[r, 1] => joined_after[r, 2] for r in axes(joined_after, 1))
-    after = [get(step_of, k, -1) for k in nodes]
-    joined = Int.(after .> 0)
-    cells = [MeshCell(VTKCellTypes.VTK_VERTEX, [j]) for j in eachindex(nodes)]
+    ja = Int.(_read(joinpath(data, "contact_joined_after.csv")))
+    after = fill(-1, size(model.mesh_x.NodeList, 2))
+    after[ja[:, 1]] = ja[:, 2]
+    faces = _boundary_tri6(Matrix(model.mesh_x.IEN))
     dir = mkpath(joinpath(data, "vtkFiles"))
-    pvd_file = joinpath(dir, "contact")
-    paraview_collection(pvd_file) do pvd
+    collection(name) = paraview_collection(joinpath(dir, name)) do pvd
         for (i, f) in enumerate(files)
             X = _read(f)
-            vtk_grid(joinpath(dir, "contact_$i"), X[:, nodes], cells) do vtk
-                vtk["in_contact"] = Int.(0 .<= after .< i)   # entry i is the geometry after step i - 1
-                vtk["joined"] = joined
-                vtk["joined_after_step"] = after
-                vtk["t_s", VTKFieldData()] = (i - 1) * dt
-                pvd[i - 1] = vtk
+            on = findall(a -> 0 <= a < i, after)        # entry i is the geometry after step i - 1
+            in_contact = falses(length(after))
+            in_contact[on] .= true
+            if name == "contact"
+                cf = filter(c -> all(in_contact[c]), faces)
+                used = sort(unique(reduce(vcat, cf; init=Int[])))
+                local_id = Dict(k => j for (j, k) in enumerate(used))
+                cells = [MeshCell(VTKCellTypes.VTK_QUADRATIC_TRIANGLE, [local_id[k] for k in c]) for c in cf]
+                vtk = vtk_grid(joinpath(dir, "contact_$i"), X[:, used], cells)
+                vtk["joined", VTKCellData()] = [Int(any(>(0), after[c])) for c in cf]
+            else
+                vtk = vtk_grid(joinpath(dir, "contact_nodes_$i"), X[:, on],
+                               [MeshCell(VTKCellTypes.VTK_VERTEX, [j]) for j in eachindex(on)])
+                vtk["joined", VTKPointData()] = Int.(after[on] .> 0)
             end
+            vtk["t_s", VTKFieldData()] = (i - 1) * dt
+            pvd[i - 1] = vtk
+            vtk_save(vtk)
         end
     end
-    return pvd_file * ".pvd"
+    collection("contact_nodes")
+    collection("contact")
+    return joinpath(dir, "contact.pvd")
+end
+
+"""
+    contact_surface_gif(levelset_dir, out_gif; duration=10.0, pvbatch="/opt/ParaView/bin/pvbatch")
+
+GIF of a run's `contact.pvd` (write it with `contact_vtk` first), rendered by ParaView's `pvbatch` with
+`contact_surface_view.py`: the surface at an angle and from straight above, faces grey (free),
+orange (in contact from the start) or red (in contact after a node joined), joined nodes as red dots.
+At most 200 frames, played in `duration` s.
+"""
+function contact_surface_gif(levelset_dir, out_gif; duration=10.0, pvbatch="/opt/ParaView/bin/pvbatch")
+    pvd = joinpath(levelset_dir, "data", "vtkFiles", "contact.pvd")
+    frames = mktempdir()
+    Base.run(`$pvbatch --force-offscreen-rendering $(joinpath(@__DIR__, "contact_surface_view.py")) $pvd $frames 200`)
+    fps = round(Int, count(endswith(".png"), readdir(frames)) / duration)   # strided frames play in ~duration
+    palette = joinpath(frames, "palette.png")
+    Base.run(`ffmpeg -v error -y -framerate $fps -i $(joinpath(frames, "f_%04d.png")) -vf palettegen $palette`)
+    Base.run(`ffmpeg -v error -y -framerate $fps -i $(joinpath(frames, "f_%04d.png")) -i $palette -lavfi paletteuse $out_gif`)
+    return out_gif
 end
 
 """
     contact_vtks(; shape=:Tet, nz=6, sim_time=60.0)
 
-`contact_vtk` of every growing-set run of `main`'s cases.
+`contact_vtk` and `contact_surface_gif` (into `comparison_update/contact_surface.gif`) of every growing-set run of `main`'s cases.
 """
 function contact_vtks(; shape=:Tet, nz=6, sim_time=60.0)
     proot, oroot = plate_root(shape, nz, sim_time), out_root(shape, nz, sim_time)
@@ -412,6 +462,8 @@ function contact_vtks(; shape=:Tet, nz=6, sim_time=60.0)
         isdir(run) || continue
         model, scene, _ = case_from_plate(joinpath(proot, c); shape, nz)
         @info "contact.pvd of $c: " * contact_vtk(model, run; dt=scene.t_steps)
+        @info "Contact surface GIF: " * contact_surface_gif(run, joinpath(oroot, c, "comparison_update",
+                                                                         "contact_surface.gif"))
     end
 end
 
