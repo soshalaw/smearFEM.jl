@@ -159,6 +159,7 @@ function _animate_2d(; border_nodes_2d=nothing, sim_pts_2d=nothing, obs_border_n
 
             animation = @animate for i in frames
                 plt = set_plot(12, frame=true, bottom_margin=0mm)
+                Plots.plot!(plt; dpi=_GIF_DPI)
                 if !isnothing(plates_2d)
                     for (outline, edges) in plates_2d[a][min(i, length(plates_2d[a]))]
                         Plots.plot!(plt, Plots.Shape(outline[1, :], outline[2, :]); fillcolor=:slategray,
@@ -215,6 +216,9 @@ function _animate_2d(; border_nodes_2d=nothing, sim_pts_2d=nothing, obs_border_n
         end
     end
 end
+
+# Resolution of the GIF frames: half of the old dpi 400, which made ~2000 px frames and slow runs.
+const _GIF_DPI = 200
 
 # Every edge of a tet mesh, each once, as its node path: corner, mid-edge node (Tet2, smearFEM's = VTK's
 # order), corner. Drawn as one series with NaN breaks: one series per element, as for hexes, is slow at
@@ -444,7 +448,7 @@ function _animate_3d(; fields=nothing, surface_pts=nothing, IEN=nothing, filepat
         pr = Progress(length(iter); desc="Animating 3D fields...",showspeed=true)
         animation = @animate for i in iter
 
-            plt = Plots.plot(1, 
+            plt = Plots.plot(1, dpi=_GIF_DPI,
                                 xlims=(xmin-fac*(xmax-xmin), xmax+fac*(xmax-xmin)),
                                 ylims=(ymin-fac*(ymax-ymin), ymax+fac*(ymax-ymin)),
                                 zlims=(zmin, zmax+fac*(zmax-zmin)*0.1),
