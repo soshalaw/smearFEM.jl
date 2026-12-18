@@ -26,7 +26,7 @@ include(joinpath(@__DIR__, "..", "experiments", "stokes", "gripper", "planner.jl
         @test match_score(sh, sh, r)[1] == 1.0
         t = letter_mask(:X, r; shift=(2.0, -1.5))
         @test match_score(t, :X, r)[2] == (2.0, -1.5)
-        # the letter is scaled to the shadow's area (incompressible: pinching moves material, it keeps the area)
+        # the letter is scaled to the shadow's area (incompressible: a pinch moves material, keeps the area)
         rb = Raster(-30.0, -30.0, 0.25, 240, 240)
         tb = letter_mask(:X, rb; shift=(1.0, 0.5), scale=1.25)
         @test count(tb) * rb.h^2 ≈ 1.25^2 * 1024 rtol=0.01
@@ -156,5 +156,10 @@ include(joinpath(@__DIR__, "..", "experiments", "stokes", "gripper", "planner.jl
         @test maximum(r.iou_pred for r in log if r.ok) >= 0.95
         @test length(log) == 6 && issorted([r.rank_pre for r in log])
         @test cube.mesh_x.initial_state == Xc                               # the plant is untouched
+        # an action that failed on the plant is not offered again
+        ex = Set([(best.θ, best.s, best.d)])
+        best2, log2 = plan_pinch(cube, Xc, target, g; K=2, planner_elem=5.0, Δ=1.0, raster=r0, exclude=ex)
+        @test all(r -> (r.θ, r.s, r.d) ∉ ex, log2)
+        @test (best2.θ, best2.s, best2.d) ∉ ex
     end
 end

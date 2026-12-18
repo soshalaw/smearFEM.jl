@@ -234,7 +234,11 @@ function run_pinch(mdl::Stokes, g::Gripper, a::PinchAction, centre::AbstractVect
                             stop_quality)
         catch err
             (err isa ErrorException && occursin("cannot be in contact", err.msg)) || rethrow()
-            @warn "pinch θ $(round(a.θ, digits=2))°: $(err.msg); remeshing the segment's start shape"
+            k = parse(Int, match(r"node (\d+)", err.msg)[1])
+            Xk = model.mesh_x.initial_state[:, k]
+            @warn "pinch θ $(round(a.θ, digits=2))°: $(err.msg); remeshing the segment's start shape" k Xk on_table =
+                k in vec(model.mesh_u.IEN_bottom) on_free = k in vec(model.mesh_u.IEN_sides) candidate =
+                k in _candidates(model, g) dA = probe_level_set(probe, Xk .- xA) dB = probe_level_set(probe, Xk .- xB)
             nothing
         end
         if run !== nothing

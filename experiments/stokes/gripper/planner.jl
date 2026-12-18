@@ -73,17 +73,21 @@ function _restore!(m::Stokes, s)
 end
 
 """
-    evaluate(model, a, g, centre, target, raster; elem_size=4.0, Δ=1.0, stop_quality=0.15) -> NamedTuple
+    evaluate(model, a, g, centre, target, raster; elem_size=4.0, Δ=1.0, stop_quality=0.15, max_remesh=4)
+        -> NamedTuple
 
-Run pinch `a` on `model` (remeshing while deforming at `elem_size`, Δ) and score the end shape against the
-target (a letter `Symbol` or a mask on `raster`). Returns `(; iou, res, ok)`; a pinch that cannot be placed,
-folds past the remeshes or throws is `ok = false`. `model` is left in its stored state.
+Run pinch `a` on `model` (remeshing while deforming at `elem_size`, Δ, at most `max_remesh` times) and score
+the end shape against the target (a letter `Symbol` or a mask on `raster`). Returns `(; iou, res, ok)`; a
+pinch that cannot be placed, folds past the remeshes or throws is `ok = false`. `model` is left in its stored
+state.
+The remesh limit is low on purpose: a pinch the coarse model cannot follow (a finger edge cutting through
+faces between nodes keeps overrunning interior nodes, remesh after remesh) is dropped fast.
 """
 function evaluate(model::Stokes, a::PinchAction, g::Gripper, centre::AbstractVector, target, raster::Raster;
-                  elem_size=4.0, Δ=1.0, stop_quality=0.15)
+                  elem_size=4.0, Δ=1.0, stop_quality=0.15, max_remesh=4)
     snap = _snapshot(model)
     try
-        r = run_pinch(model, g, a, centre; stop_quality, elem_size, Δ)
+        r = run_pinch(model, g, a, centre; stop_quality, elem_size, Δ, max_remesh)
         r === nothing && return (; iou=NaN, res=nothing, ok=false)
         iou = _iou_to(shadow(r.model, r.frames[end], raster), target, raster)
         return (; iou, res=r, ok=isfinite(iou) && !r.res.folded)
@@ -97,20 +101,21 @@ function evaluate(model::Stokes, a::PinchAction, g::Gripper, centre::AbstractVec
 end
 
 """
-    plan_pinch(plant, Xplant, target, g; planner_elem=4.0, Δ=1.0, K=12, raster=body_raster(Xplant))
-        -> (best, log)
+    plan_pinch(plant, Xplant, target, g; planner_elem=4.0, Δ=1.0, K=12, raster=body_raster(Xplant),
+               exclude=Set()) -> (best, log)
 
 Choose the next pinch for the plant at shape Xplant: remesh the shape once at planner resolution, pre-score
 every candidate, run the best K on that model and return `best = (; θ, s, d, action, centre, iou_pred)` (the
 best predicted IoU with the target, a letter `Symbol` or a mask on `raster`) and one log row per evaluated
 candidate (`θ, s, d, prescore, rank_pre, iou_pred, ok`). `best` is `nothing` when no candidate ran.
+Candidates whose `(θ, s, d)` is in `exclude` are left out.
 """
 function plan_pinch(plant::Stokes, Xplant::AbstractMatrix, target, g::Gripper; planner_elem=4.0, Δ=1.0, K=12,
-                    raster::Raster=body_raster(Xplant))
+                    raster::Raster=body_raster(Xplant), exclude=Set())
     sh = shadow(plant, Xplant, raster)
     centre = mask_centroid(sh, raster)
     tmask = _target_mask(target, sh, raster)
-    cs = candidates(sh, raster, centre)
+    cs = [c for c in candidates(sh, raster, centre) if (c.θ, c.s, c.d) ∉ exclude]
     scores = [prescore(c, sh, tmask, raster, g, centre) for c in cs]
     order = sortperm(scores; rev=true)
     model = remesh(plant, Xplant; elem_size=planner_elem, Δ)
@@ -143,19 +148,35 @@ function sculpt(letter::Symbol; plant_elem=3.0, plant_Δ=0.5, planner_elem=4.0, 
                 max_pinches=10, min_gain=0.005, g::Gripper=Gripper())
     plant = cube_model(elem_size=plant_elem, Δ=plant_Δ)
     history = NamedTuple[]
-    for i in 1:max_pinches
+    exclude = Set{NTuple{3, Float64}}()            # actions that failed on the plant at its current shape
+    i = 0
+    while i < max_pinches
         X = copy(plant.mesh_x.initial_state)
         raster = body_raster(X)
         iou0 = _iou_to(shadow(plant, X, raster), letter, raster)
-        best, log = plan_pinch(plant, X, letter, g; planner_elem, Δ=planner_Δ, K, raster)
+        best, log = plan_pinch(plant, X, letter, g; planner_elem, Δ=planner_Δ, K, raster, exclude)
         if best === nothing || best.iou_pred - iou0 < min_gain
-            @info "$letter: stop after $(i - 1) pinches (IoU $(round(iou0, digits=4)); best predicted " *
+            @info "$letter: stop after $i pinches (IoU $(round(iou0, digits=4)); best predicted " *
                   "$(best === nothing ? "none" : round(best.iou_pred, digits=4)))"
             break
         end
-        t = @elapsed r = run_pinch(plant, g, best.action, best.centre; stop_quality=0.15,
-                                   elem_size=plant_elem, Δ=plant_Δ)
-        r === nothing && (@warn "$letter: the planned pinch could not be placed on the plant"; break)
+        snap = _snapshot(plant)
+        r = nothing
+        t = @elapsed try
+            r = run_pinch(plant, g, best.action, best.centre; stop_quality=0.15, elem_size=plant_elem,
+                          Δ=plant_Δ)
+        catch err
+            err isa InterruptException && rethrow()
+            @warn "$letter: the plant failed θ $(best.θ)° s $(best.s) d $(best.d): $(sprint(showerror, err))"
+        end
+        if r === nothing
+            _restore!(plant, snap)
+            push!(exclude, (best.θ, best.s, best.d))
+            length(exclude) > 3 && (@warn "$letter: stop, four planned pinches failed on the plant"; break)
+            continue
+        end
+        i += 1
+        empty!(exclude)
         plant = r.model
         commit_shape!(plant, r.frames[end])
         Xe = plant.mesh_x.initial_state
