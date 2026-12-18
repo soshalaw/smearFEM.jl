@@ -27,7 +27,7 @@ driver.
 - Physical values (spec): cube 40 mm, η = 100, β_c = 100, β_b = 1; fingers 10 wide × 5 thick, z ∈ [−5, 60], edge
   radius 2; 0.5 mm per step, d ∈ {2, 4, 6}, finger gap ≥ 8 mm; plant elem 3 mm (field Δ 0.5), planner elem 4 mm
   (field Δ 1.0); raster 0.25 mm; IoU translation search ±4 mm; K = 12; stop at gain < 0.005 or 10 pinches; plant
-  remesh while deforming when an element at the contact is inverted at a node or its worst mean ratio < 0.15.
+  remesh while deforming when an element at the contact folds (quadrature point) or its worst mean ratio < 0.15.
 - Forces in kg·mm/s². Results go to `/home/user/gripper_letters/`.
 - Run Julia as `julia -O3 --threads=auto --project ...`; tests as `julia --project -e 'include("test/<file>.jl")'`.
 

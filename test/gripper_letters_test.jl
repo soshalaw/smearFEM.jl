@@ -14,4 +14,40 @@ include(joinpath(@__DIR__, "..", "experiments", "stokes", "gripper", "gripper.jl
         @test all(m.mesh_x.NodeList[3, :] .>= 0)
         @test !isempty(m.mesh_u.IEN_sides)
     end
+
+    @testset "finger placement and pinches" begin
+        m = cube_model(elem_size=5.0, Δ=1.0)
+        g = Gripper()
+        p = place_fingers(m, g, PinchAction(0, 0, 4), [0.0, 0.0])
+        @test p.xA[1] ≈ -(20 + 2.5) atol=0.6                            # bevel and discretisation
+        @test p.xB[1] ≈ 20 + 2.5 atol=0.6
+        @test p.xA[2:3] ≈ [0.0, 27.5] && p.xB[2:3] ≈ [0.0, 27.5]
+        @test p.d == 4
+        @test place_fingers(m, g, PinchAction(0, 30, 4), [0.0, 0.0]) === nothing      # line misses the cube
+        @test place_fingers(m, g, PinchAction(0, 0, 50), [0.0, 0.0]).d ≈ (45 - 5 - 8) / 2 atol=1.2
+        q = place_fingers(m, g, PinchAction(90, 0, 4), [0.0, 0.0])                    # along y: A at −y
+        @test q.xA[2] ≈ -(20 + 2.5) atol=0.6
+        @test q.xB[2] ≈ 20 + 2.5 atol=0.6
+
+        r = run_pinch(m, g, PinchAction(0, 0, 2), [0.0, 0.0])
+        @test r.d_done == 2
+        @test !r.res.folded
+        @test r.res.probe_position[:, 1, end] - r.xA ≈ [2.0, 0.0, 0.0]
+        @test r.res.probe_position[:, 2, end] - r.xB ≈ [-2.0, 0.0, 0.0]
+        @test r.res.force[1, 1, end] > 0 && r.res.force[1, 2, end] < 0
+        @test_throws ErrorException run_pinch(m, Gripper(zhi=40.5), PinchAction(0, 0, 2), [0.0, 0.0])
+
+        # a corner-against-face pinch: nodes snapping onto the oblique finger invert elements at a node only,
+        # which is no fold (det J keeps its sign at the quadrature points) and does not trigger a remesh
+        θb = atand(20.0, -40.0)
+        mc = cube_model(elem_size=5.0, Δ=1.0)
+        rc = run_pinch(mc, g, PinchAction(θb, dot([20.0, 0.0], [-sind(θb), cosd(θb)]), 2), [0.0, 0.0];
+                       stop_quality=0.15)
+        @test sum(rc.res.node_inversions) > 0
+        @test rc.d_done == 2 && !rc.res.stopped && !rc.res.folded
+
+        commit_shape!(m, r.res.pos3D[end])
+        @test m.mesh_x.initial_state == r.res.pos3D[end] && m.mesh_u.NodeList == r.res.pos3D[end]
+        @test place_fingers(m, g, PinchAction(0, 0, 4), [0.0, 0.0]).xA[1] > -(20 + 2.5) + 1.5   # in the notch
+    end
 end

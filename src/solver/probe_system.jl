@@ -836,9 +836,10 @@ the closest point on its own probe; a node inside two probes is an error. Viscos
 - `table_contact::Bool=true`: The table's rim nodes (z fixed, x, y free) can touch a probe.
 - `on_fold::Symbol=:error`: `:stop` ends the run before the step in which an element folds (det J changes sign
   at a quadrature point) and returns what it has, `folded = true`.
-- `stop_quality::Real=0.0`: When > 0, the run ends after the first step in which an element next to the
-  contact is inverted at a node, or its worst mean ratio (`mesh_quality`) is below `stop_quality` and below
-  its value at the start (`stopped = true`; that step is kept). The trigger for remeshing.
+- `stop_quality::Real=0.0`: When > 0, the run ends after the first step in which the mean ratio
+  (`mesh_quality`) of an element next to the contact is below `stop_quality` and below its value at the start
+  (`stopped = true`; that step is kept). The trigger for remeshing, with a fold (`on_fold = :stop`). Elements
+  inverted at a node only are no fold and do not stop the run (`node_inversions` counts them).
 
 # Returns
 - `pos3D`, `velocity`, `pressure`, `volume`: As `simulate_probe`, for the steps done.
@@ -959,7 +960,7 @@ function simulate_probes(mdl::Stokes, scene::SqueezeFlow, probes::AbstractVector
         if stop_quality > 0
             tl = collect(touched)
             q = isempty(tl) ? Float64[] : mesh_quality(Xn, IEN_x[:, tl], ΔN_x).mean_ratio
-            stopped = ninv > 0 || any(i -> q[i] < stop_quality && q[i] < q0[tl[i]], eachindex(tl))
+            stopped = any(i -> q[i] < stop_quality && q[i] < q0[tl[i]], eachindex(tl))
         end
         X = Xn
         xs = xn

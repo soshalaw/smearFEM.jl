@@ -126,7 +126,8 @@ Stylised to what flat fingers can make (owner can change them; they live in one 
    model (the `blob_stokes` construction). Serves two uses: the planner's coarse model of the plant's current shape
    (every pinch) and **remeshing while deforming** (owner, 2026-12-18: "the pipeline should be able to remesh while
    deforming if elements fold"): during any pinch, plant or planner candidate, the run pauses at the first step where
-   an element next to the contact is inverted at a node or its worst mean ratio drops below 0.15 ⓒ (before a fold at
+   an element next to the contact folds (det J changes sign at a quadrature point; the owner's fold, 2026-12-17) or
+   its worst mean ratio drops below 0.15 ⓒ (before a fold at
    a quadrature point), the reached shape is remeshed, each finger is backed off along its axis to just touch the new
    surface (the new boundary can sit up to ~Δ/2 off the finger), and the pinch continues with the remaining closing
    distance. A fold that still happens is handled the same way from the last good step. Found 2026-12-18: the forward
