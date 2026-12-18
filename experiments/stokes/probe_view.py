@@ -1,8 +1,8 @@
 """ParaView view of one probe run of experiments/stokes/probe_sizes.jl.
 
 Loads the run's series from <case>/data/vtkFiles: the mesh (geometry.pvd, Tet10, coloured by the speed |v|),
-the probe's surface (probe.pvd, translucent blue, moving with the probe) and the boundary nodes in contact
-(contact.pvd, in_contact = 1, red points). All three share one time axis (the step number), so the time
+the probe's surface (probe.pvd, translucent blue, moving with the probe) and the nodes in contact
+(contact_nodes.pvd, red points). All three share one time axis (the step number), so the time
 slider moves them together. --section cuts the mesh at y = 0 (the dent's profile); --save writes the
 animation as PNG frames (or a movie when the name ends in .avi/.ogv).
 
@@ -10,21 +10,21 @@ animation as PNG frames (or a movie when the name ends in .avi/.ogv).
     paraview --script=probe_view.py   (then edit CASE below, or run it from the Python shell)
 
 Without the script: File > Open geometry.pvd, probe.pvd and contact.pvd from <case>/data/vtkFiles, Apply,
-colour geometry by v (Magnitude), set probe's Opacity to 0.35, threshold contact by in_contact >= 1.
+colour geometry by v (Magnitude), set probe's Opacity to 0.35, show contact_nodes as Points.
 """
 import argparse
 import os
 import sys
 
 from paraview.simple import (Clip, ColorBy, GetActiveViewOrCreate, GetAnimationScene, GetColorTransferFunction,
-                             Hide, OpenDataFile, Render, ResetCamera, SaveAnimation, Show, Threshold)
+                             Hide, OpenDataFile, Render, ResetCamera, SaveAnimation, Show)
 
 CASE = None   # set this when running from the ParaView GUI's script dialog
 
 
 def main(case, section=False, save=None, size=(1600, 900)):
     vtk = os.path.join(case, "data", "vtkFiles")
-    for f in ("geometry.pvd", "probe.pvd", "contact.pvd"):
+    for f in ("geometry.pvd", "probe.pvd", "contact_nodes.pvd"):
         if not os.path.isfile(os.path.join(vtk, f)):
             sys.exit(f"missing {f} in {vtk}: run probe_sizes.jl first")
     view = GetActiveViewOrCreate("RenderView")
@@ -57,14 +57,8 @@ def main(case, section=False, save=None, size=(1600, 900)):
     pd.AmbientColor = pd.DiffuseColor = [0.27, 0.51, 0.71]
     pd.Opacity = 0.35
 
-    contact = OpenDataFile(os.path.join(vtk, "contact.pvd"))
-    on = Threshold(Input=contact)
-    on.Scalars = ["POINTS", "in_contact"]
-    try:                                          # ParaView >= 5.10
-        on.LowerThreshold, on.UpperThreshold = 0.5, 1.5
-    except AttributeError:
-        on.ThresholdRange = [0.5, 1.5]
-    cd = Show(on, view)
+    contact = OpenDataFile(os.path.join(vtk, "contact_nodes.pvd"))   # only the nodes in contact
+    cd = Show(contact, view)
     cd.SetRepresentationType("Points")
     ColorBy(cd, None)
     cd.AmbientColor = cd.DiffuseColor = [0.85, 0.1, 0.1]

@@ -88,14 +88,7 @@ def _scene(vtkdir, step, vmax, section):
     probe.GetProperty().SetColor(0.27, 0.51, 0.71)
     probe.GetProperty().SetOpacity(0.3 if not section else 0.25)
 
-    c = _read(f"{vtkdir}/contact_{step}.vtu")
-    th = vtk.vtkThreshold()
-    th.SetInputData(c)
-    th.SetInputArrayToProcess(0, 0, 0, 0, "in_contact")
-    th.SetLowerThreshold(0.5)
-    th.SetUpperThreshold(1.5)
-    th.Update()
-    on = th.GetOutput()
+    on = _read(f"{vtkdir}/contact_nodes_{step}.vtu")      # only the nodes in contact
     if section:                                  # only the contact nodes near the cut
         pts = vtk_to_numpy(on.GetPoints().GetData()) if on.GetNumberOfPoints() else np.zeros((0, 3))
         keep = vtk.vtkPoints()
@@ -183,8 +176,7 @@ def render_case(case, frames=80, duration=10.0):
     out = []
     for s in steps:
         left, right = _scene(vtkdir, s, vmax, False), _scene(vtkdir, s, vmax, True)
-        c = _read(f"{vtkdir}/contact_{s}.vtu")
-        ncontact = int(vtk_to_numpy(c.GetPointData().GetArray("in_contact")).sum())
+        ncontact = _read(f"{vtkdir}/contact_nodes_{s}.vtu").GetNumberOfPoints()
         t = (s - 1) * DT
         frame = Image.new("RGB", (2 * SIZE[0], SIZE[1] + 50), "white")
         frame.paste(left, (0, 50))

@@ -1,7 +1,7 @@
-# Frames of a level-set run's contact surface (contact.pvd and contact_nodes.pvd from
-# levelset_contact_squeeze.jl's contact_vtk) over the deforming body (the run's geometry.pvd), rendered by
-# pvbatch: an oblique view and a view from straight above. Contact faces orange (red: with a node that
-# joined), joined nodes as red dots, the plate as an outline at the contact nodes' height.
+# Frames of a probe or level-set run's contact surface (contact.pvd and contact_nodes.pvd from
+# write_probe_run) over the deforming body (the run's geometry.pvd), rendered by pvbatch: an oblique view
+# and a view from straight above. Contact faces orange (red: with a node that joined), joined nodes as red
+# dots, the probe (probe.pvd) as a translucent blue surface in the oblique view.
 #
 #   pvbatch --force-offscreen-rendering contact_surface_view.py <contact.pvd (contact_nodes.pvd beside it)> <frame dir> <max frames>
 #
@@ -34,6 +34,7 @@ nodes = PVDReader(FileName=pvd.replace("contact.pvd", "contact_nodes.pvd"))
 joined_pts = Threshold(Input=nodes, Scalars=["POINTS", "joined"], LowerThreshold=0.5, UpperThreshold=1.5)
 
 
+probe = PVDReader(FileName=pvd.replace("contact.pvd", "probe.pvd"))
 body = ExtractSurface(Input=PVDReader(FileName=pvd.replace("contact.pvd", "geometry.pvd")))
 
 
@@ -49,10 +50,9 @@ r_max = max(abs(v) for v in b0[:4] + b1[:4])
 oblique = [60, -60, 70]
 el = math.atan2(oblique[2], math.hypot(oblique[0], oblique[1]))
 oblique_scale = 0.6 * (z_top * math.cos(el) + 2 * r_max * math.sin(el))
-plate = Box(XLength=2 * r_max + 2, YLength=2 * r_max + 2, ZLength=1.5)
 
 
-def make_view(position, up, scale, focal_z, with_plate):
+def make_view(position, up, scale, focal_z, with_probe):
     view = CreateRenderView()
     view.ViewSize = [700, 620]
     view.OrientationAxesVisibility = 0
@@ -75,12 +75,12 @@ def make_view(position, up, scale, focal_z, with_plate):
     pts.AmbientColor = pts.DiffuseColor = [0.82, 0.16, 0.24]
     pts.ColorArrayName = [None, ""]
     view.CameraPosition = position
-    if with_plate:
-        pl = Show(plate, view)
-        pl.SetRepresentationType("Outline")   # an outline does not hide the contact surface under it
-        pl.LineWidth = 2.5
-        pl.AmbientColor = pl.DiffuseColor = [0.10, 0.30, 0.65]
-        pl.ColorArrayName = [None, ""]
+    if with_probe:
+        pr = Show(probe, view)
+        pr.SetRepresentationType("Surface")
+        pr.Opacity = 0.3                      # translucent: the contact surface under it stays visible
+        pr.AmbientColor = pr.DiffuseColor = [0.10, 0.30, 0.65]
+        pr.ColorArrayName = [None, ""]
     view.CameraFocalPoint = [0, 0, focal_z]
     view.CameraViewUp = up
     view.CameraParallelProjection = 1
@@ -89,8 +89,8 @@ def make_view(position, up, scale, focal_z, with_plate):
 
 
 top, top_rep = make_view(oblique, [0, 0, 1], oblique_scale, z_top / 2, True)
-above, _ = make_view([0, 0, 120], [0, 1, 0], 1.12 * r_max, 0, False)   # straight down, no plate: the rim
-key = Text(Text="orange: contact surface   red dots: joined nodes   blue: plate")
+above, _ = make_view([0, 0, 120], [0, 1, 0], 1.12 * r_max, 0, False)   # straight down, no probe: the rim
+key = Text(Text="orange: contact surface   red dots: joined nodes   blue: probe")
 key_rep = Show(key, above)
 key_rep.Color = [0.1, 0.1, 0.1]
 key_rep.FontSize = 13
@@ -113,11 +113,10 @@ for n, t in enumerate(frames, start=1):
     nodes.UpdatePipeline(t)
     nd = dsa.WrapDataObject(sm.Fetch(nodes))
     joined_now = nd.PointData["joined"]
-    h = float(nd.Points[:, 2].max())   # contact nodes sit on the plate
-    plate.Center = [0, 0, h + 0.75]
     title.Text = "t = %.1f s   contact %d nodes (%d joined), %d faces" % (
         float(d.FieldData["t_s"][0]), len(joined_now), int(joined_now.sum()), d.GetNumberOfCells())
     for view in (top, above):
         view.ViewTime = t
+    probe.UpdatePipeline(t)
     SaveScreenshot(os.path.join(out_dir, "f_%04d.png" % n), layout, ImageResolution=[2000, 900])
 print("frames", len(frames), "of", len(times), "steps")

@@ -4419,3 +4419,12 @@ Forward-model remesh = the separate plan the owner asked for on 2026-12-15; not 
 - Viewing the `ReadVTK` test file alone needs a project with ReadVTK (it is a test extra): `--project=<env with it>`.
 - Owner decision 2026-12-18: the `f_ext(β)` lookup stays; the 1-ulp change in stress/slip.csv at βc = 50 is accepted (the one exception to "A/B identical").
 - `move_to_trash(path)` (src/io/io.jl, exported, test/move_to_trash_test.jl) replaces `rm(dir; recursive=true)` on stale case folders in `run_levelset` and `probe_sizes.main`: moves to `~/to_delete/<path relative to ~>`, timestamp suffix if the target exists.
+
+## 2026-12-18 — Integration Task 6: one set of ParaView views
+
+- `contact_surface_view.py` shows `probe.pvd` (translucent blue, oblique view) instead of the plate box at the contact
+  nodes' height; `probe_view.py` and `probe_render.py` take the red points from `contact_nodes.pvd` (no `in_contact`).
+- Checked on a sphere probe case and a 1 s levelset case (10 steps each): contact.pvd entries = contact_count.csv rows =
+  frames; contact_nodes points per entry = the csv column; last title 39 / 269 = last row.
+- `probe_render.py` needs a recent VTK: pip/apt vtk 9.1 fails to parse some WriteVTK raw-appended .vtu files
+  ("not well-formed"), so run it with `/opt/ParaView/bin/pvpython probe_render.py ...` (vtk 9.3).
