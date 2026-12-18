@@ -5,6 +5,7 @@
 using smearFEM
 using Test
 using LinearAlgebra
+using ReadVTK
 
 include(joinpath(@__DIR__, "..", "experiments", "stokes", "probe_meshes.jl"))
 
@@ -70,5 +71,70 @@ end
             fdp = (rp.probe_position - rm.probe_position) / 2ε
             @test norm(S.probe_position[:, j, :] - fdp) <= 1e-5 * norm(fdp)
         end
+    end
+end
+
+# Contact output (src/io/contact_output.jl): when each node joined, the faces the solver slips on, and their series.
+@testset "contact output" begin
+    @testset "contact_join_steps" begin
+        res = (; contact_history=[[1, 2], [1, 2, 5], [1, 2, 5, 7]], contact_nodes=[1, 2, 5, 7, 9])
+        @test contact_join_steps(res, 10) == [0, 0, -1, -1, 1, -1, 2, -1, 3, -1]
+    end
+
+    # the pool's faces are already in VTK order on these meshes, so the reordering is tested on scrambled faces
+    @testset "edge nodes are sorted by their edge" begin
+        tri = [0.0 1 0 0.5 0.5 0; 0 0 1 0 0.5 0.5; zeros(1, 6)]               # corners, then edges 12, 23, 31
+        quad = [0.0 1 1 0 0.5 1 0.5 0 0.5; 0 0 1 1 0 0.5 1 0.5 0.5; zeros(1, 9)]  # edges 12, 23, 34, 41, centre
+        for (X, scrambled) in ((tri, [1, 2, 3, 6, 4, 5]), (quad, [1, 2, 3, 4, 8, 5, 9, 6, 7]))
+            face = collect(1:size(X, 2))[scrambled]
+            order = smearFEM._vtk_face_order(face, X)
+            @test face[order] == 1:size(X, 2)
+        end
+    end
+
+    SLIP[] = (βc=PM.β, βb=PM.β, F=PM.F)
+    _, probe, R = _probe("sphere_R25")
+    runs = Dict(m => _stress_run(m, probe, R, _force("z_xy10"); n=3) for m in (:cyl_tet, :cyl_hex, :blob_dome))
+
+    @testset "the surface is the solver's slip faces: $mesh" for mesh in (:cyl_tet, :cyl_hex, :blob_dome)
+        model, _, _, res = runs[mesh]
+        in_end = falses(model.mesh_u.nNodes)
+        in_end[res.contact_nodes] .= true
+        faces = contact_surface(model, in_end)
+        top = model.mesh_u.IEN_top
+        n_top = count(f -> all(in_end[top[:, f]]), axes(top, 2))
+        @test n_top == length(res.faces) && faces[:, 1:n_top] == top[:, res.faces]
+        @test all(f -> all(in_end[faces[:, f]]), axes(faces, 2))
+    end
+
+    # VTK order at t = 0: every mid-node is nearest the midpoint of its own edge
+    @testset "VTK node order: $mesh" for mesh in (:cyl_tet, :cyl_hex, :blob_dome)
+        model = runs[mesh][1]
+        X0 = model.mesh_x.initial_state
+        faces = contact_surface(model, trues(model.mesh_u.nNodes))
+        edges = Dict(6 => ((1, 2), (2, 3), (3, 1)), 9 => ((1, 2), (2, 3), (3, 4), (4, 1)))
+        @test size(faces, 1) in (6, 9)
+        for f in axes(faces, 2)
+            c = [X0[:, k] for k in faces[:, f]]
+            mids = [(c[a] + c[b]) / 2 for (a, b) in edges[size(faces, 1)]]
+            for (j, m) in enumerate(mids)
+                @test argmin([norm(c[size(faces, 1) == 6 ? 3 + j : 4 + j] - q) for q in mids]) == j
+            end
+        end
+    end
+
+    @testset "write_contact_series" begin
+        model, _, _, res = runs[:cyl_tet]
+        join_steps = contact_join_steps(res, model.mesh_u.nNodes)
+        dir = mktempdir()
+        pvd = write_contact_series(dir, model, res.pos3D[1:end-1], join_steps; dt=PM.dt)
+        vtk_dir = joinpath(dir, "vtkFiles")
+        @test pvd == joinpath(vtk_dir, "contact.pvd") && isfile(joinpath(vtk_dir, "contact_nodes.pvd"))
+        @test all(isfile(joinpath(vtk_dir, "contact_$i.vtu")) for i in 1:3)
+        in_3 = 0 .<= join_steps .< 3
+        faces3 = contact_surface(model, in_3)
+        @test length(get_cells(VTKFile(joinpath(vtk_dir, "contact_3.vtu"))).types) == size(faces3, 2)
+        pts = get_points(VTKFile(joinpath(vtk_dir, "contact_nodes_1.vtu")))
+        @test size(pts, 2) == count(==(0), join_steps)
     end
 end

@@ -223,8 +223,6 @@ const _GIF_DPI = 200
 # Every edge of a tet mesh, each once, as its node path: corner, mid-edge node (Tet2, smearFEM's = VTK's
 # order), corner. Drawn as one series with NaN breaks: one series per element, as for hexes, is slow at
 # thousands of tets.
-const _TET_EDGES = ((1, 5, 2), (2, 6, 3), (1, 7, 3), (1, 8, 4), (2, 9, 4), (3, 10, 4))
-
 function _tet_edge_paths(IEN::Matrix{Int})
     paths = Dict{NTuple{2,Int},Vector{Int}}()
     for e in axes(IEN, 2), (a, m, b) in _TET_EDGES
@@ -238,21 +236,13 @@ const _TET_FACES = ((1, 2, 3), (1, 2, 4), (1, 3, 4), (2, 3, 4))
 
 # The boundary of a tet mesh (faces of one tet only): its edge paths, as `_tet_edge_paths`, and its nodes.
 function _tet_boundary_paths(IEN::Matrix{Int})
-    count = Dict{NTuple{3,Int},Int}()
-    owner = Dict{NTuple{3,Int},Tuple{Int,NTuple{3,Int}}}()
-    for e in axes(IEN, 2), f in _TET_FACES
-        key = Tuple(sort(IEN[collect(f), e]))
-        count[key] = get(count, key, 0) + 1
-        owner[key] = (e, f)
-    end
     paths = Dict{NTuple{2,Int},Vector{Int}}()
-    for (key, n) in count
-        n == 1 || continue
-        e, f = owner[key]
+    for face in _boundary_faces(IEN, :Tet, size(IEN, 1) == 10 ? 2 : 1)
+        nodes = IEN[:, face.element]
         for (a, m, b) in _TET_EDGES
-            (a in f && b in f) || continue
-            path = size(IEN, 1) == 10 ? IEN[[a, m, b], e] : IEN[[a, b], e]
-            get!(paths, minmax(IEN[a, e], IEN[b, e]), path)
+            (nodes[a] in face.corners && nodes[b] in face.corners) || continue
+            path = size(IEN, 1) == 10 ? nodes[[a, m, b]] : nodes[[a, b]]
+            get!(paths, minmax(nodes[a], nodes[b]), path)
         end
     end
     paths = collect(values(paths))

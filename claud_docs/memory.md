@@ -4395,3 +4395,13 @@ Forward-model remesh = the separate plan the owner asked for on 2026-12-15; not 
   `NormalSearchCost` fits on φ_s fields, immersed-sphere drag (a probe solve that does not converge, this machine).
 - Merge resolutions: `_assert_topology_unchanged(mdl)` (squeeze_system.jl) now also guards `simulate_probe`;
   `simulate_probe` returns both `node_inversions` and `released`; `release=false` is the default.
+
+## 2026-12-18 — Integration Task 4: contact output in src/io (one writer for plate and probe runs)
+
+- `src/fem/meshes/mesh_faces.jl` now holds `_TET_EDGES`, `_TET_FACES6`, `_HEX_FACE_CORNERS`, `_element_faces`,
+  `_boundary_faces` (also as `(IEN, shape, order)`); `_tet_boundary_paths` uses it. `_TET_FACES` stays until Task 5.
+- `src/io/contact_output.jl`: `contact_join_steps`, `contact_surface` (the pool's faces with every node in contact, VTK
+  order by nearest edge midpoint), `write_contact_series` (contact.pvd faces, contact_nodes.pvd points).
+- Found: on `:cyl_tet`, `:cyl_hex`, `:blob_dome` the pool faces are already in VTK order (0 reordered), so the
+  mid-node sorting is tested on scrambled faces.
+- `Pkg.test`: 103958 pass, 9 fail, 1 error = the same baseline set. Reference runs exact against the Task 3 merge.

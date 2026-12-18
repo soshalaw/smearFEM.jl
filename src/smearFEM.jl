@@ -59,6 +59,7 @@ export StickState # optimization/sticking.jl
 export improve_slivers! # optimization/sliver_flips.jl
 export retetrahedralize_interior! # optimization/gmsh_interior.jl
 export mesh_from_field, observed_cylinder_meshes # fem/meshes/mesh_observed.jl
+export contact_join_steps, contact_surface, write_contact_series # io/contact_output.jl
 export plot_mesh, animate_fields, plate_frames, bottom_plate_frame, set_plot, set_subplot, set_plot_from_config # plotting.jl
 
 export mat_nan_inf_check, write_time_log, dataframe_2_vec, get_c_mat, get_camera_matrix # utils.jl
@@ -74,6 +75,7 @@ export hausdorff_distance_kdtree, directed_hausdorff_kdtree, chamfer_distance_kd
 include("fem/models.jl")
 include("fem/fem.jl")
 include("fem/meshes/Meshes.jl")
+include("fem/meshes/mesh_faces.jl")   # after the mesh generators (_HEX_LOCAL_NODES), before io and solvers
 include("fem/PostProcess.jl")
 include("fem/types.jl")
 include("fem/scenarios.jl")
@@ -96,6 +98,7 @@ include("solver/shape_sensitivity.jl")
 include("solver/stokes_setup.jl")
 include("solver/probe.jl")
 include("solver/probe_system.jl")
+include("io/contact_output.jl")   # after probe_system.jl: _contact_pool
 include("solver/probe_sensitivity.jl")
 include("solver/run_example.jl")
 
