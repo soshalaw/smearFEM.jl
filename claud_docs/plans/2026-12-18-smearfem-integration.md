@@ -64,10 +64,8 @@ Duplication across the active branches (what one integrated code base should hol
 
 - **D1 Target: decided (owner, 2026-12-18): new branch `features/integration` (worktree `.worktrees/integration`)
   from LSC, then fast-forward `features/volume_update` to it.**
-- **D2 occlusion-fill:** **merge now; its open choices stay options with today's defaults** | wait for its decisions.
-  Its worktree WIP (staged edits to elastic_system.jl, volume_update.jl and runtests.jl, the stiffening test deleted,
-  unstaged volume_fill.jl and 2 experiment edits, untracked `plans/2026-12-15-safe-move.md` and inversion_effect.jl): **owner commits or
-  parks it first; integration takes the committed tip** | integration commits it as is.
+- **D2 occlusion-fill: decided (owner, 2026-12-18): merge its last commit (20082ca) now; its open choices stay
+  options with today's defaults; the worktree's uncommitted work stays where it is, untouched.**
 - **D3 step-cost: decided (owner, 2026-12-18): separate follow-up, rebased onto the integrated line.**
 - **D4 probe_node_release: decided (owner, 2026-12-18): merge all, release off by default.**
 - **D5 Probe model + fold check unification:** target approved (owner, 2026-12-18: "the state after D5 looks
@@ -128,9 +126,8 @@ Duplication across the active branches (what one integrated code base should hol
 **Files:** conflicts in `claud_docs/memory.md`, `src/optimization/smearOptimize.jl`, `src/solver/squeeze_system.jl`,
 `test/fit_model_3d_test.jl`; modify `src/solver/probe_system.jl` (guard). Test: `test/probe_test.jl`.
 
-- [ ] **Step 1:** If the owner committed the worktree WIP (staged elastic_system.jl, volume_update.jl, volume_fill.jl,
-  runtests.jl, the deleted interior_stiffening_test.jl, untracked files), redo the trial merge and the Task 0
-  occlusion-fill baseline on the new tip first. Then `git merge --no-ff occlusion-fill`.
+- [ ] **Step 1:** `git merge --no-ff 20082ca` (occlusion-fill's last commit; D2). Do not touch
+  `.worktrees/occlusion-fill` or its uncommitted work.
 - [ ] **Step 2:** Resolve: memory.md = both sides, entries in date order; smearOptimize docstring = both costs and
   both θ forms (`[η, β]` or `[η, β_top, β_b]`, `GatedClosestPointCost` or `NormalSearchCost`);
   `_cached_squeeze_system` = occlusion-fill's `_TOPOLOGY_CHANGED` check first, then LSC's per-`nplate` dictionary;
