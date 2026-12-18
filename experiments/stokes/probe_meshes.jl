@@ -47,10 +47,10 @@ function _blob_field(sd; Δ=1.0, tz=3.0, μ=3.0, depth=7.0, half=40.0, ztop=48.0
 end
 
 # Stokes meshes on one Tet2 mesh of the field: P2 velocity/geometry, P1 pressure on its corners. The free surface is
-# the contact pool (`IEN_sides`, no top faces); the table nodes are moved onto z = 0 exactly (the BCs test z == 0).
-function blob_stokes(name::Symbol, elem_size, η; Δ=1.0)
+# the contact pool (`IEN_sides`, no top faces); `out_dir` pins Gmsh's folder (its mesh depends on it); the table nodes are moved onto z = 0 exactly (the BCs test z == 0).
+function blob_stokes(name::Symbol, elem_size, η; Δ=1.0, out_dir=mktempdir())
     phi, grid, tz = _blob_field(BLOBS[name]; Δ)
-    m = mesh_from_field(phi, grid; table_z=tz, elem_size, basis_order=2)
+    m = mesh_from_field(phi, grid; table_z=tz, elem_size, basis_order=2, out_dir)
     X = copy(m.NodeList)
     X[3, :] .-= tz
     X[3, m.bottom_nodes] .= 0.0
