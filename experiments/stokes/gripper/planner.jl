@@ -111,6 +111,7 @@ candidate (`θ, s, d, prescore, rank_pre, iou_pred, ok`). `best` is `nothing` wh
 Candidates whose `(θ, s, d)` is in `exclude` are left out.
 """
 function plan_pinch(plant::Stokes, Xplant::AbstractMatrix, target, g::Gripper; planner_elem=4.0, Δ=1.0, K=12,
+                    eval_remesh=4,
                     raster::Raster=body_raster(Xplant), exclude=Set())
     sh = shadow(plant, Xplant, raster)
     centre = mask_centroid(sh, raster)
@@ -123,7 +124,7 @@ function plan_pinch(plant::Stokes, Xplant::AbstractMatrix, target, g::Gripper; p
     best = nothing
     for (rank, k) in enumerate(order[1:min(K, length(order))])
         a = cs[k]
-        ev = evaluate(model, a, g, centre, target, raster; elem_size=planner_elem, Δ)
+        ev = evaluate(model, a, g, centre, target, raster; elem_size=planner_elem, Δ, max_remesh=eval_remesh)
         push!(log, (; θ=a.θ, s=a.s, d=a.d, prescore=scores[k], rank_pre=rank, iou_pred=ev.iou, ok=ev.ok))
         @info "candidate $rank: θ $(a.θ)° s $(a.s) d $(a.d): prescore $(round(scores[k], digits=1)) mm², " *
               "predicted IoU $(round(ev.iou, digits=4))$(ev.ok ? "" : " (failed)")"
@@ -145,7 +146,7 @@ pinch (action, centre, IoU before / predicted / achieved, forces, the run and th
 final model.
 """
 function sculpt(letter::Symbol; plant_elem=3.0, plant_Δ=0.5, planner_elem=4.0, planner_Δ=1.0, K=12,
-                max_pinches=10, min_gain=0.005, g::Gripper=Gripper())
+                max_pinches=10, min_gain=0.005, g::Gripper=Gripper(), eval_remesh=4)
     plant = cube_model(elem_size=plant_elem, Δ=plant_Δ)
     history = NamedTuple[]
     exclude = Set{NTuple{3, Float64}}()            # actions that failed on the plant at its current shape
@@ -154,7 +155,8 @@ function sculpt(letter::Symbol; plant_elem=3.0, plant_Δ=0.5, planner_elem=4.0, 
         X = copy(plant.mesh_x.initial_state)
         raster = body_raster(X)
         iou0 = _iou_to(shadow(plant, X, raster), letter, raster)
-        best, log = plan_pinch(plant, X, letter, g; planner_elem, Δ=planner_Δ, K, raster, exclude)
+        best, log = plan_pinch(plant, X, letter, g; planner_elem, Δ=planner_Δ, K, raster, exclude,
+                               eval_remesh)
         if best === nothing || best.iou_pred - iou0 < min_gain
             @info "$letter: stop after $i pinches (IoU $(round(iou0, digits=4)); best predicted " *
                   "$(best === nothing ? "none" : round(best.iou_pred, digits=4)))"
