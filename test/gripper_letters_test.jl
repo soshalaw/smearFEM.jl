@@ -4,6 +4,7 @@ using smearFEM, Test, LinearAlgebra
 
 include(joinpath(@__DIR__, "..", "experiments", "stokes", "gripper", "gripper.jl"))
 include(joinpath(@__DIR__, "..", "experiments", "stokes", "gripper", "outline.jl"))
+include(joinpath(@__DIR__, "..", "experiments", "stokes", "gripper", "planner.jl"))
 
 @testset "gripper letters" begin
     @testset "cube model" begin
@@ -108,5 +109,24 @@ include(joinpath(@__DIR__, "..", "experiments", "stokes", "gripper", "outline.jl
         re = body_raster(Xe)
         @test match_score(shadow(q.model, Xq, re), shadow(mA, Xe, re), re; search=0.0)[1] >= 0.95
         @test length(q.frames) == length(q.models) && q.models[end] === q.model
+    end
+
+    @testset "planner" begin
+        g = Gripper()
+        m = cube_model(elem_size=5.0, Δ=1.0)
+        X = copy(m.mesh_x.initial_state)
+        r0 = body_raster(X)
+        known = run_pinch(m, g, PinchAction(0, 0, 4), [0.0, 0.0])
+        target = shadow(known.model, known.frames[end], r0)
+        cube = cube_model(elem_size=5.0, Δ=1.0)
+        Xc = copy(cube.mesh_x.initial_state)
+        cs = candidates(shadow(cube, Xc, r0), r0, [0.0, 0.0])
+        @test PinchAction(0.0, 0.0, 4.0) in cs && PinchAction(90.0, 0.0, 2.0) in cs
+        @test all(c -> abs(c.s) <= 24, cs)
+        best, log = plan_pinch(cube, Xc, target, g; K=6, planner_elem=5.0, Δ=1.0, raster=r0)
+        @test best.θ == 0 && abs(best.s) <= 4 && best.d == 4
+        @test maximum(r.iou_pred for r in log if r.ok) >= 0.95
+        @test length(log) == 6 && issorted([r.rank_pre for r in log])
+        @test cube.mesh_x.initial_state == Xc                               # the plant is untouched
     end
 end
