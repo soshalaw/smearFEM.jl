@@ -1,0 +1,117 @@
+# "X MAS" with a two-finger gripper: each 40 mm cube is pinched into its letter, every pinch chosen by the FE
+# planner (planner.jl) and executed on the finer plant model, which is remeshed while deforming.
+#
+#   julia -O3 --threads=auto --project experiments/stokes/gripper/xmas.jl [out] [letters, e.g. XMAS]
+#
+# Writes, per letter, <out>/<L>/: plan.csv, topview.gif, data/vtkFiles/{geometry,fingers}.pvd (+ .vtu);
+# and <out>/xmas.png, xmas.gif, README.md. Render the 3D views afterwards with gripper_render.py <out>/<L>.
+
+include(joinpath(@__DIR__, "gripper.jl"))
+include(joinpath(@__DIR__, "outline.jl"))
+include(joinpath(@__DIR__, "planner.jl"))
+include(joinpath(@__DIR__, "views.jl"))
+
+using Dates
+
+function _spike_table(out)
+    f = joinpath(out, "spike", "spike.csv")
+    isfile(f) || return "(spike.csv not found)"
+    lines = readlines(f)
+    hdr = split(lines[1], ',')
+    rows = [split(l, ',') for l in lines[2:end]]
+    return join(["| " * join(hdr, " | ") * " |", "|" * repeat("---|", length(hdr)),
+                 ["| " * join(r, " | ") * " |" for r in rows]...], "\n")
+end
+
+function _readme(out, results, settings, g)
+    io = IOBuffer()
+    println(io, "# X MAS with a two-finger gripper\n")
+    println(io, "Written by `experiments/stokes/gripper/xmas.jl` on ", Dates.format(now(),
+            "yyyy-mm-dd HH:MM"), ".\n")
+    println(io, "## Set-up\n")
+    print(io, """
+    - Material: 40 mm cube on the table, Stokes flow, η = 100, slip β_c = $(g.β_c) on the fingers,
+      β_b = $(g.β_b) on the table; Tet10/Tet4 (P2/P1) from a field mesh.
+    - Fingers: rigid rounded boxes $(g.width) mm wide × $(g.thickness) mm thick, z ∈ [$(g.zlo), $(g.zhi)] mm,
+      edge radius $(g.radius) mm. They start touching the body and close symmetrically at $(g.step) mm per
+      step (velocity control), keeping a gap of at least $(g.min_gap) mm.
+    - A pinch = (θ, s, d): closing direction θ in the xy plane, offset s of the pinch line from the body's
+      centroid, closing d per finger.
+    - Planner: candidates θ ∈ 0:22.5:157.5°, s on a 4 mm grid, d ∈ {2, 4, 6} mm; a kinematic pre-score ranks
+      them, the best K = $(settings.K) run on a coarse model (elem $(settings.planner_elem) mm, field Δ
+      $(settings.planner_Δ) mm) and the best predicted IoU with the letter is executed on the plant
+      (elem $(settings.plant_elem) mm, field Δ $(settings.plant_Δ) mm). Stop when the predicted gain
+      < $(settings.min_gain) or after $(settings.max_pinches) pinches.
+    - The plant is remeshed while deforming when an element at the contact folds (det J < 0 at a
+      quadrature point) or its mean ratio drops below 0.15; the run then continues on the new mesh.
+    - IoU: top-view shadow vs the letter on a 0.25 mm raster. The letter is scaled to the shadow's area
+      (the material is incompressible, so pinching moves material and keeps the area) and shifted by up
+      to ±4 mm for the best match.
+
+    """)
+    println(io, "## Results\n")
+    println(io, "| letter | pinches | IoU start | IoU end | remeshes | wall (min) |")
+    println(io, "|---|---|---|---|---|---|")
+    for (L, r) in results
+        h = r.history
+        i0 = isempty(h) ? NaN : h[1].iou_before
+        i1 = isempty(h) ? NaN : h[end].iou_achieved
+        @printf(io, "| %s | %d | %.3f | %.3f | %d | %.1f |\n", L, length(h), i0, i1,
+                sum((x.remeshes for x in h); init=0), r.wall / 60)
+    end
+    for (L, r) in results
+        println(io, "\n### $L\n")
+        println(io, "| pinch | θ (°) | s (mm) | d (mm) | closed (mm) | IoU before | predicted | plant | ",
+                "|F_A| | |F_B| | remeshes |")
+        println(io, "|---|---|---|---|---|---|---|---|---|---|---|")
+        for (k, h) in enumerate(r.history)
+            @printf(io, "| %d | %.1f | %.1f | %.1f | %.2f | %.3f | %.3f | %.3f | %.4g | %.4g | %d |\n", k,
+                    h.action.θ, h.action.s, h.action.d, h.run.d_done, h.iou_before, h.iou_pred,
+                        h.iou_achieved,
+                    hypot(h.force_A...), hypot(h.force_B...), h.remeshes)
+        end
+    end
+    println(io, "\nForces in kg·mm/s² (1 N = 1000), at the last step of each pinch.\n")
+    println(io, "## Spike (one pinch each, before the planner)\n")
+    println(io, _spike_table(out), "\n")
+    println(io, "## Files\n")
+    println(io, "- `xmas.png`, `xmas.gif`: the four letters (X — M A S), final and pinch by pinch.")
+    println(io, "- `<L>/topview.gif`: shadow (grey), matched letter (red dashed), fingers (blue).")
+    println(io, "- `<L>/plan.csv`: one row per pinch.")
+    println(io, "- `<L>/data/vtkFiles/geometry.pvd` (|v| on the mesh) and `fingers.pvd`: open both in ",
+            "ParaView; frames are numbered over all pinches.")
+    println(io, "- `<L>/paraview_view.gif`, `paraview_end.png`: offscreen VTK renders (gripper_render.py).")
+    write(joinpath(out, "README.md"), String(take!(io)))
+end
+
+function main(; out="/home/user/gripper_letters", letters=(:X, :M, :A, :S), plant_elem=3.0, plant_Δ=0.5,
+              planner_elem=4.0, planner_Δ=1.0, K=12, max_pinches=10, min_gain=0.005, g=Gripper())
+    mkpath(out)
+    settings = (; plant_elem, plant_Δ, planner_elem, planner_Δ, K, max_pinches, min_gain)
+    results = Pair{Symbol, NamedTuple}[]
+    histories = Dict{Symbol, Any}()
+    for L in letters
+        dir = joinpath(out, String(L))
+        mkpath(dir)
+        wall = @elapsed history, _ = sculpt(L; plant_elem, plant_Δ, planner_elem, planner_Δ, K, max_pinches,
+                                            min_gain, g)
+        histories[L] = history
+        push!(results, L => (; history, wall))
+        isempty(history) && (@warn "$L: no pinch executed"; continue)
+        n = write_letter_series(dir, history, g)
+        topview_gif(joinpath(dir, "topview.gif"), history, L, g)
+        @info "$L: $(length(history)) pinches, IoU $(round(history[end].iou_achieved, digits=4)), " *
+              "$n frames, $(round(wall / 60, digits=1)) min"
+        _readme(out, results, settings, g)
+    end
+    any(!isempty, values(histories)) &&
+        xmas_figure(out, Dict(L => h for (L, h) in histories if !isempty(h)))
+    _readme(out, results, settings, g)
+    return results
+end
+
+if abspath(PROGRAM_FILE) == @__FILE__
+    out = length(ARGS) >= 1 ? ARGS[1] : "/home/user/gripper_letters"
+    letters = length(ARGS) >= 2 ? Tuple(Symbol(string(c)) for c in ARGS[2]) : (:X, :M, :A, :S)
+    main(; out, letters)
+end
