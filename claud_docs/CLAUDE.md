@@ -136,6 +136,15 @@ kinematic pre-score → top K = 12 on a coarse model (elem 4, Δ 1) → best exe
 `views.jl`, `xmas.jl` (driver), `gripper_render.py`. Output `/home/user/gripper_letters/` (README). Tests:
 `test/probe_fingers_test.jl` 50, `test/gripper_letters_test.jl`. Gmsh's in-process API (no CLI in the cloud container)
 gives a different field mesh on every call: tests compare shapes (IoU, volume), never node counts.
+**Probe solver speed-up (2026-12-18, owner "Speed up probe solver"):** `_probe_system`'s build was dynamically
+dispatched (untyped `np` from the abstract mesh field made K's type unknown): typed, position loops threaded, 8.7 →
+1.9 s on 60k unknowns, the built system identical field by field. Distance checks skip nodes outside a ball round
+the probe (`_far_from_probe`, rounded box and sphere only; bit-identical). `simulate_probes(...; reuse_analysis=true)`
+(default false, opt-in; the gripper uses it) keeps Pardiso's symbolic analysis when nodes join, analysing K with every
+candidate's multiplier row as if active (`_analysis_values`), redone on a perturbed pivot; results differ at round-off
+(≤ 5e-14 mm). `analyses` in the result counts them. 8-step pinch: planner mesh 10.2 → 5.4 s, plant 28.7 → 21.7 s.
+What is left per step on the plant (60k unknowns, nnz 5.2M) is Pardiso's numeric factorization, ~0.65 s on this 4-core
+2.1 GHz Xeon (~53 % of a pinch): a 2 ms real-time step is not reachable with a direct solve at this size.
 
 ## Two documentation layers (user, 2026-10-14)
 

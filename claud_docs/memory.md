@@ -4046,3 +4046,25 @@ Forward-model remesh = the separate plan the owner asked for on 2026-12-15; not 
   nodes after every remesh (4 mm elements vs the 2 mm finger edge) → evaluate allows 4 remeshes, sculpt excludes and
   re-plans an action that fails on the plant.
 - Gmsh in-process API (no CLI here): a new field mesh on every call, also in one folder; compare shapes, not nodes.
+
+## 2026-12-18 (later) — probe solver speed-up (owner: "Speed up probe solver")
+
+Profiled a 12-step plant pinch (cube elem 3 / Δ 0.5, ~60k unknowns, nnz 5.2M, 4-core Xeon 2.1 GHz, Pardiso):
+- `_probe_system` build 8.7–10.9 s per call: 9 s of it dynamic dispatch on line 188 (`_nz_index` per element entry).
+  `np = mdl.mesh_p.nNodes` is untyped (abstract mesh field), so `n`, `K` and every lookup were `Any`. Typed `red`, `nf`,
+  `node_dofs`, `np`, `ru`, `rp`, `K`; views in the pattern loop; the element position loop threaded. 8.7 → 1.9 s (planner
+  4.1 → 1.0 s); every field of the built system equal to the old one (`isequal` and same type, both meshes).
+- Pieces at 60k: symbolic analysis + factorization 1.7 s, factorization alone 0.65 s; parallel METIS (iparm 2 = 3) no
+  faster; no matching 1.5 s. Profile after the build fix: the analysis was ~55 % of a planner pinch, because a node
+  joining the contact re-analyses (matching uses the values) and nodes join most steps.
+- `reuse_analysis=true`: a kept analysis on the plain K gave Pardiso 16 perturbed pivots at every join (the analysis
+  saw the inactive multiplier rows as identity rows); analysing a copy with every inactive candidate's row active
+  (diagonal 0, coupled −1/√nfree to its free components) leaves 0–4; a perturbed pivot re-analyses. Finger box (6 steps):
+  3 → 2 analyses; planner pinch 8 steps: 1 analysis, 7.6 → 5.4 s; plant 21.7 s (was 28.7). Differences 5e-14 mm / 3e-14
+  relative force.
+- `_far_from_probe`: φ ≥ |y| − |half| for the rounded box (exact SDF, body inside that ball), |y| − R for the sphere; flat
+  and ellipsoid never skip. Bit-identical.
+- Left: numeric factorization 0.65 s/step at 60k (53 % of a plant pinch), the build 15 %, the analysis 9 %. Lagging the
+  factorization would not pay: a solve is ~63 ms and a step makes 7 refined solves (main + 3N unit responses).
+Tests: probe_fingers 38 + 8 + 57 (far-node skip, reuse_analysis), probe 342, probe_stress 354, squeeze_system 263,
+gripper_letters 62, all exit 0.
