@@ -155,6 +155,28 @@ function _snap_to_fingers!(model::Stokes, nodes, probe, xs)
     return moved
 end
 
+# Nodes that cannot touch a finger (interior, not candidates) inside it or within `clear` of it, moved out
+# along its normal to `clear`: after a remesh a straight interior edge between surface nodes on two sides of a
+# finger's corner cuts through the rounded finger, and the finger would overrun its mid-node in later steps.
+function _clear_fingers!(model::Stokes, cands, probe, xs; clear)
+    X = copy(model.mesh_x.initial_state)
+    keep = falses(size(X, 2))
+    keep[cands] .= true
+    moved = 0.0
+    for k in axes(X, 2), x in xs
+        keep[k] && continue
+        y = X[:, k] .- x
+        probe_level_set(probe, y) < clear || continue
+        q = smearFEM._closest_point(probe, y)[1]
+        n = probe_gradient(probe, q)
+        q = q .+ (clear / norm(n)) .* n .+ x
+        moved = max(moved, norm(q .- X[:, k]))
+        X[:, k] = q
+    end
+    moved > 0 && commit_shape!(model, X)
+    return moved
+end
+
 # The finger near x moved along u (into the material) until it just touches the new surface: bisection on
 # s ∈ [−reach, reach] for the nearest node on the probe within tol.
 function _retouch(probe, X, nodes, x, u, reach, tol)
@@ -176,8 +198,10 @@ end
 
 Place the fingers (`place_fingers`) and close each by d at about `g.step` mm per step with `simulate_probes`,
 remeshing while deforming: when a step folds an element (`on_fold = :stop`) or an element at the contact falls
-below the mean ratio `stop_quality`, the reached shape is remeshed (`remesh`, `elem_size`, Δ), each finger is
-moved along its axis to just touch the new surface, and the closing goes on to the same end positions. Returns
+below the mean ratio `stop_quality`, the reached shape is remeshed (`remesh`, `elem_size`, Δ), nodes inside a
+finger are snapped onto it and interior nodes kept `g.step` from it, each finger is moved along its axis to just
+touch the new surface, and the closing goes on to the same end positions. A segment in which a finger overruns
+an interior node is dropped and its start shape remeshed. Returns
 `(; res, xA, xB, d_done, action, model, remeshes, frames, models, segments)`: `res` the last segment's
 simulate_probes output, xA / xB the fingers' start positions, `d_done` the closing reached, `model` the final
 model (`mdl` itself when there was no remesh), `frames` every shape from the start with `models` the model
@@ -203,21 +227,33 @@ function run_pinch(mdl::Stokes, g::Gripper, a::PinchAction, centre::AbstractVect
         v = left / (n * dt)
         scene = pinch_scene(model, n; β_b=g.β_b, β_c=g.β_c, dt)
         uA, uB = repeat(v .* e, 1, n), repeat(-v .* e, 1, n)
-        res = simulate_probes(model, scene, [probe, probe], [xA, xB]; probe_velocity=[uA, uB], on_fold,
-                              stop_quality)
-        push!(segments, (model, res))
-        append!(frames, res.pos3D[2:end])
-        append!(models, fill(model, length(res.pos3D) - 1))
-        xA, xB = res.probe_position[:, 1, end], res.probe_position[:, 2, end]
-        _check_top(res.pos3D[end], g)
-        res.steps_done == n && break
+        # an interior node the finger overruns (a mesh that cannot follow the finger) is remeshed like a fold:
+        # the segment is dropped and its start shape meshed again
+        run = try
+            simulate_probes(model, scene, [probe, probe], [xA, xB]; probe_velocity=[uA, uB], on_fold,
+                            stop_quality)
+        catch err
+            (err isa ErrorException && occursin("cannot be in contact", err.msg)) || rethrow()
+            @warn "pinch θ $(round(a.θ, digits=2))°: $(err.msg); remeshing the segment's start shape"
+            nothing
+        end
+        if run !== nothing
+            res = run
+            push!(segments, (model, res))
+            append!(frames, res.pos3D[2:end])
+            append!(models, fill(model, length(res.pos3D) - 1))
+            xA, xB = res.probe_position[:, 1, end], res.probe_position[:, 2, end]
+            _check_top(res.pos3D[end], g)
+            res.steps_done == n && break
+        end
         remeshes += 1
         remeshes > max_remesh && throw(ErrorException("more than $max_remesh remeshes in one pinch"))
-        Xr = res.pos3D[end]
+        Xr = run === nothing ? copy(model.mesh_x.initial_state) : res.pos3D[end]
         commit_shape!(model, Xr)
         model = remesh(model, Xr; elem_size, Δ)
         nodes = _candidates(model, g)
         snap = _snap_to_fingers!(model, nodes, probe, [xA, xB])
+        cleared = _clear_fingers!(model, nodes, probe, [xA, xB]; clear=g.step)
         X = model.mesh_x.initial_state
         reached = dot(xA .- p.xA, e)
         xA2 = _retouch(probe, X, nodes, xA, e, 2Δ + g.step, tol)
@@ -225,9 +261,10 @@ function run_pinch(mdl::Stokes, g::Gripper, a::PinchAction, centre::AbstractVect
         sA, sB = dot(xA2 .- xA, e), dot(xB2 .- xB, -e)
         xA, xB = xA2, xB2
         @info "pinch θ $(round(a.θ, digits=2))°: remesh $remeshes at $(round(reached, digits=3)) mm " *
-              "($(res.folded ? "fold" : "quality")), $(model.mesh_u.nNodes) nodes, " *
-              "nodes snapped ≤ $(round(snap, digits=3)) mm, fingers moved $(round(sA, digits=3)) / " *
-              "$(round(sB, digits=3)) mm"
+              "($(run === nothing ? "overrun" : res.folded ? "fold" : "quality")), " *
+              "$(model.mesh_u.nNodes) nodes, " *
+              "nodes snapped ≤ $(round(snap, digits=3)) mm, cleared ≤ $(round(cleared, digits=3)) mm, " *
+              "fingers moved $(round(sA, digits=3)) / $(round(sB, digits=3)) mm"
     end
     return (; res, xA=p.xA, xB=p.xB, d_done=dot(xA .- p.xA, e), action=PinchAction(a.θ, a.s, p.d), model,
             remeshes, frames, models, segments)

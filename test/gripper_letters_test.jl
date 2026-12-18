@@ -87,6 +87,24 @@ include(joinpath(@__DIR__, "..", "experiments", "stokes", "gripper", "planner.jl
         @test place_fingers(m, g, PinchAction(0, 0, 4), [0.0, 0.0]).xA[1] > -(20 + 2.5) + 1.5   # in the notch
     end
 
+    @testset "interior nodes cleared from a finger" begin
+        m = cube_model(elem_size=5.0, Δ=1.0)
+        g = Gripper()
+        probe = finger_probe(g, 0.0)
+        x = [-20.0 + 2.5 - 3.0, 0.0, 27.5]          # the finger 3 mm into the -x face: some nodes inside it
+        X0 = copy(m.mesh_x.initial_state)
+        cands = _candidates(m, g)
+        dist(Xc, k) = probe_level_set(probe, Xc[:, k] .- x)
+        inner = setdiff(axes(X0, 2), cands)
+        @test any(k -> dist(X0, k) < 0.5, inner)
+        _clear_fingers!(m, cands, probe, [x]; clear=0.5)
+        X = m.mesh_x.initial_state
+        @test all(k -> dist(X, k) >= 0.5 - 1e-9, inner)
+        @test X[:, cands] == X0[:, cands]
+        far = [k for k in inner if dist(X0, k) >= 0.5]
+        @test X[:, far] == X0[:, far]
+    end
+
     @testset "remeshing" begin
         vol(m) = mesh_volume(m, smearFEM.StokesBasisCache(m))
         m = cube_model(elem_size=5.0, Δ=1.0)
