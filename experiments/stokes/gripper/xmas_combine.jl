@@ -63,7 +63,10 @@ function xmas_combine(out::AbstractString, dirs::AbstractVector{<:AbstractString
             push!(ps, panel(L, k))
             L == :X && push!(ps, plot(framestyle=:none))
         end
-        return plot(ps...; layout=(1, length(ps)), size=(300 * length(ps), 340), plot_title=title)
+        w = fill(0.235, length(letters))
+        :X in letters && insert!(w, findfirst(==(:X), letters) + 1, 0.06)   # the word space
+        return plot(ps...; layout=grid(1, length(ps); widths=w ./ sum(w)), size=(round(Int, 1280 * sum(w)), 380),
+                    plot_title=title, plot_titlevspan=0.08, top_margin=4Plots.mm)
     end
     mkpath(out)
     n = maximum(npinch, letters)
