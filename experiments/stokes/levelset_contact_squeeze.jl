@@ -62,9 +62,10 @@ _complete_levelset(dir, steps) = _complete(dir, steps) && isfile(joinpath(dir, "
     run_levelset(model, scene, dir; contact_update=true, force=false)
 
 The top plate as a `FlatProbe` whose contact set is picked from the level set at t = 0, then grown
-each step (`contact_update`) or kept. Writes h, volume, node/surface/velocity/pressure histories
-and VTK in `write_sim_data`'s layout, plus `write_probe_run`'s files (probe force, contact count per
-step, largest projection, contact series) and the start set beside the top-face nodes. A complete run
+each step (`contact_update`) or kept. Writes `write_probe_run`'s files (CSVs with the time in the first column:
+probe position, travel, force, contact count, node inversions, volume, projection; the ParaView series), plus
+`h`, the node/surface/velocity/pressure histories under `sim_data` and the start set beside the top-face nodes. A
+complete run
 in `dir` is kept unless `force`.
 """
 function run_levelset(model, scene, dir; contact_update=true, force=false)

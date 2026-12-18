@@ -4418,7 +4418,11 @@ Forward-model remesh = the separate plan the owner asked for on 2026-12-15; not 
 - Levelset smoke (1 s, old-format folder from the Task 4 script): reran, errors.csv identical to the old run.
 - Viewing the `ReadVTK` test file alone needs a project with ReadVTK (it is a test extra): `--project=<env with it>`.
 - Owner decision 2026-12-18: the `f_ext(β)` lookup stays; the 1-ulp change in stress/slip.csv at βc = 50 is accepted (the one exception to "A/B identical").
-- `move_to_trash(path)` (src/io/io.jl, exported, test/move_to_trash_test.jl) replaces `rm(dir; recursive=true)` on stale case folders in `run_levelset` and `probe_sizes.main`: moves to `~/to_delete/<path relative to ~>`, timestamp suffix if the target exists.
+- `move_to_trash(path)` (src/io/io.jl, exported, test/move_to_trash_test.jl) replaces `rm(dir; recursive=true)` on stale case folders in `run_levelset` and `probe_sizes.main`: moves to `~/to_delete/<path relative to ~>`, timestamp suffix (and counter) if the target exists.
+  D8 (owner): always a rename on the same disk: a path on another disk (the SSD behind `SMEAR-DataFiles`, realpath) goes to
+  `<mount root>/to_delete/<path relative to the root>`, e.g. `/media/soshala/ZX20/to_delete/SMEAR-DataFiles/...`; it throws
+  rather than copy across disks. Pure part: `trash_target`; test does a real move on `/media/soshala/ZX20` when mounted
+  (leaves `scratch_t7_test_<pid>` in that to_delete for the owner).
 
 ## 2026-12-18 — Integration Task 6: one set of ParaView views
 
