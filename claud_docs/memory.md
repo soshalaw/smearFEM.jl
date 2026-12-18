@@ -4027,3 +4027,22 @@ Forward-model remesh = the separate plan the owner asked for on 2026-12-15; not 
 - Results: /home/user/probe_stress/README.md. All 220 runs ok; FD X ≤ 5.3e-7 except (β_c 1000, β_b 0.01) where the
   error scales as 1/h (FD round-off). β_c 0.01 on blob_dome sideways: probe slides down the flank, travel 26-53 mm,
   ≤ 27 node inversions, volume +0.4…2.4 % (no release). Gmsh blob meshes differ between processes (mktempdir).
+
+## 2026-12-18 — gripper letters "X MAS" (branch features/gripper_letters)
+
+- Spec/plan: claud_docs/specs/2026-12-18-gripper-letters-design.md, claud_docs/plans/2026-12-18-gripper-letters.md;
+  ledger .superpowers/sdd/2026-12-18-gripper-letters/progress.md (all rulings).
+- Spike (plant elem 3, Δ 0.5, /home/user/gripper_letters/spike/spike.csv): (a) centred pinch d 6: 12 steps, no
+  trigger, volume −0.09 %, 45 s, |F| ≈ 1.48e4 kg·mm/s² per finger; (b) θ 153.4° from a corner onto a face, d 4:
+  8 steps, no fold, node-only inversions ≤ 3, corner/face indentation 4.33/3.67 mm, 24 s.
+- Remesh while deforming (remesh.jl): conform remesh keeps the volume (+0.19 % over three remeshes at Δ 0.5, IoU
+  0.999); plain remesh shrinks 1.3 %; a volume offset drifts the outline (off). body_field: narrow band, threaded,
+  2 s at Δ 1, 11 s at Δ 0.5.
+- Found in the runs: (1) a cube-sized letter is unreachable: incompressible material keeps the shadow's area, the X
+  smoke run executed 0 pinches (best gain 0.003) → letters scaled to the shadow's area; (2) a finger reaching below
+  the table overran the second row of table nodes → all sliding table nodes are candidates (library); (3) after a
+  remesh a straight interior edge across the finger's rounded corner put a mid-node inside it → interior nodes kept
+  0.5 mm off, an overrun remeshes the segment; (4) on the coarse planner model, re-pinching a dent overruns interior
+  nodes after every remesh (4 mm elements vs the 2 mm finger edge) → evaluate allows 4 remeshes, sculpt excludes and
+  re-plans an action that fails on the plant.
+- Gmsh in-process API (no CLI here): a new field mesh on every call, also in one folder; compare shapes, not nodes.

@@ -117,6 +117,26 @@ any container; Basset is its large-container limit), Tet P2/P1 Gmsh shell (`test
 C/c_exact − 1 falls at order ~3.6 in the element size for ℓ_c/R = 0, 0.1, 1, ∞ (0.03 % at h 0.7 mm, R 5); no
 pressure pin needed in the closed container (near-null mode; Pardiso = UMFPACK to 1e-11, same mean pressure).
 
+## Gripper letters "X MAS" (2026-12-18) — branch `features/gripper_letters`
+
+From `features/level_set_contact`. Owner: a two-finger gripper pinches 40 mm cubes into X, M, A, S (xy only), each pinch
+chosen with the FE model, as a demo of model-based manipulation. Spec `claud_docs/specs/2026-12-18-gripper-letters-design.md`,
+plan `claud_docs/plans/2026-12-18-gripper-letters.md`. Library: `RoundedBoxProbe(half, radius; yaw)` (probe.jl) and
+`simulate_probes(mdl, scene, probes, x_ps; probe_velocity, table_contact=true, on_fold, stop_quality)` (N rigid probes,
+velocity control; one owner per candidate, G/Z with 3N columns; N = 1 = `simulate_probe` bit-identical). With table
+contact every table node with x, y free is a candidate (a finger reaches below the table and overruns inner rows).
+Experiments `experiments/stokes/gripper/`: `gripper.jl` (cube from a box SDF via `field_models.jl`, `Gripper`,
+`PinchAction(θ, s, d)`, `place_fingers` by bisection to first touch, `run_pinch`), `remesh.jl` (**remesh while
+deforming**: on a quadrature-point fold or mean ratio < 0.15 at the contact, the run stops, the shape is re-meshed from a
+narrow-band distance field of its own boundary (`body_field`, `remesh(...; conform=true)`), nodes inside a finger are
+snapped onto it, the fingers re-touch, and the pinch continues; node-only inversions do not trigger), `outline.jl` (top
+shadow on a 0.25 mm raster, letters as square minus polygons, IoU with ±4 mm shift; **the letter is scaled to the
+shadow's area**: incompressible, pinching keeps the area, so a cube-sized letter is unreachable), `planner.jl` (greedy:
+kinematic pre-score → top K = 12 on a coarse model (elem 4, Δ 1) → best executed on the plant (elem 3, Δ 0.5)),
+`views.jl`, `xmas.jl` (driver), `gripper_render.py`. Output `/home/user/gripper_letters/` (README). Tests:
+`test/probe_fingers_test.jl` 50, `test/gripper_letters_test.jl`. Gmsh's in-process API (no CLI in the cloud container)
+gives a different field mesh on every call: tests compare shapes (IoU, volume), never node counts.
+
 ## Two documentation layers (user, 2026-10-14)
 
 - **Global, conceptual view:** `../claude_docs/` (i.e. `smear-modules/claude_docs/`, spelled
