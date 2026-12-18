@@ -524,7 +524,8 @@ Move `path` (a folder or a file) into a `to_delete` folder on the same disk inst
 rename and never a copy. On the disk of `trash`: `trash/<path relative to home>` (a path outside `home` keeps its
 full path). On another disk (e.g. the SSD behind the `SMEAR-DataFiles` link): `<mount root>/to_delete/<path relative
 to the mount root>`. A symlinked parent is resolved, the last name is not. `ArgumentError` for `home` itself, a folder
-containing `trash`, or a target on another disk than `path`. An existing entry is never overwritten: a timestamp
+containing `trash`, a target on another disk than `path`, or (Windows) a `path` on another disk than
+`trash`: the device lookup is not reliable there, so the other-disk branch refuses. An existing entry is never overwritten: a timestamp
 suffix is added (and a counter if that exists too). Returns the new location.
 """
 function move_to_trash(path::AbstractString; trash=joinpath(homedir(), "to_delete"), home=homedir())
@@ -535,6 +536,8 @@ function move_to_trash(path::AbstractString; trash=joinpath(homedir(), "to_delet
     startswith(joinpath(abspath(trash), ""), joinpath(full, "")) &&
         throw(ArgumentError("the trash folder $trash is inside $full"))
     on_trash_disk = _device(full) == _device(trash)
+    on_trash_disk || !Sys.iswindows() ||
+        throw(ArgumentError("$full is on another disk than the trash $trash: not supported on Windows"))
     target = _free_target(trash_target(full, on_trash_disk, _mount_root(full); home=realpath_or_self(home), trash))
     mkpath(dirname(target))
     _device(full) == _device(dirname(target)) ||
@@ -571,9 +574,12 @@ Where `full` goes (pure, no disk access): `trash/<relative to home>` when it is 
 """
 function trash_target(full::AbstractString, on_trash_disk::Bool, mount_root::AbstractString; home, trash)
     on_trash_disk || return joinpath(mount_root, "to_delete", relpath(full, mount_root))
-    rel = startswith(full, joinpath(home, "")) ? relpath(full, home) : lstrip(full, '/')
+    rel = startswith(full, joinpath(home, "")) ? relpath(full, home) : _without_root(full)
     return joinpath(trash, rel)
 end
+
+# `path` without its root ("/" or a Windows drive), so that it can be joined below another folder.
+_without_root(path::AbstractString) = joinpath(splitpath(path)[2:end]...)
 
 # `target`, or `target_<stamp>` (then `_<n>`) until nothing is there; the stamp is the same for one call.
 function _free_target(target::AbstractString; stamp=Dates.format(Dates.now(), "yyyymmdd_HHMMSS_sss"))

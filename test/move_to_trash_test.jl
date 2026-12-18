@@ -31,7 +31,8 @@ end
 
     elsewhere = joinpath(mktempdir(), "case")            # outside home: the full path is kept
     mkpath(elsewhere)
-    @test move_to_trash(elsewhere; trash, home) == joinpath(trash, lstrip(elsewhere, '/'))
+    expected = joinpath(trash, smearFEM._without_root(realpath(elsewhere)))
+    @test move_to_trash(elsewhere; trash, home) == expected
     @test !ispath(elsewhere)
 
     slashed = joinpath(home, "c", "case")
@@ -53,6 +54,7 @@ end
           "/home/u/to_delete/a/b"
     @test smearFEM.trash_target("/data/x", true, "/"; home="/home/u", trash="/home/u/to_delete") ==
           "/home/u/to_delete/data/x"
+    @test smearFEM._without_root(abspath("/data/x")) == joinpath("data", "x")   # also drops a Windows drive
     # another disk: its own to_delete at the mount root, never the home trash
     @test smearFEM.trash_target(full, false, "/media/ssd"; home="/home/u", trash="/home/u/to_delete") ==
           "/media/ssd/to_delete/SMEAR-DataFiles/experiments/case"
