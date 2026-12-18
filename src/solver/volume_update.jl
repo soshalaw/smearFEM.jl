@@ -196,3 +196,103 @@ function volume_update!(mdl::LinearElasticity, nodes::Vector{Int}, normals::Matr
     mesh.NodeList = X + u           # a new array: callers may hold the old one (e.g. simulate's pos3D)
     return u
 end
+
+# The volume update's pseudo-elastic solve with the unknowns P prescribed, factorized once so that the volume
+# fill's guard can solve again for other prescribed values at the cost of a solve. It lives on the mesh's
+# cached volume system: any other volume update on that mesh overwrites it.
+struct _PrescribedSystem
+    sys::ElasticSystem
+    KP::SparseMatrixCSC{Float64,Int}    # the prescribed columns of K before they became identity rows
+    P::Vector{Int}
+end
+
+"""
+    _prescribed_system(mdl, fixed; β_table=0.0, χ=0.0, measure=:shape) -> _PrescribedSystem
+
+Assemble the stiffness at the mesh's current nodes (table slip `β_table`, kPa/mm) and factorize it with the
+unknowns where `fixed` (length 3nNodes, unknown 3(a−1)+i = component i of node a) is true turned into identity
+rows. Unlike the 4-argument `volume_update!`, nodes are not rotated: every constraint here is a component.
+With `χ > 0` each element's stiffness is multiplied by `_stiffening_scale(...; measure)` at these nodes
+(Tet10 meshes only); `χ = 0` is the plain solve.
+"""
+function _prescribed_system(mdl::LinearElasticity, fixed::AbstractVector{Bool}; β_table::Real=0.0,
+                            χ::Real=0.0, measure::Symbol=:shape)
+    mesh = mdl.mesh
+    X::Matrix{Float64} = mesh.NodeList
+    vs = _cached_volume_system(mesh)
+    sys, K = vs.sys, vs.sys.K
+    elem_scale = χ > 0 ? _stiffening_scale(X, mesh.IEN, _tet2_jacobian_gradients(), χ; measure) : nothing
+    _assemble!(sys, X, mesh.IEN, mdl.λ, mdl.μ, β_table; elem_scale)
+    P = findall(fixed)
+    KP = K[:, P]
+    for c in P, p in K.colptr[c]:(K.colptr[c+1] - 1)
+        K.nzval[p] = 0.0
+        K.nzval[vs.mirror[p]] = 0.0
+    end
+    for c in P
+        K.nzval[vs.diag[c]] = 1.0
+    end
+    _refactor!(sys)
+    return _PrescribedSystem(sys, KP, P)
+end
+
+# The unknowns (3nNodes) with x[P] = g exactly, so a node prescribed 0 stays exactly where it was.
+function _solve_prescribed(ps::_PrescribedSystem, g::AbstractVector{Float64})
+    rhs = -(ps.KP * g)
+    rhs[ps.P] = g
+    x = zeros(length(rhs))
+    _refined_solve!(ps.sys, x, rhs; tol=STATE_TOL)
+    x[ps.P] = g
+    return x
+end
+
+# Scalar Laplacian K[a, b] = ∫ ∇N_a·∇N_b over the mesh at nodes X: the interior solve of the volume fill.
+function _laplacian(mesh::AbstractMeshgrid, X::Matrix{Float64})
+    IEN::Matrix{Int} = mesh.IEN
+    bf = BasisFunctionCache(mesh)
+    nNe = size(IEN, 1)
+    coords = zeros(3, nNe)
+    Ke = zeros(nNe, nNe)
+    Is, Js, Vs = Int[], Int[], Float64[]
+    n_entries = nNe^2 * size(IEN, 2)
+    sizehint!(Is, n_entries); sizehint!(Js, n_entries); sizehint!(Vs, n_entries)
+    for e in axes(IEN, 2)
+        for (a, n) in enumerate(view(IEN, :, e)), i in 1:3
+            coords[i, a] = X[i, n]
+        end
+        fill!(Ke, 0.0)
+        for gp in eachindex(bf.w)
+            inv, detJ = _inverse_jacobian(coords, bf.ΔN[gp])
+            G = bf.ΔN[gp] * [inv[1] inv[2] inv[3]; inv[4] inv[5] inv[6]; inv[7] inv[8] inv[9]]   # physical ∇N
+            mul!(Ke, G, G', bf.w[gp] * abs(detJ), 1.0)
+        end
+        for b in 1:nNe, a in 1:nNe
+            push!(Is, IEN[a, e]); push!(Js, IEN[b, e]); push!(Vs, Ke[a, b])
+        end
+    end
+    return sparse(Is, Js, Vs, mesh.nNodes, mesh.nNodes)
+end
+
+"""
+    _laplace_extend(mesh, X, u, fixed) -> u
+
+Interior of the volume fill (step 4): each component of the displacement `u` (3 × nNodes) solves Laplace's
+equation on the mesh at nodes `X`, with the entries where `fixed` (3 × nNodes) is true as Dirichlet values
+and zero flux elsewhere on the boundary. Returns a new array; the fixed entries are copied unchanged.
+"""
+function _laplace_extend(mesh::AbstractMeshgrid, X::Matrix{Float64}, u::AbstractMatrix{Float64},
+                         fixed::AbstractMatrix{Bool})
+    K = _laplacian(mesh, X)
+    u = Matrix{Float64}(u)
+    F, free_of_F = nothing, Int[]
+    for c in 1:3
+        free = findall(.!view(fixed, c, :))
+        isempty(free) && continue
+        fix = findall(view(fixed, c, :))
+        if free != free_of_F      # x and y usually share their fixed set: one factorization
+            F, free_of_F = cholesky(Symmetric(K[free, free])), free
+        end
+        u[c, free] = F \ (-(K[free, fix] * u[c, fix]))
+    end
+    return u
+end

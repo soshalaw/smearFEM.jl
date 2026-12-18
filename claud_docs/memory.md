@@ -2671,6 +2671,109 @@ i7-11800H (8 cores / 16 threads, 24 MB cache).
   factor 20.4 MB > 24 MB cache; alternating assembly and solve reproduces the loop (assembly 2.0 → 3.6, solve pair
   4.7 → 8.1 ms). Not the cause: Julia threads 8 vs 16, MKL spin (`KMP_BLOCKTIME=0`): 17.0–17.3 ms either way.
 
+## 2026-12-04 (late) — The fill's neighbours follow the free surface, not the volume elements (Claude Code)
+
+- **Owner:** "Define neighbours by surface faces ... do that." `_surface_neighbours(mesh, nodes)` (volume_fill.jl) is
+  now the free-face clique (`IEN_free`): candidates sharing a free face are neighbours, so the fill cannot cross a
+  rim through a volume element's interior. The face diagonals are kept on purpose (the mean over a face is a local
+  surface average; the bare edge graph gives a mid-node only its two edge ends). Fallback: `_element_neighbours`
+  (the old volume graph) for meshes without free faces (the structured test meshes) and for a caller's node on no
+  free face. One production caller (volume_update! l.583), four test call sites.
+- **Why:** the element clique linked top and side faces of one rim element: on the run mesh 278 of 6 377 links
+  crossed a rim (58% of links were not FE edges, mostly within-face diagonals). A graph-edge-only variant was
+  measured and rejected: a mid-node then has only its two edge ends, so the affine error on a flat top hole
+  doubled (0.023 vs 0.011 mm median on an analytic 5 mm Tet10 mesh).
+- **Tests (in `volume_fill_test.jl`):** the neighbour list equals an independently built face clique; a node on no
+  free face keeps the element graph; a flat top hole gives the same fill with both graphs (they differ only at the
+  rim); the cross-rim transport test (top +1 mm, side 0) keeps the step at the rim (top-ring mean 0.772 vs 0.733
+  with the element graph, side ring 0.374 vs 0.480). volume_fill_test 295/295. `Pkg.test()` 98 580 passed, the 5
+  known failures (Aqua stale deps, 4 fit_model 3D).
+- **A/B** (old tree from `git archive HEAD` vs the change; same recon, mesh, `--stick`, `--no-conform`, all three
+  edge modes): the old tree reproduces the 2026-12-04 `stick_plain_20261204` run_A.csv exactly (except `ms`), so the
+  comparison is valid. `matched`: the median node moves 0.0014 mm, p95 0.023 mm; two nodes differ by > 0.5 mm at
+  the end (surface mid-node 1469 at 1.37 mm, interior mid-nodes 3210/3294 at 0.65/0.35 mm) at the occluded top rim.
+  The measured surface is unchanged (median/p95 distance to the crossings within ~0.005 mm), no folds, final min
+  mean ratio 0.2651 -> 0.2678. `straight`/`curved`: max 0.13 mm, p95 0.007 mm. Timing old/new: matched
+  62.3/62.9 ms, straight 51.3/51.2, curved 79.7/78.6 (interleaved, same machine). Guard and curving columns
+  identical.
+- **Read:** the change is geometrically the intended graph and the measured surface and quality do not degrade;
+  the two `:matched` nodes are in the occluded (made-up) top-rim region, so the difference is a fill branch, not a
+  measured error. Watch it in the robustness gate. Committed 2026-12-07 (owner D0; volume_fill + node_normals tests 301/301).
+
+## 2026-12-07 — The estimation cost uses the fill's node-to-surface matching (Claude Code)
+
+- **Owner:** "the node to surface matching approach should be the one used for the cost function as well."
+  Plan approved 11:02 with D0 (commit the free-face graph first: 6a90d60), D1 new cost type, D2 the fill takes the same
+  object, D3 reach 10 mm / 5° [not decided]. Plan page https://claude.ai/artifact/HuSiaj7us18LY58Fq9Sm9P.
+- **Built (5162e43, not pushed/merged):** `_match_along_normal(x, n̂, points, normals; reach, width, min_cos,
+  partial_patch=0)` -> `(; matched, v)` in `src/optimization/node_surface_matching.jl` (the old body of
+  `_corridor_visibility`, unchanged; `_IN_BETWEEN` moved there). `_corridor_visibility` is a wrapper adding u_obs.
+  `NormalSearchCost(; reach, max_angle_deg, width=nothing)` (cost_functions.jl, exported): pairs = matched nodes,
+  residual/Jacobian = the gated cost's (shared `_plane_residuals`). Width: a field frame's voxel size
+  (`_observed_frame` keeps `width=grid.delta`), else `cost.width`, else ArgumentError. Sim normals normalised in
+  the cost. `volume_update!(...; gate, match::NormalSearchCost)`: `cap` removed (reach > 0 checked by the type),
+  the camera search reads `match.reach`/`match.max_angle_deg`, the corridor width is always `field.grid.delta`;
+  `gate` only for the probe's patch test. `_visibility(gate, match, x, n̂, field, probe, partial_patch)`,
+  `_visibility_at(..., reach, partial_patch)`, `_surface_curving(gate, match, ...)`. render_fill.jl `MATCH` const.
+- **T1:** fill results bit-identical: 18 cases (angle/reach 5°/10, 30°/10, 30°/4 × edges × contact on/off) on the
+  8 mm observed Tet10 cylinder with the dent field, old tree (git archive 6a90d60) vs new, max |Δu| = 0.
+- **Tests:** node_surface_matching_test.jl (new, in runtests); cost_functions_test.jl "NormalSearchCost"
+  (cylinder residuals within 0.01 mm of δ, Jacobian rows, FD gradient on the sphere, the rim case: the patch's
+  nearest crossing is the top face, the normal search pairs the side); fit_model_3d_test.jl T5.
+  `Pkg.test()` 98 609 pass, 9 fail: Aqua stale deps + the 4 known gated fit_model_3d assertions + the same 4 with
+  NormalSearchCost. T5 fails as the gated cost does: η 84.3/82.5, β 6329/6244 (gated 87.7/85.5, 6596/6046;
+  truth 100/100); kept pairs 2139 vs 2135 of 2448 (occluded 1403 vs 1399). So the pairing is not what breaks
+  these fits; cause not traced.
+- **Gotcha:** a nested @testset that assigns a name the enclosing testset uses (`obs`, `sim` in
+  cost_functions_test.jl) overwrites it for later testsets (the outlier testset broke); use distinct names.
+- **Open, for the owner:** R4 from the plan review (pre-existing): `_fit_model_GN` keeps the first iteration's
+  frame count; a trial step that loses every pair of a frame -> BoundsError, a frame that gains pairs is
+  under-normalised. docs/volume_fill.tex still says "the estimation cost is unchanged" (Remarks): out of date.
+
+## 2026-12-07 (evening) — Fusion in the fill view (Claude Code)
+
+- **Owner:** "for tomorrow's meeting I need the fusion results added to the visualization: the fused surface and the
+  level sets in xy, xz profiles." Plan page https://claude.ai/artifact/PgQLEPgYeHzHDqQJuTgFKs; "ssd is mounted"
+  taken as the go. Not committed.
+- `experiments/occlusion_fill/field_series.jl`: `write_field_series(dir, recon; steps)` writes φ_s + count per step as
+  `vtkFiles/phi_<i>.vti` + `phi.pvd` (mm, `_grid_centres`, time = n as fill.pvd); script form adds it to an old run
+  (15 s for two series). render_fill.jl includes it and calls it after `write_series`.
+- `fill_view.py`: `--fused` (φ_s = 0 contour, 35 % opaque, on the CAMERA's side of the cut: behind it the mesh hides
+  it), `--profile xy|xz --at V --levels ...` (slice of φ_s, ±μ = 3.137 mm Cool to Warm, NaN grey; level lines, 0 thick
+  black; mesh outline orange; crossings within ±0.5 mm green; --sphere ring). Overlays are lifted 0.3 mm towards the
+  camera (coplanar with the slice they vanish). Gotchas: `ColorBy(d, None)` raises on slice outputs (use
+  `ColorArrayName = ["POINTS", ""]`); a sliced sphere keeps its normals, so lines need Ambient 1 / Diffuse 0;
+  **pvbatch takes a negative number on its command line (-35) as its own option: pass arguments via FILL_VIEW.**
+- Check: φ_s from the .vti sampled at the crossings: |φ| = 0.0000 (steps 0/10/54/106, ~11 k each); crossings shifted
+  0.5 mm in x: median 0.28-0.30 mm, so the check can fail and the field is in the right frame and units.
+- Owner, same evening: xz showed nothing; wanted yz and the same y/z scale across images. Added `--profile yz` (x = --at,
+  seen from +x, y right) and `--scale` (default 45 mm = half the image height); every profile is centred on the φ_s grid's
+  centre, so all profiles share mm per pixel and position. xz screenshots moved to ~/to_delete.
+- Output (SSD `stick_plain_20261204/report/fusion/`, `render_fusion.sh`): matched run A, steps 0, 10, 54, 106 × (3-D,
+  yz at x = 90 through the sphere centres, xy); sheet `fusion_views_matched_A.{png,pdf}`, copied to the 2026_12_08 meeting folder. phi.pvd in all six series.
+- Seen, not traced: φ_s = 0 has small closed loops on the side wall in the xy profiles (bumps off the mesh by ~1-2 mm),
+  a negative sheet at the top rim reaching beyond the wall in xz (the known SAM-fringe thin sheets?), and two vertical
+  dark bands in the 3-D fused surface at fixed y in every step.
+- Owner, later: sheet without the fused surface, 3-D column moved to the right (columns yz, xy, mesh cut); video with a
+  zero-level-set column. fill_view.py `--zero-only` (only φ_s = 0, mesh outline, sphere). SSD report scripts:
+  `level_frames.py` (pvpython; 3 panels per step, xy z = CUT_Z, xz y = 0, yz x = 90, 700×350 at --scale 35, all one
+  scale), `side_by_side.py` takes an optional 8th arg levels_dir (stacked third column). Video of curved/series_A in
+  `report/side_by_side_fusion/` (old side_by_side_clip kept); copied to the meeting folder as
+  fill_fusion_side_by_side.mp4. The report scripts need ParaView's Python (~/ParaView/bin/pvpython: h5py); system
+  python3 has no h5py.
+- Owner, 18:10: the sheet's mesh column must be the video's ParaView cut (clip_frames.py, curved run A); video with the
+  cut on the right. Sheet now curved run A: yz, xy profiles (render_fusion.sh EDGES=curved, no 3-D render any more) +
+  clip_frames' cut scaled by 0.764 to the profiles' mm per pixel; `fusion_views_curved_A.pdf` (the matched sheet moved to
+  ~/to_delete). Video column order: cameras | zero level sets | cut.
+- Owner: "make the scale text visible, this goes in a report pdf". Sheet now built by `report/fusion/make_sheet.py`
+  (column headers, short step labels, ONE colour bar per column drawn under the sheet with matplotlib coolwarm =
+  ParaView's Cool to Warm, text 72 px ≈ 8 pt at 16 cm). Panels rendered without bars/axes: fill_view.py `--no-bar`,
+  `--no-axes` (`--bar-font N` also exists: ParaView bar with custom ticks, rounded %.0f labels repeated otherwise);
+  clip_frames.py 7th arg bar_font (0 = no bar), its report cuts in `report/fusion/cuts_report/`.
+- Sheet cropped (owner: too much white): each column to the union of its panels' content, rows to one 72 mm window (yz/cut z -2..70, xy y ±36); text = sheet width / 58 (~8 pt at 16 cm). 3126 × 3502 px.
+- Owner: green crossings out of the report sheet, orange outline kept: fill_view.py --no-crossings (--no-outline exists, not used). Row 2's xy panel moved from z = 42 to 24.7 (owner): at 42 the plane cut the coarse mesh's chamfered top rim at a shallow angle (orange 1-3 mm inside φ_s = 0, zig-zag; inferred, not measured).
+- Report sheet: fill outline bright green (0, 0.85, 0), 5 px (fill_view.py --outline-colour/--outline-width; default stays orange 3 px for the video).
+- Sheet also written as two report figures (owner): fusion_views_curved_A_part1 (steps 0, 10) and _part2 (54, 106), each with headers and bars, same crops and text size as the whole; both in the meeting folder.
 ## 2026-12-01 — Volume fill for occlusions: the volume update in the owner's four steps (owner away during the build)
 
 Spec `claud_docs/specs/2026-12-01-occlusion-fill-design.md` (approved), plan `claud_docs/plans/2026-12-01-occlusion-fill.md`.
@@ -3581,6 +3684,114 @@ fixes 7781a49, NOT pushed or merged.
   a closed record; #render-edges table corrected; four new decisions on top (STL folds, :curved mid-nodes, the
   review's two tests, KDTree once per step); the dent-trace decision dropped (the rule acts on those nodes).
 
+## 2026-12-10 — Where the folds come from: replay of all 196 steps, trace at step 20 (Claude Code)
+
+- Owner: "continue with trace_fold", then "replay all steps from zero till end", then both follow-ups. STL path 15 mm, `:curved`, mesh_a, monitor + interior remesh on, no sticking rule (trace_fold ignores `stick`). `trace_fold.jl <...> all` = `replay_all`: one CSV row per step (monitor, remesh, inverted counts, surface normal cosines). Data in the session scratchpad only (replay_all.csv).
+- **Step 180 is not where the fold starts:** the elements were already inverted before it (24 of 27 had a negative ratio before the step, the same after). First inverted element: **step 20** (1), 2 at steps 21-27, clean again steps 31-60, persistent from ~99 (11), peak 25 at 173, 18 at the end. Monitor trips on 127 of 196 steps (51 without contact); the remesh leaves unresolved elements on all of them, never zero.
+- **The surface does not fold:** no face flips in a step except step 190; faces turned > 45° only at steps 13, 21, 40, 99, 100, 106, 160, 190; smallest cosine at step 20: 0.916.
+- **Cause at step 20 (elements 411, 2673):** surface-layer tets, 3 surface corners + 1 interior apex, apex only 0.3-0.6 mm below the face's triangle (edges 5.6-10 mm) already BEFORE the step. The step pushes the three surface corners 0.3-0.8 mm onto the sphere; 2673's apex ends 0.36 mm on the wrong side (inverted). The surface is valid; the layer under it is a sliver.
+- **Why the remesh does nothing:** `_remesh_interior` counts a round before it breaks when no node moved; `rounds = 1` means round 1 changed nothing. `_smooth_node!` moves the apex to the mean of its ring (16-17 corners, 8-9 of them surface nodes: target 2.2-3.4 mm TOWARD the surface layer), which lowers the worst corner quality of its 28-30 elements at ω = 1 and 0.5, so it is refused. Pushing the same node 1-2 mm along the face normal INTO the dough raises the worst quality of all its elements from -0.09 / 0.08 to 0.14-0.25 (2673 / 411; diag_remesh_step.jl). So the fold is repairable by interior moves; the smoothing rule is the wrong one for a node under a compressed layer.
+- Not done: a better interior move (candidates along the inward surface normal, or maximising the worst quality of the node's elements), then re-run the replay; whether pushing the apex in only moves the sliver one layer down (steps after 20 will show). Awaits the owner's go.
+
+## 2026-12-10 (later) — LP prototype for the interior move (JuMP + HiGHS), replay of all 196 steps (Claude Code)
+
+- Owner: "prototype the LP with JuMP and HiGHS". `experiments/occlusion_fill/lp_untangle.jl`: `lp_move_node!` (maximise the smallest tet height over the node's corner tets, box ±2 mm; corner-tet det is affine in the node, three finite differences give it exactly; kept only if the worst corner mean ratio rises, as `_smooth_node!`), `use_lp_smoothing!()` swaps it in for `smearFEM._smooth_node!` via `Core.eval`. **Gotchas:** (1) JuMP/HiGHS conflict with the package's JSON 0.21 when stacked on its env, so they live in their own env `experiments/occlusion_fill/lp_env` (smearFEM developed + JuMP, HiGHS, CSV, DataFrames, HDF5, NearestNeighbors, Plots, WriteVTK); run with `--project=experiments/occlusion_fill/lp_env`; (2) a method swapped inside the same top-level statement is not seen by the calls in it (world age): the first run silently reproduced the Laplacian numbers; call through `Base.invokelatest`.
+- Result (STL path 15 mm, `:curved`, mesh_a, no sticking rule; replay_all, same inputs as the Laplacian run): monitor trips 127 -> 25 steps; steps with an inverted element 126 -> 18; max inverted 25 -> 8; max unresolved 30 -> 10; worst 14-point ratio -0.884 -> -0.626; steps 98-164 fully clean. Still unresolved on 20 steps: 21, 85-97 (max 10 at 90), 165-181 (max 7 at 169). One surface face flips at step 190 as before.
+- Time: median 155 ms/step (tripped steps 199, others 149, +~50 ms per tripped step for JuMP); first LP call compiles 3.8 s (step 19), step 2 10 s (all JIT). No baseline timing of the Laplacian run was recorded in the same table; compare before deciding on a low-level HiGHS or own solver.
+- Not done: why the 20 steps still fail (kernel empty for the bad elements' interior corners? surface-made?), trace them with trace_fold at steps 21, 90, 169; the LP is not in src/ and not tested; option B untouched.
+- **LP trace of steps 21, 90, 169** (`lp_untangle.jl <...> <N> curved`: raw step N on the state the LP built, then `lp_report`: per bad element and interior corner, the LP's best smallest height with the neighbours held, box ±6 mm). Every bad element has at least one interior corner with a valid place (t* > 0): the region is never empty, so fixed connectivity is not ruled out. But the moves are big (1.2-7.6 mm against ~6.7 mm elements) and some margins tiny (node 1946 at step 90: best 0.177 mm for its 40 elements), and a few corners are entangled with broken neighbours (node 1868: now -4.4 mm, best -0.26 mm alone). Surface normals fine (smallest cosine 0.66 at 21, 0.90 at 90, 0.80 at 169; no flips). Not yet looked at: the state AFTER the monitor's LP rounds at those steps (why the loop stops with elements left).
+- **Steps 21, 90, 169 with the LP rounds on** (`lp_untangle.jl <...> monitored=N curved`; the monitor and LP on at step N too, then `lp_report` on the elements still bad):
+  - Bad before the rounds -> unresolved after: 21: 5 -> 3; **90: 5 -> 10; 169: 2 -> 7: the rounds make it worse there.**
+  - **Every unresolved element (20) has a valid straight corner tet** (0.06-0.72); the inversion is at the Tet10's 14 points (corners and mid-edges, not only quadrature). The LP sees only corner tets, so for all of them it reports "nothing to gain" (move 0-0.3 mm) or its move lowers the worst corner mean ratio and is refused.
+  - Straightening the element's surface mid-nodes onto their chords makes 19 of 20 valid (= the corner tet value); straightening the interior mid-nodes changes nothing for them (already on chords). **The curved surface mid-nodes (`:curved`) invert them.** Exception: element 327 at step 90, fixed by straightening its interior mid-nodes (an interior mid-node off its chord, which the remesh only straightens next to a corner it moved).
+  - Inferred, not traced: the rounds accept corner moves by corner-tet quality, which ignores the curved faces, so moving an apex can invert a neighbouring curved element (90 and 169 got worse).
+
+## 2026-12-10 (afternoon) — Thinning replay; owner picks option 3a (local flips); `improve_slivers!` built (Claude Code)
+
+- **Slivers are made by the press, not by Gmsh:** at t = 0 (mesh_a, conformed) no element is below corner quality 0.35 and the
+  thinnest 3-surface-corner tet has apex height / face mean edge 0.33. Thinning replay (`experiments/occlusion_fill/thinning_replay.jl`,
+  STL path 15 mm, `:curved`, monitor + Laplacian remesh): contact from step 7, element 411 1.40 -> 0.16 (step 17) -> 0.025 (step 20),
+  ~0.1 per step; first tet through the surface at step 20 (2673), at most 3 through, steps 20-30; all back above 0.2 by step 34.
+- **Owner (2026-12-10):** option 3 (change connectivity); 3a local flips first, 3b re-tetrahedralise only as fallback; "the internal
+  connectivity is not assumed to be constant"; trigger 0.2. Plan `claud_docs/plans/2026-12-10-sliver-flips.md` rev 4 (three Level-1
+  opencode rounds: 12, 9, 7 issues, all taken in), page a8a80eab (Sliver fix options), approved "go ahead".
+- Library check: no Julia package does tet flips; Mmg (MMG_jll), TetGen, Stellar, Gmsh optimise are global, file-based, linear-tet
+  and renumber nodes. Mmg is the 3b candidate.
+- Code check: every solver cache is keyed by the mesh/model object (`_VOLUME_SYSTEMS`, `_SQUEEZE_PLATES`, `_SQUEEZE_SYSTEMS`):
+  a stale entry after an in-place IEN change gives a BoundsError or a silently wrong K. `mesh_p` is derived once from the P2 corners.
+- Built (occlusion-fill 9d5b4b7, 2f8a94e, e83db52, 3cb9f57, a9ca30e; not pushed): `improve_slivers!(mdl; threshold=0.2,
+  flip_rounds=3, stick=nothing)` in `src/optimization/sliver_flips.jl`, a separate call after `volume_update!`; observed Tet10 only;
+  2-3, 3-2, edge removal (rings 4-7) on interior faces/edges; accept = o·det > 0, same cavity boundary as 6-node faces, cavity volume
+  from its boundary faces (`_chain_volume`; cannot fail when the chains match, kept as a round-off check), no duplicate edge, worst
+  corner mean ratio rises, exact Bézier check; mid-nodes reused through a global edge map; compaction with `node_map`, `added`,
+  `elem_map`; caches dropped; `_TOPOLOGY_CHANGED` makes a Stokes solve refuse a flipped mesh. `write_scene` takes one IEN per step.
+  Drivers `--slivers=D`; `_TET_FACES6` is the 6-node face table (`_TET_FACES` in plotting.jl stays corners only).
+- Tests: sliver_flips_test.jl 112/112; Pkg.test only the 9 known failures (Aqua 1, fit_model_3d gated 4 + NormalSearchCost 4).
+  Mutations 6/6 caught (the boundary one only after T1b; the three cavity checks overlap, any one alone survives). Level-1 code
+  review (opencode best-live): 5 minor, fixed in a9ca30e. Test files needing ReadVTK run only through Pkg.test or a scratch env.
+- **Result (196 steps, `:curved`, mesh_a): flips fix the through-surface slivers, not the inversions.** Steps with a tet through the
+  surface 123 -> 10; steps with an inverted element (14 points) 126 -> 114; thinnest ratio -0.689 -> -0.069; 40 flips (max 5/step),
+  up to 9 slivers left; ms median 139 -> 143, p95 198 -> 502. Inferred, not traced: most remaining inversions are the curved
+  surface mid-node kind (19 of 20 at steps 21/90/169 this morning).
+- **Gotcha: mesh_a and mesh_b's observed.msh are byte-identical**, so the "second Gmsh mesh" check ran the same mesh twice.
+  Not run: render_fill.jl / stl_fill.jl end to end, lp_untangle.jl (JuMP env).
+
+## 2026-12-10 (evening) — Remaining inversions with flips on are NOT the curved mid-nodes (Claude Code)
+
+- Owner: "Trace whether the remaining inversions come from the curved mid-nodes." `experiments/occlusion_fill/classify_inversions.jl`
+  (2d40bf4, local; `straightened` moved into trace_fold.jl): replay as the `--slivers=0.2`, `:curved`, mesh_a run; every element
+  inverted at the 14 points classed A corner tet inverted / B fixed by straightening its surface mid-nodes / C also its interior
+  mid-nodes / D none. CSV columns `element` = index at that step, `id` = original element (through elem_map; indices shift after flips).
+- 203 element-steps: A 187, B 8 (steps 83, 85, 169-171), C 7, D 1. Fixing every B clears 0 of the 114 steps.
+- **One element does it: original element 327** (no boundary face or edge, a corner on the surface): class C at step 83, corner tet
+  inverted from step 85 to the end (o·det -11 at 85, -251 at 89, -121 at 197). It is the only inverted element on 86 of the 114 steps.
+  Neither the flips (surface-face tets only) nor the interior remesh repairs it. 327 is also this morning's exception (step 90 in the
+  LP run, fixed there by straightening an interior mid-node). Not traced: what inverts its corners between steps 83 and 85.
+- **Element 327 traced** (`experiments/occlusion_fill/trace_element.jl`, eabc1ff, local; CSV in the session scratchpad trace_327/):
+  corner o·det per stage: step 83 start 165 -> fill 121 -> interior remesh 69 (the remesh moved interior corners 1868 0.90 mm, 1946
+  1.88 mm and made it inverted at the 14 points through mid 2524); step 84 fill 20 -> remesh 22; **step 85 fill -29** (surface corner
+  467 moves ~1.0 mm a step, the sphere's speed; reverting 467 alone makes the corner tet valid), remesh -11; step 86 -65. So it thins
+  over steps like the surface slivers, but only one corner is on the surface, so `improve_slivers!` (surface-face tets) never looks at it.
+  Afterwards (86, 90, 120) in bad set + unresolved; every Laplacian move of its interior corners (1868, 1946, 2012) is refused (327 is the
+  limiting element). A single-corner grid search (±6-7 mm, 1.4 mm steps) finds valid places 2-5 mm away at steps 86 and 120 (best
+  worst-of-elements +0.19..+0.27), at step 90 for 2012 (+0.14) but not 1868 (-0.20). Flips touched neighbours at steps 84 and 86, not 327.
+
+## 2026-12-10 (late) — Rev 5: flip trigger over every element by the corner mean ratio (Claude Code)
+
+- Owner: "consider all elements of the domain for the flip trigger"; "can't this be checked by the jacobian?"; "the jacobian should be
+  the only metric that measures the mesh quality" (rule now in CLAUDE.md); approved rev 5 ("yes").
+- occlusion-fill 2e90690 (local): `_slivers(X, IEN, o, threshold)` over every element on `_corner_quality` (the acceptance measure too),
+  worst first; `_best_move` already tried all 4 faces / 6 edges of an interior tet. thinning_replay.jl reports the corner mean ratio
+  (`--track=E1,E2`). Tests 141 in sliver_flips_test.jl (T15 interior sliver, T16 the 327 case, T17 trigger == `_corner_quality`;
+  T4 assertion and T11 fixture adjusted for the new measure); Pkg.test only the 9 known failures; 2 mutations caught. Level 1
+  (opencode best-live, second try; Spike's model drops out of `opencode models` now and then): PASS.
+- mesh_a at t = 0: lowest corner mean ratio 0.347, so nothing fires on the clean mesh (the min-height draft flagged 4).
+- **196 steps, :curved, mesh_a, --slivers=0.2: steps with an inverted element 114 -> 5** (element-steps A/B/C/D 187/8/7/1 -> 4/1/0/0);
+  flips 44 (max 4/step); slivers left max 2; ms median / p95 130 / 480. Element 327 flipped at step 84 (worst 0.81), never inverts.
+  Left: 1764 at step 87 (B), 2287 at steps 91-95 (A). Outputs: session scratchpad rev5_runs/. Not run: a second, different Gmsh mesh.
+
+## 2026-12-11: the two inversions left after rev 5, traced (no code change)
+
+`trace_element.jl` (eabc1ff), mesh_a, :curved, --slivers=0.2; logs in the session scratchpad trace_rem/. Both share interior corner 1946, next to surface nodes 463-467 (the 327 hot spot).
+- **1810 (index 1764, step 87, class B):** the fill bends its curved surface face over steps 84-87 (worst14 0.71 -> 0.14, corner fine). At step 87 the interior remesh moves 1946 by 2.4 mm for another element, and this one goes to -0.18 at the 14 points (corner 0.54). Cause: `interior_remesh.jl` accepts a move by the worst *corner-tet* quality of the ring, so it cannot see the curved inversion it makes. The next step's fill undoes it.
+- **2353 (index 2287, steps 91-95, class A):** the fill moves surface corners 463/466 (~0.6 mm/step), and the corner det J goes 56 -> 43 -> 20 -> -2.7 (steps 88-90). The surface then stops; the 14-point value flickers around 0 with interior mid-node 2142. The Laplacian move of 1946 worsens it (refused); a grid search finds positions 1.5 mm away (ring worst 0.17). The flips accept no move on steps 90-95 (why: not traced).
+- Options put to the owner (page a8a80eab #trace): (1) remesh acceptance by the 14 points / Bezier bound (Jacobian rule); (2) remesh optimises the node position (maximise ring worst ratio) instead of only the Laplacian point; (3) trace why the flips refuse 2353.
+
+## 2026-12-11 (later): Gmsh interior remesh built (uncommitted), second dough, graded-mesh trial
+
+- `retetrahedralize_interior!` (src/optimization/gmsh_interior.jl) + `volume_update!(...; remesh=:gmsh, gmsh_threshold=0.2)`,
+  shared `_replace_topology!` with the flips; test/gmsh_interior_test.jl 31/31; Pkg.test only the 9 known failures.
+  Not committed, no Level-1 review yet. Gmsh in-process 21 ms on mesh_a (TetGen 9 ms but slivers; same time at equal quality).
+  After a Gmsh error it finalize/initialize's Gmsh (conflicts with the `_GMSH_INITIALIZED` heap-corruption comment).
+- Second dough (dough_20112026.stl): SSD stl_dough_20112026/ (field.h5, mesh_a 4850 nodes, trajectory_d15 199 frames,
+  106 contact; defaults of make_indentor_run.py, 24 Nov parameters were not recorded). Inverted steps (none / flips /
+  gmsh): 24 Nov 126 / 5 / 29, 20 Nov 185 / 0 / 39. Gmsh leaves only class B (thin tets under curved faces).
+- Conform moves on the doughs: median 0.03 mm; the largest 5 % all within 2 mm of the table (the contact rim).
+- Graded mesh (4 mm surface -> 10 mm inside, >= 6.667 within 3 mm of the table; scratch template, scratchpad graded/):
+  1.5x nodes, worse everywhere: none 185 / 186, flips 24 / 88, gmsh 33 / 43, steps 2-3x slower; the first Gmsh remesh
+  grows the interior 1.5x whatever its size cap (sizes extend from the 4 mm surface). Dropped.
+- SOFA research report: smear-modules/reports/SOFA Framework fit for smearFEM.md (no replacement; contact baseline at most).
+
 ## 2026-12-14 — Force-controlled shear of the top plate (branch `features/force_controlled_shear`)
 
 Source: the owner's handwritten Stokes notes (pages 14–18, "force formulation shear"), reviewed and
@@ -4027,3 +4238,33 @@ Forward-model remesh = the separate plan the owner asked for on 2026-12-15; not 
 - Results: /home/user/probe_stress/README.md. All 220 runs ok; FD X ≤ 5.3e-7 except (β_c 1000, β_b 0.01) where the
   error scales as 1/h (FD round-off). β_c 0.01 on blob_dome sideways: probe slides down the flank, travel 26-53 mm,
   ≤ 27 node inversions, volume +0.4…2.4 % (no release). Gmsh blob meshes differ between processes (mktempdir).
+## 2026-12-14 (night): stage A built and replayed: the stiffening does not reduce inverted steps
+
+- Built (plan claud_docs/plans/2026-12-14-stiffened-interior-solve.md, owner-approved, decision S = (c) :shape):
+  6fdb0f0 `_stiffening_scale` + `elem_scale` in `_assemble!` + `volume_update!(...; stiffen, stiffen_measure)` +
+  `curve_floor=nothing`; a4ad4ba Level-1 fixes (Tet4-guard test could not fail: the monitor throws the same "10-node";
+  one-element scale locality; measure checked before χ=0); e0af5ce drivers (`--stiffen --measure --no-limit --nu`,
+  columns scale_max/n_capped/fill_ms; the driver recomputes the factors at step-start nodes). Pkg.test: 9 known only.
+  Mutation "scale on the squeeze path" is caught only by linear_elasticity_test.jl, not the new tests.
+- Replays (SSD stl_dough_*/stiffen_20261214/<tag>/, script run_replays.sh + summarize.py in the 24 Nov dir, HEAD
+  e0af5ce, one deterministic run per setting): STL 15 mm (24 Nov trajectory_d15_20261203, 196 rows; 20 Nov
+  trajectory_d15, 198 rows), :curved, --remesh=gmsh at 0.2, no flips. Inverted steps (14 points) 24 Nov / 20 Nov:
+  limiter off χ=0,1,2,3: 169,169,169,170 / 59,58,61,62. Limiter on χ=0: 29 / 39 (= the 11 Dec Gmsh numbers);
+  limiter on χ=2: 29 / 41. :global χ=2: 169 / 56. ν=0.45 χ=2: 171 / 59. χ=2 repeated 3x: identical counts
+  (deterministic). Total inverted elements move a little with χ (24 Nov 726, 729, 732, 742; 20 Nov 203, 198, 210, 210).
+  Remeshes: limiter off 176-177 / 71-76, on 105-106 / 69-70.
+- Fill ms (median over steps 3+, contact and non-contact together): 24 Nov 252-282 (p95 344-437), 20 Nov 105-120
+  (p95 329-409); 20 Nov contact steps ~246 ms vs non-contact ~95. Recorded budget (median < 60, p95 < 100 ms,
+  [not decided]) is missed on both doughs. The 3 Dec :curved figure (111-126 ms) had no Gmsh trigger and the limiter on;
+  why the fill is now ~2x slower is not traced.
+- Classification: in every run (all with the Gmsh remesh) every inverted element is class B (A/C/D = 0, already at
+  χ=0). Class B = straightening the surface mid-nodes makes the element valid; corner det J > 0 by definition (medians
+  ~100 on 24 Nov, ~155 on 20 Nov; range 3.7-3435). That the interior solve cannot fix them (surface nodes prescribed)
+  is reasoning, not measured. Without Gmsh (11 Dec) a class-A element did occur.
+- n_capped is near the previous step's inverted count (e.g. 24 Nov χ=2: 193/195 steps; 101-196 of 195-197 across
+  runs), but this is built in: both come from the same 14-point quality (r <= 0 gives the cap). Elements with
+  0 < r < 1 also get factors (10-100 at r 0.1-0.3, χ=2); their distribution is not recorded.
+- Limiter on vs off: 169 -> 29, 59 -> 39 inverted steps, but remesh counts change too; a correlation across two
+  settings, not a controlled test of the mechanism. Stages B (substeps) and C (barrier) act on the interior; given
+  class B only, they are not expected to help (not tested). Open for the owner: drop the stiffening (default 0),
+  keep the limiter, stage D (class-B mid-node rule / curved interior mid-nodes / accept), the fill time.

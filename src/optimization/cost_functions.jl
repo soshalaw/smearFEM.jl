@@ -94,6 +94,37 @@ struct GatedClosestPointCost <: ContourCost
 end
 
 """
+    NormalSearchCost(; reach, max_angle_deg, width=nothing)
+
+The estimation cost with the volume fill's node-to-surface matching (owner, 2026-12-07; volume_fill.tex
+Part I): each simulated surface node searches the observed crossings along its own outward normal, in a
+corridor `reach` [mm] each way and `width` [mm] off the line; the nearest same-facing crossing in it is the
+node's match, kept if the two normals agree within `max_angle_deg`. Where [`GatedClosestPointCost`](@ref)
+takes the closest crossing in a cube or ball, which near a rim can be on the other face, this one takes the
+crossing the node faces. A kept pair is scored as there, by the distance to the plane through the crossing,
+`n_c·(x − c)`, with Jacobian row `n_c·∂x/∂θ`, paper-1 normalization over kept pairs; unpaired nodes are left
+out, and a frame with no pair is skipped with a warning.
+
+`volume_update!` takes the same object (`match`), so the fill and the fit pair a node alike.
+
+The corridor's width is the observed field's voxel size when observed frames are fields `(; phi, grid)`;
+`width` is needed only for frames of crossings `(; points, normals)` (used when such a frame has no `width` of
+its own). `reach` and `max_angle_deg` are `[not decided]` (owner's start: 10 mm, 5°).
+"""
+struct NormalSearchCost <: ContourCost
+    reach::Float64
+    max_angle_deg::Float64
+    width::Union{Float64,Nothing}
+    function NormalSearchCost(; reach::Real, max_angle_deg::Real, width::Union{Real,Nothing}=nothing)
+        reach > 0 || throw(ArgumentError("reach must be positive, got $reach"))
+        0 < max_angle_deg <= 180 ||
+            throw(ArgumentError("max_angle_deg must be in (0, 180], got $max_angle_deg"))
+        isnothing(width) || width > 0 || throw(ArgumentError("width must be positive, got $width"))
+        return new(reach, max_angle_deg, width)
+    end
+end
+
+"""
     match_points(p_sim::AbstractMatrix{Float64}, p_obs::AbstractMatrix{Float64})
 
 Match each point of `p_sim` to its nearest point in `p_obs` using KDTree spatial indexing.
@@ -189,7 +220,27 @@ observed point inside the node's search region, kept when both normals are defin
 function _gated_pairs(cost::GatedClosestPointCost,
                       sim_t::AbstractMatrix{Float64}, sim_n::AbstractMatrix{Float64},
                       obs_t::AbstractMatrix{Float64}, obs_n::AbstractMatrix{Float64})
-    size(obs_t, 2) == 0 && return zeros(Int, 0, 2)
+    matched = _patch_matches(cost, sim_t, sim_n, obs_t, obs_n).matched
+    s = findall(>(0), matched)
+    return hcat(s, matched[s])
+end
+
+# Normals agree within the gate's angle; false for a NaN normal.
+_normals_agree(a, b, min_cos::Float64) = dot(a, b) >= min_cos * norm(a) * norm(b)
+
+"""
+    _patch_matches(cost, sim_t, sim_n, obs_t, obs_n) -> (; matched, seen)
+
+The patch test of [`GatedClosestPointCost`](@ref) for every simulated node: `matched[i]` the closest
+observed point inside the node's search region when the normals agree (0 otherwise), `seen[i]` whether
+the region holds any observed point.
+"""
+function _patch_matches(cost::GatedClosestPointCost,
+                        sim_t::AbstractMatrix{Float64}, sim_n::AbstractMatrix{Float64},
+                        obs_t::AbstractMatrix{Float64}, obs_n::AbstractMatrix{Float64})
+    n = size(sim_t, 2)
+    matched, seen = zeros(Int, n), falses(n)
+    size(obs_t, 2) == 0 && return (; matched, seen)
     cube = !isnothing(cost.patch)
     half = cube ? cost.patch / 2 : 0.0
     # the ball through the cube's corners holds every point of the cube
@@ -199,7 +250,6 @@ function _gated_pairs(cost::GatedClosestPointCost,
     min_cos = cosd(cost.max_angle_deg)
     tree = KDTree(obs_t; leafsize=10)
     nearest, dist = nn(tree, sim_t)
-    s, o = Int[], Int[]
     for i in axes(sim_t, 2)
         # The nearest point overall, if inside the region, is the nearest inside it. Only a cube
         # can still hold a farther point in a corner: search it then.
@@ -214,18 +264,16 @@ function _gated_pairs(cost::GatedClosestPointCost,
             end
             best == 0 && continue
         end
-        a, b = view(sim_n, :, i), view(obs_n, :, best)
-        dot(a, b) >= min_cos * norm(a) * norm(b) || continue   # false for a NaN normal
-        push!(s, i)
-        push!(o, best)
+        seen[i] = true
+        _normals_agree(view(sim_n, :, i), view(obs_n, :, best), min_cos) && (matched[i] = best)
     end
-    return hcat(s, o)
+    return (; matched, seen)
 end
 
 # A frame's normals, laid out like its points.
 function _frame_normals(f, n::Int)
     hasproperty(f, :normals) ||
-        throw(ArgumentError("GatedClosestPointCost needs frames with points and normals, " *
+        throw(ArgumentError("this cost needs frames with points and normals, " *
                             "e.g. (; points, normals)"))
     nrm = _as_points(f.normals)
     @argcheck size(nrm, 2) == n "A frame needs one normal per point"
@@ -242,8 +290,18 @@ function _observed_frame(::GatedClosestPointCost, f)
     hasproperty(f, :points) && hasproperty(f, :normals) && return f   # crossings already extracted
     throw(ArgumentError("GatedClosestPointCost observes fields: frames (; phi, grid)"))
 end
+# the normal search keeps the field's voxel size: the corridor is one voxel wide
+function _observed_frame(::NormalSearchCost, f)
+    if hasproperty(f, :phi) && hasproperty(f, :grid)
+        points, normals = zero_crossings(f.phi, f.grid)
+        return (; points, normals, width=Float64(f.grid.delta))
+    end
+    hasproperty(f, :points) && hasproperty(f, :normals) && return f   # crossings already extracted
+    throw(ArgumentError("NormalSearchCost observes fields: frames (; phi, grid)"))
+end
 _observed_frames(::ContourCost, obs::AbstractVector) = obs
-_observed_frames(cost::GatedClosestPointCost, obs::AbstractVector) = [_observed_frame(cost, f) for f in obs]
+_observed_frames(cost::Union{GatedClosestPointCost,NormalSearchCost}, obs::AbstractVector) =
+    [_observed_frame(cost, f) for f in obs]
 
 # One frame's residuals; `nothing` when the frame has nothing to score (skipped by the caller).
 # Costs that need more than the points (normals) take the frames themselves.
@@ -253,6 +311,26 @@ _frame_residuals(cost::ContourCost, sim_f, obs_f, sim_t, obs_t, du_tdθ) =
 function _frame_residuals(cost::GatedClosestPointCost, sim_f, obs_f, sim_t, obs_t, du_tdθ)
     obs_n = _frame_normals(obs_f, size(obs_t, 2))
     pairs = _gated_pairs(cost, sim_t, _frame_normals(sim_f, size(sim_t, 2)), obs_t, obs_n)
+    return _plane_residuals(pairs, sim_t, obs_t, obs_n, du_tdθ)
+end
+
+function _frame_residuals(cost::NormalSearchCost, sim_f, obs_f, sim_t, obs_t, du_tdθ)
+    size(sim_t, 1) == 3 || throw(ArgumentError("NormalSearchCost needs 3D frames"))
+    obs_n = _frame_normals(obs_f, size(obs_t, 2))
+    width = hasproperty(obs_f, :width) ? obs_f.width : cost.width
+    isnothing(width) &&
+        throw(ArgumentError("NormalSearchCost on frames of crossings needs a width (the voxel size)"))
+    # the search runs along unit normals; a zero normal becomes NaN and never matches
+    sim_n = _frame_normals(sim_f, size(sim_t, 2))
+    sim_n = sim_n ./ sqrt.(sum(abs2, sim_n; dims=1))
+    matched = _match_along_normal(sim_t, sim_n, obs_t, obs_n; reach=cost.reach, width,
+                                  min_cos=cosd(cost.max_angle_deg)).matched
+    s = findall(>(0), matched)
+    return _plane_residuals(hcat(s, matched[s]), sim_t, obs_t, obs_n, du_tdθ)
+end
+
+# Point-to-plane residuals of kept (node, crossing) pairs; `nothing` without a pair.
+function _plane_residuals(pairs::Matrix{Int}, sim_t, obs_t, obs_n, du_tdθ)
     isempty(pairs) && return nothing
     s, o = pairs[:, 1], pairs[:, 2]
     n = obs_n[:, o]
@@ -418,9 +496,9 @@ function contour_cost(sim_frames::AbstractArray, obs_frames::AbstractArray, dud�
         push!(dcost2List, dm2cost)
         push!(pairsList, pairs)
     end
-    if cost isa GatedClosestPointCost
+    if cost isa Union{GatedClosestPointCost,NormalSearchCost}
         kept = sum(p -> size(p, 1), pairsList; init=0)
-        @info "GatedClosestPointCost: kept $kept of $scored_nodes node pairs in $(length(pairsList)) frames"
+        @info "$(nameof(typeof(cost))): kept $kept of $scored_nodes node pairs in $(length(pairsList)) frames"
     end
     return cost_list, dcost_list, dcost2List, pairsList
 end

@@ -115,22 +115,31 @@ function write_vtk(filePath::String, fieldName::String, NodeList, IEN, ne::Int64
 end 
 
 """
-    write_scene(filepath, NodeList, IEN, ne, ndim, fields)
+    write_scene(filepath, node_list_list, IEN, ndim, fields; element_shape=:Hex, basis_order=1,
+                point_fields=(;), cell_fields=(;), name=nothing)
 
-Function to write the solution to a VTK file
+Write a mesh over time as a ParaView series in `<filepath>/vtkFiles/`: one `.vtu` per step and a `.pvd` that
+lists them, step i at time i − 1.
 
 # Arguments:
-- `filepath::String`: Name and path to the VTK file.
-- `NodeList::Matrix{Float64}{nNodes, ndim}`: Spacial coordinates of the nodes of the mesh.
-- `IEN::Matrix{nElem, nNodes}`: Connectivity array.
-- `ne::Integer`: Number of elements in x, y, z direction.
-- `ndim::Integer`: Number of dimensions
-- `fields::Vector{Vector{Float64}}`: Solution fields.
+- `filepath::String`: The folder; the files go into its `vtkFiles/`.
+- `node_list_list`: Per step the node positions (ndim × nNodes).
+- `IEN`: Connectivity (nodes per element × nElem), or one per step (a vector of them, each .vtu with its own
+  cells) when the elements change between steps, as after `improve_slivers!`.
+- `ndim::Integer`: Number of dimensions.
+- `fields`: Per step one value per node, written as point data "p"; `nothing` = none.
+- `point_fields`: Named per-step point data, e.g. `(; v, move)`: each a vector over the steps of a vector
+  (nNodes) or a matrix (components × nNodes).
+- `cell_fields`: Named per-step cell data, each a vector over the steps of a vector (nElem).
+- `name`: The series' files, `<name>.pvd` and `<name>_<i>.vtu`; `nothing` = `displacement.pvd` and
+  `timestep_<i>.vtu`, as before these keywords.
 """
 function write_scene(filepath::String, node_list_list, IEN, ndim::Int64, fields;
-                     element_shape::Symbol=:Hex, basis_order::Int=1)
+                     element_shape::Symbol=:Hex, basis_order::Int=1, point_fields=(;), cell_fields=(;),
+                     name::Union{Nothing,String}=nothing)
 
     set_file(string(filepath,"/vtkFiles"))
+    reorder = identity
     if element_shape == :Tet
         if basis_order == 1
             if ndim == 1
@@ -165,23 +174,59 @@ function write_scene(filepath::String, node_list_list, IEN, ndim::Int64, fields;
         elseif ndim == 3
             cellType = VTKCellTypes.VTK_LAGRANGE_HEXAHEDRON
         end
-        IEN = rearrange(ndim, IEN)
+        reorder = IEN_i -> rearrange(ndim, IEN_i)
     end
 
     # Create a VTK collection
-    e_iter = 1:size(IEN, 2)
-    cells = [MeshCell(cellType,IEN[:,e]) for e in e_iter]
-    fieldIter = 1:length(fields)
-    paraview_collection(string(filepath,"/vtkFiles/displacement")) do pvd # create a paraview collection
+    step_IEN(i) = IEN isa AbstractMatrix ? IEN : IEN[i]
+    make_cells(IEN_i) = [MeshCell(cellType, IEN_i[:, e]) for e in axes(IEN_i, 2)]
+    fieldIter = 1:length(isnothing(fields) ? node_list_list : fields)
+    series, step_file = isnothing(name) ? ("displacement", "timestep") : (name, name)
+    paraview_collection(string(filepath,"/vtkFiles/", series)) do pvd # create a paraview collection
         @showprogress "Writing out to VTK..." for i in fieldIter
-            vtk_grid(string(filepath,"/vtkFiles/timestep_$i"), node_list_list[i], cells) do vtk
-                vtk["p"] = fields[i]
+            cells = make_cells(reorder(step_IEN(i)))
+            vtk_grid(string(filepath,"/vtkFiles/$(step_file)_$i"), node_list_list[i], cells) do vtk
+                isnothing(fields) || (vtk["p"] = fields[i])
+                # Explicit data kinds: a field's length cannot tell nodes from elements when the counts agree.
+                for (key, f) in pairs(point_fields)
+                    vtk[string(key), VTKPointData()] = f[i]
+                end
+                for (key, f) in pairs(cell_fields)
+                    vtk[string(key), VTKCellData()] = f[i]
+                end
                 time = (i - 1)
                 pvd[time] = vtk
             end
         end
     end
-end 
+end
+
+"""
+    write_point_series(filepath, points_list, normals_list; name="crossings")
+
+Write a point cloud per step (e.g. perception's zero crossings) as a ParaView series in
+`<filepath>/vtkFiles/`: `<name>_<i>.vtu` with one vertex per point and the normals as point data "normal",
+listed in `<name>.pvd` at time i − 1. A step without points still gets its (empty) file, so the series keeps
+the steps of a `write_scene` series.
+
+# Arguments:
+- `filepath::String`: The folder; the files go into its `vtkFiles/`.
+- `points_list`: Per step the points (3 × P).
+- `normals_list`: Per step their normals (3 × P).
+"""
+function write_point_series(filepath::String, points_list, normals_list; name::String="crossings")
+    set_file(string(filepath, "/vtkFiles"))
+    paraview_collection(string(filepath, "/vtkFiles/", name)) do pvd
+        for (i, (points, normals)) in enumerate(zip(points_list, normals_list))
+            cells = [MeshCell(VTKCellTypes.VTK_VERTEX, (k,)) for k in axes(points, 2)]
+            vtk_grid(string(filepath, "/vtkFiles/$(name)_$i"), points, cells) do vtk
+                # WriteVTK sizes a field by its point count: a step without points gets the file only.
+                isempty(points) || (vtk["normal", VTKPointData()] = normals)
+                pvd[i - 1] = vtk
+            end
+        end
+    end
+end
 
 function _extract_p_from_u_nodes(NodeList_u, NodeList_p, IEN_p)
     # Map each pressure node to its closest velocity node by Euclidean distance.

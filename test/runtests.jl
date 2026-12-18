@@ -20,4 +20,11 @@ using Aqua
     include("tikhonov_test.jl")
     include("fit_model_3d_test.jl")
     include("volume_correspondences_test.jl")
+    include("node_normals_test.jl")
+    include("node_surface_matching_test.jl")
+    include("volume_fill_test.jl")
+    include("write_scene_test.jl")
+    include("sliver_flips_test.jl")
+    include("gmsh_interior_test.jl")
+    include("interior_stiffening_test.jl")
 end

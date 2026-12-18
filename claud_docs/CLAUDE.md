@@ -261,8 +261,10 @@ index n (not the paper's within-window j; windows, fixed or sliding, are maps fr
 ## Volume fill for occlusions (2026-12-01) — branch `occlusion-fill`, not merged
 
 The volume update in the owner's four steps (spec `claud_docs/specs/2026-12-01-occlusion-fill-design.md`, approved):
-`volume_update!(mdl, field; gate, nodes, probe, contact, cap=10.0, partial_patch=10.0, interior=:elastic)` in
-`src/optimization/volume_fill.jl`. Revised the same day after the owner's review of the illustration: each candidate
+`volume_update!(mdl, field; gate, match, nodes, probe, contact, partial_patch=10.0, interior=:elastic,
+quality_threshold=0.1, remesh_rounds=20, edges=:matched, stick=nothing)` in `src/optimization/volume_fill.jl`
+(signature as of 2026-12-09; the `cap`, `guard`, `guard_rounds`, `quality_floor` and `edges=:straight` of the older
+paragraphs below are gone). Revised the same day after the owner's review of the illustration: each candidate
 free-surface node gets a visibility v from a search ALONG ITS NORMAL (`_corridor_visibility`: corridor x ± t n̂,
 |t| ≤ `cap`, one voxel wide; the nearest same-facing crossing decides: gate passes → 1, fails → 0.5; no crossing but
 surface in a 10 mm cube → 0.5; else 0). The probe is used ONLY while `contact` (step 1 and push-out): nodes inside
@@ -283,7 +285,20 @@ folds a surface sliver at step 29 (nothing in the fill guards against it), and a
 bends edges; every fold seen was an edge cap (4 corners, 2 faces on the surface) folded by a mid-node. Proposed, not
 built: corners only + mid-nodes at edge midpoints, a quality-floor guard, the thin-sheet filter, conform on by default,
 a Gmsh time limit (memory.md 2026-12-02 evening; plan page v7). All await the owner.
-**Guard built (2026-12-03, owner's go; branch `occlusion-fill`, not pushed or merged):** `volume_update!(mdl, field;
+**Guard and `edges=:straight` REMOVED (2026-12-09, owner; occlusion-fill, not pushed):** the guard halved or undid
+SURFACE moves to save an element (and its mid-node repair had a bug, Level-2 review finding B). Now a monitor
+(`src/optimization/interior_remesh.jl`) checks every element after the step (mean ratio at the 14 points; bad = inside
+out, or below `quality_threshold` (0.1, [not decided]) and below its value before the step) and, when one is bad,
+rearranges the INTERIOR nodes: option A, same elements and node count, smart Laplacian smoothing of the interior corners
+of the bad elements, interior mid-nodes of the moved edges on their chords; every surface node (corners and mid-nodes of
+the boundary faces, table included) keeps the fill's value bit for bit. A surface-made fold is reported
+(`remesh.unresolved`, warning), not hidden. Option B (re-tetrahedralise the interior with Gmsh) is NOT built: only if A
+cannot reach the threshold on the real runs. Returns `quality = (; worst, bad, tripped)`, `remesh = (; rounds, moved,
+unresolved, worst)` (nothing unless tripped); `quality_threshold=nothing` turns it off (needed on non-Tet10 meshes).
+`edges` is `:matched` or `:curved` (`:curved` still moves a straight-sided copy first, internally). The run tables have
+monitor_*/remesh_* columns instead of guard_*; the cell field is still named `guard` in the series (0 fine, 1 bad after
+the step, 2 unresolved after the remesh).
+**Guard built (2026-12-03, REMOVED 2026-12-09 — history, owner's go; branch `occlusion-fill`, not pushed or merged):** `volume_update!(mdl, field;
 guard=true, quality_floor=0.1, guard_rounds=8)` (Tet10 only; bad = inside out at the 14 points, or below the floor and
 worse than before; straighten mid-nodes, halve, undo; returns `guard` stats), render_fill.jl with conform at step 0,
 ParaView series (`fill_view.py`), `stl_fill.jl` (the owner's STL test). Mask erosion 0-2 px does not clear the thin
@@ -328,6 +343,16 @@ along the node normal; residual/Jacobian as `GatedClosestPointCost`. `volume_upd
 required; `cap` is gone); `gate` is now only the probe's patch test. Fill bit-identical (18-case A/B). On the 3D fit on
 φ_s fields it fails the same 4 checks as the gated cost (η ~83, β ~6300 vs 100/100; memory.md 2026-12-07 in the
 occlusion-fill worktree).
+**Mesh quality is measured by the Jacobian only (owner, 2026-12-10):** shape = the signed mean ratio 3 det(J)^(2/3) / ‖J‖²_F
+(on the corner tet for flips and corner moves, at the 14 points / quadrature points for the monitor), validity of curved Tet10 =
+det J (exact Bézier bound). No height or edge-length ratios as quality measures in src/ or in the run diagnostics.
+**Sliver flips (2026-12-10, owner's 3a; occlusion-fill 9d5b4b7..2e90690, not pushed):** `improve_slivers!(mdl; threshold=0.2)`
+(`src/optimization/sliver_flips.jl`), called after `volume_update!`: local 2-3 / 3-2 / edge-removal flips of interior faces and
+edges; boundary nodes and 6-node faces never change;
+observed Tet10 only. Since rev 5 (2e90690) the trigger is every element whose corner mean ratio (`_corner_quality`) < threshold.
+**Interior connectivity and the node set may change during a run (owner):** after a flip use the returned
+`node_map` / `added` / `elem_map` for every per-node or per-element array; solver caches keyed by the mesh are dropped; a Stokes
+solve on a flipped mesh throws (`_TOPOLOGY_CHANGED`; the Stokes remap is not built). On the 15 mm STL path (rev 5): steps with an inverted element 126 -> 5; memory.md 2026-12-10 (late).
 **Series files are numbered from 1: step n is `fill_{n+1}.vtu`** (write_scene; `fill.pvd` maps them). Scripts that read
 the .vtu files directly must add 1; fill_view.py is safe (it picks steps by the series' time).
 **The volume update does not conserve volume (owner, 2026-12-03): the material is assumed compressible.** A volume
@@ -696,6 +721,7 @@ plain `@threads`/`pmap`.
   in one and not the other decided whether the fill ran through.
 - A fold on a P2 mesh is traced to the node that moved (corner or mid-node) before it is called a sliver problem: the
   folds blamed on slivers were mid-node moves, three of four on elements of quality 0.28–0.70.
+- Caches keyed by a mesh or model object (WeakKeyDict) are dropped when that object's IEN/node set changes in place.
 - A script that reads a run's series files by step checks its step-to-file map against a number the run recorded
   (e.g. `inside_indentor` per step): the 3 Dec residue scripts read `fill_{n}.vtu` as step n (it is n - 1), which put
   node positions one step behind the sphere and changed the touched/untouched split (2026-12-04).

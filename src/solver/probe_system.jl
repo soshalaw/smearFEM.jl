@@ -562,6 +562,7 @@ function simulate_probe(mdl::Stokes, scene::SqueezeFlow, probe::AbstractProbe;
                         faces::Union{Nothing,AbstractVector{Int}}=nothing,
                         nodes::Union{Nothing,AbstractVector{Int}}=nothing, contact_update::Bool=true,
                         sensitivities::Bool=false, frozen_geometry::Bool=false)
+    _assert_topology_unchanged(mdl)
     reset_model!(mdl)
     if x_p === nothing
         probe isa FlatProbe || throw(ArgumentError("give the probe's reference point x_p"))

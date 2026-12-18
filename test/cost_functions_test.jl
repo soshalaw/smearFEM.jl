@@ -342,6 +342,97 @@ include("field_helpers.jl")
         end
     end
 
+    @testset "NormalSearchCost" begin
+        search = NormalSearchCost(; reach=10.0, max_angle_deg=5.0)
+        gate = GatedClosestPointCost(; patch=5.0, max_angle_deg=5.0)
+        # as for the gated cost: the plane z = 0 (crossings on a 1 mm grid), nodes 0.3 mm above it
+        obs_f = test_field((x, y, z) -> z, (0.0, 0.0, -2.5), (20.0, 20.0, 2.5), 1.0)
+        plane, _ = zero_crossings(obs_f.phi, obs_f.grid)
+        up(n) = repeat([0.0, 0.0, 1.0], 1, n)
+        q = reduce(hcat, [[x, y, 0.3] for x in 5.0:2.0:15.0 for y in 5.0:2.0:15.0])
+        n = size(q, 2)
+
+        @testset "T3: nodes δ off an analytic cylinder: each residual is δ" begin
+            R, δ = 20.0, 0.3
+            cyl = test_field((x, y, z) -> hypot(x, y) - R, (-24.0, -24.0, -5.0), (24.0, 24.0, 5.0), 0.5)
+            a = range(0, 2π; length=41)[1:end-1]
+            radial = permutedims(hcat(cos.(a), sin.(a), zeros(length(a))))
+            nodes = (R + δ) .* radial .+ [0.0, 0.0, 0.37]
+            cyl_obs = smearFEM._observed_frame(search, cyl)
+            @test cyl_obs.width == 0.5                   # the field's voxel size is the corridor's width
+            sim_f = (; points=nodes, normals=radial)
+            u, _, _, _, pairs = smearFEM._frame_residuals(search, sim_f, cyl_obs, nodes, cyl_obs.points,
+                                                          nothing)
+            @test size(pairs, 1) == length(a)            # every node finds the side under it
+            @test maximum(abs.(u .- δ)) < 0.01           # crossings on the grid: within 0.01 mm
+            # Jacobian rows are n_c·∂x/∂θ: θ₁ moves the nodes radially, θ₂ along z (along the surface)
+            dq = zeros(3, length(a), 2)
+            dq[:, :, 1] = radial
+            dq[3, :, 2] .= 1.0
+            _, J, _, _, _ = smearFEM._frame_residuals(search, sim_f, cyl_obs, nodes, cyl_obs.points, dq)
+            @test maximum(abs.(J[:, 1] .- 1.0)) < 0.01
+            @test maximum(abs.(J[:, 2])) < 1e-6
+            # the cost the same way: uᵀu/(2·2n)
+            c, _ = contour_cost([(; points=nodes, normals=radial)], [cyl]; cost=search)
+            @test isapprox(c[1], δ^2 / 4; rtol=0.05)
+        end
+
+        @testset "T3: gradient matches finite differences on a sphere field" begin
+            function sphere(m, r, dx)
+                k = 0:m-1
+                z = 1 .- 2 .* (k .+ 0.5) ./ m
+                ρ = sqrt.(1 .- z .^ 2)
+                φ = π * (3 - sqrt(5)) .* k
+                return permutedims(hcat(dx .+ r .* ρ .* cos.(φ), r .* ρ .* sin.(φ), r .* z))
+            end
+            unit = sphere(300, 1.0, 0.0)
+            sens = zeros(3, 300, 2)
+            sens[:, :, 1] = unit
+            sens[1, :, 2] .= 1.0
+            ball_f = test_field((x, y, z) -> sqrt(x^2 + y^2 + z^2) - 20.0, (-23.0, -23.0, -23.0),
+                                (23.0, 23.0, 23.0), 0.5)
+            frame(p) = (; points=sphere(300, p[1], p[2]), normals=unit)
+            θ, hstep = [19.6, 0.2], 1e-5
+            C(p) = contour_cost([frame(p)], [ball_f]; cost=search)[1][1]
+            _, dc, _, _ = contour_cost([frame(θ)], [ball_f], [sens]; cost=search)
+            g_fd = map(eachindex(θ)) do i
+                e = zeros(2); e[i] = hstep * abs(θ[i])
+                (C(θ .+ e) - C(θ .- e)) / (2e[i])
+            end
+            @test isapprox(vec(dc[1]), g_fd; rtol=1e-5)
+        end
+
+        @testset "T4: near a rim the patch takes the top face, the normal search the side" begin
+            # a side node just under a rim, outward normal +x; the nearest crossing is on the top face
+            rim_node = (; points=zeros(3, 1), normals=reshape([1.0, 0.0, 0.0], 3, 1))
+            top, side = [0.05, 0.0, 0.2], [0.3, 0.0, -0.05]
+            rim_obs = (; points=hcat(top, side), normals=[0.0 1.0; 0.0 0.0; 1.0 0.0], width=0.5)
+            any_angle = GatedClosestPointCost(; patch=5.0, max_angle_deg=90.0)
+            @test smearFEM._gated_pairs(any_angle, rim_node.points, rim_node.normals, rim_obs.points,
+                                        rim_obs.normals) == [1 1]
+            m = smearFEM._patch_matches(gate, rim_node.points, rim_node.normals, rim_obs.points,
+                                        rim_obs.normals)
+            @test m.matched == [0] && m.seen == [true]      # the 5° gate then drops the node
+            _, _, _, pairs = contour_cost([rim_node], [rim_obs], [zeros(3, 1, 2)]; cost=search)
+            @test pairs[1] == [1 2]
+        end
+
+        @testset "argument checks" begin
+            @test_throws ArgumentError NormalSearchCost(; reach=0.0, max_angle_deg=5.0)
+            @test_throws ArgumentError NormalSearchCost(; reach=10.0, max_angle_deg=0.0)
+            @test_throws ArgumentError NormalSearchCost(; reach=10.0, max_angle_deg=181.0)
+            @test_throws ArgumentError NormalSearchCost(; reach=10.0, max_angle_deg=5.0, width=0.0)
+            # frames of crossings need a width from the frame or the cost
+            bare = (; points=plane, normals=up(size(plane, 2)))
+            sim_q = (; points=q, normals=up(n))
+            @test_throws ArgumentError contour_cost([sim_q], [bare]; cost=search)
+            with_width = NormalSearchCost(; reach=10.0, max_angle_deg=5.0, width=1.0)
+            c, _ = contour_cost([sim_q], [bare]; cost=with_width)
+            @test c[1] ≈ 0.3^2 / 4
+            @test_throws ArgumentError contour_cost([q], [obs_f]; cost=search)   # sim frame has no normals
+        end
+    end
+
     @testset "3D gradients match finite differences" begin
         # A sphere, θ = (radius, x-offset), so ∂p/∂θ is exact: only the residual/Jacobian
         # algebra is under test, as in the 2D testset above.

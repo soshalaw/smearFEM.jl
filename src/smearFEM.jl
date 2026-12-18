@@ -42,18 +42,22 @@ export simulate_probe # solver/probe_system.jl
 export volume_update! # solver/volume_update.jl
 export fit_model # optimization/smearOptimize.jl
 export set_time_window, estimate_window, predict_window # optimization/window_estimation.jl
-export ContourCost, ClosestPointCost, ChamferCost, GatedClosestPointCost, contour_cost, match_points,
+export ContourCost, ClosestPointCost, ChamferCost, GatedClosestPointCost, NormalSearchCost, contour_cost,
+       match_points,
        closest_point # optimization/cost_functions.jl (closest_point: deprecated alias of contour_cost)
 
 # io.jl
-export rearrange, read_csv, sorted_csv_files, write_vtk, write_scene, write_csv, write_json, write_data,
-       write_2d_data, read_h5, read_json, read_perception_data, get_time_windows, set_file,
-       write_stokes_scene
+export rearrange, read_csv, sorted_csv_files, write_vtk, write_scene, write_point_series, write_csv,
+       write_json, write_data, write_2d_data, read_h5, read_json, read_perception_data, get_time_windows,
+       set_file, write_stokes_scene
 # io/perception_link.jl
 export PerceptionGrid, PerceptionStep, PerceptionLink, read_perception_steps, open_perception_link,
        next_step!, close_link, sample_field
 export zero_crossings # io/field_crossings.jl
 export volume_correspondences # optimization/volume_correspondences.jl
+export StickState # optimization/sticking.jl
+export improve_slivers! # optimization/sliver_flips.jl
+export retetrahedralize_interior! # optimization/gmsh_interior.jl
 export mesh_from_field, observed_cylinder_meshes # fem/meshes/mesh_observed.jl
 export plot_mesh, animate_fields, plate_frames, bottom_plate_frame, set_plot, set_subplot, set_plot_from_config # plotting.jl
 
@@ -96,8 +100,16 @@ include("solver/probe_sensitivity.jl")
 include("solver/run_example.jl")
 
 include("optimization/cost_functions.jl")
+include("optimization/node_surface_matching.jl")
+include("optimization/node_normals.jl")
 include("optimization/smearOptimize.jl")
 include("optimization/volume_correspondences.jl")
+include("optimization/sticking.jl")
+include("optimization/volume_fill.jl")
+include("optimization/interior_remesh.jl")
+include("optimization/curved_edges.jl")
+include("optimization/sliver_flips.jl")
+include("optimization/gmsh_interior.jl")
 include("optimization/window_estimation.jl")
 
 include("config.jl")
