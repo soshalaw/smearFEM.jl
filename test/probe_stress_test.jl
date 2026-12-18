@@ -137,4 +137,53 @@ end
         pts = get_points(VTKFile(joinpath(vtk_dir, "contact_nodes_1.vtu")))
         @test size(pts, 2) == count(==(0), join_steps)
     end
+
+    @testset "with_slip puts the default back (also after an error)" begin
+        slip = (βc=0.01, βb=1000.0, F=8341.05)
+        @test with_slip(() -> SLIP[], slip) == slip
+        @test SLIP[] == DEFAULT_SLIP
+        @test_throws ErrorException with_slip(() -> error("boom"), slip)
+        @test SLIP[] == DEFAULT_SLIP
+    end
+
+    @testset "write_contact_series, hand-built join steps" begin
+        model, _, _, res = runs[:cyl_tet]
+        nn = model.mesh_u.nNodes
+        all_faces = contact_surface(model, trues(nn))
+        # three boundary faces that share no node: a joins at the start, b after step 1, c after step 2
+        picked = Int[]
+        for f in axes(all_faces, 2)
+            all(isdisjoint(all_faces[:, f], all_faces[:, g]) for g in picked) && push!(picked, f)
+            length(picked) == 3 && break
+        end
+        join_steps = fill(-1, nn)
+        for (face, step) in zip(picked, (0, 1, 2))
+            join_steps[all_faces[:, face]] .= step
+        end
+        k = size(all_faces, 1)                              # nodes per face
+        dir = mktempdir()
+        write_contact_series(dir, model, fill(res.pos3D[1], 4), join_steps; dt=1.0)
+        vtk_dir = joinpath(dir, "vtkFiles")
+        # entry i holds the nodes with 0 <= step < i: faces a | a, b | a, b, c | a, b, c
+        for (i, nfaces) in enumerate((1, 2, 3, 3))
+            cells = get_cells(VTKFile(joinpath(vtk_dir, "contact_$i.vtu"))).types
+            pts = get_points(VTKFile(joinpath(vtk_dir, "contact_nodes_$i.vtu")))
+            @test length(cells) == nfaces
+            @test size(pts, 2) == nfaces * k
+            joined = get_data(get_point_data(VTKFile(joinpath(vtk_dir, "contact_nodes_$i.vtu")))["joined"])
+            @test count(==(1), joined) == (nfaces - 1) * k   # a was there from the start, the others joined
+            cell_joined = get_data(get_cell_data(VTKFile(joinpath(vtk_dir, "contact_$i.vtu")))["joined"])
+            @test count(==(1), cell_joined) == nfaces - 1
+        end
+        @test count("<DataSet", read(joinpath(vtk_dir, "contact.pvd"), String)) == 4
+
+        @testset "a step with no contact: no points, no faces, no joined field" begin
+            dir = mktempdir()
+            write_contact_series(dir, model, fill(res.pos3D[1], 2), fill(-1, nn); dt=1.0)
+            nodes = VTKFile(joinpath(dir, "vtkFiles", "contact_nodes_1.vtu"))
+            @test size(get_points(nodes), 2) == 0
+            @test !occursin("joined", read(joinpath(dir, "vtkFiles", "contact_nodes_1.vtu"), String))   # the view script tolerates this
+            @test isempty(get_cells(VTKFile(joinpath(dir, "vtkFiles", "contact_1.vtu"))).types)
+        end
+    end
 end

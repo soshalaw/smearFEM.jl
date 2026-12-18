@@ -10,6 +10,8 @@ import math
 import os
 import sys
 
+import numpy as np
+
 from paraview import servermanager as sm
 from paraview.simple import *
 from vtk.numpy_interface import dataset_adapter as dsa
@@ -112,7 +114,8 @@ for n, t in enumerate(frames, start=1):
     d = dsa.WrapDataObject(sm.Fetch(src))
     nodes.UpdatePipeline(t)
     nd = dsa.WrapDataObject(sm.Fetch(nodes))
-    joined_now = nd.PointData["joined"]
+    # a step without contact nodes has no `joined` field (WriteVTK cannot write an empty array)
+    joined_now = nd.PointData["joined"] if "joined" in nd.PointData.keys() else np.zeros(0)
     title.Text = "t = %.1f s   contact %d nodes (%d joined), %d faces" % (
         float(d.FieldData["t_s"][0]), len(joined_now), int(joined_now.sum()), d.GetNumberOfCells())
     for view in (top, above):

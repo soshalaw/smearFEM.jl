@@ -72,7 +72,7 @@ function write_contact_series(dir::String, mdl::Stokes, pos3D, join_steps::Vecto
             cells = [MeshCell(_VTK_FACE_CELLS[size(faces, 1)], [index[k] for k in faces[:, f]])
                      for f in axes(faces, 2)]
             vtk_grid(joinpath(vtk_dir, "contact_$i"), X[:, used], cells) do vtk
-                # WriteVTK sizes a field by its point count: a step without faces gets the file only.
+                # WriteVTK cannot write an empty array: a step without faces gets the file only, no `joined`.
                 isempty(used) || (vtk["joined", VTKCellData()] = [Int(any(>(0), join_steps[faces[:, f]]))
                                                                   for f in axes(faces, 2)])
                 vtk["t_s", VTKFieldData()] = (i - 1) * dt
