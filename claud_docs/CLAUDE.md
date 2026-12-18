@@ -20,9 +20,34 @@ This repo is pure Julia — every convention below is Julia-specific. The siblin
 share one `config.toml` (`../config.toml`) and mirror each other's path-resolution scheme
 (`src/config.jl` here, `src/config.py` there) — check both sides if you touch config resolution.
 
+## Current state: the integrated line (2026-12-18) — branch `features/integration`
+
+One line now holds everything the per-branch sections below describe (they stay as history; where one says "branch X
+only", "not merged" or "not built", this section wins):
+- **Merged:** `features/level_set_contact` (probe, contact update, force-controlled shear), `occlusion-fill` (volume fill,
+  sliver flips, `NormalSearchCost`, up to its f5cfd99 tip), and `probe_node_release`. `simulate_probe` has the contact
+  node release in the code, **off by default** (`release=false`, bit-identical); `simulate_probe` also refuses a mesh
+  whose topology a fill changed (`_assert_topology_unchanged`, squeeze_system.jl). step-cost is not merged (own plan).
+- **Contact output, one writer:** `src/io/contact_output.jl` (`contact_join_steps`, `contact_surface`,
+  `write_contact_series`: `contact.pvd` faces + `contact_nodes.pvd` points, one entry per step, same count as
+  `contact_count.csv`; a step without contact has no `joined` field). Face and edge tables live in
+  `src/fem/meshes/mesh_faces.jl` (`_TET_FACES` is gone).
+- **Experiments:** `experiments/stokes/paper1_cases.jl` (`PAPER1`, `PAPER1_SLIP`, `f_ext` lookup),
+  `probe_runs.jl` (`run_until_fold`, `write_probe_run`, `contact_gif`, `contact_surface_gif`), `probe_meshes.jl`
+  (`setup`, `SLIP`, `with_slip`: runs with a slip and puts `DEFAULT_SLIP` back). Outputs go to
+  `resolve_data_path("experiments/sim_data/probe_sizes")` and `.../probe_stress` (not `/home/user/...`).
+- **ParaView views:** `contact_surface_view.py` (pvbatch; shows `probe.pvd`), `probe_view.py`, `probe_render.py` (red
+  points from `contact_nodes.pvd`; run it with `/opt/ParaView/bin/pvpython`, the pip vtk 9.1 cannot read some files).
+- **`move_to_trash(path)`** (src/io/io.jl): scripts never `rm` a case folder; it is moved into a `to_delete` **on the
+  same disk** (`~/to_delete/<rel. to ~>`, or `<mount root>/to_delete/<rel. to root>` for the SSD behind `SMEAR-DataFiles`),
+  always a rename, never a copy; it throws rather than cross disks.
+- **Known test failures** (`Pkg.test()` on this tree: 103997 pass, 9 fail, 1 error): Aqua stale deps (1); `fit_model_3d`
+  on φ_s fields, 4 with the gated cost and 4 with `NormalSearchCost`; the immersed-sphere drag error at probe_test.jl
+  (a probe solve that does not converge on this machine; the unmerged line fails it too).
+
 ## Force-controlled shear (2026-12-14) — branch `features/force_controlled_shear`
 
-From `features/volume_update` (no occlusion-fill code). `cParam` may be 3 × n_steps (rows n, x, y) with
+From `features/volume_update` (merged into `features/integration`). `cParam` may be 3 × n_steps (rows n, x, y) with
 `control` a string or one entry per direction ("force"/"velocity", mixed allowed); `def_problem(...; β_top)`
 sets the top slip separately (empty = β). A vector `cParam` is the old model exactly (plate held
 tangentially; bit-identical outputs). `simulate` returns a 10th output `plate` (3 × n_steps) and, with
@@ -93,17 +118,17 @@ Probe tests 328/339 here: the 11 immersed-sphere failures are pre-existing on th
 spheres R 50/25/12.5, ellipsoids 30x15x15, 20x20x10, 15x15x30 and an R 25 sphere 10 mm off-axis (Gmsh Tet nz 6, η = β =
 100, z force −9518.61, x/y velocity 0, up to 20 s / 15 mm) and writes CSVs, ParaView series (+ `probe.pvd`, `contact.pvd`)
 and `probe.gif`; `probe_render.py` (pip vtk, offscreen: needs libosmesa6) renders `paraview_view.gif`/`paraview_end.png`;
-`probe_view.py` is the pvpython view (not run: no ParaView here). Output `/home/user/probe_size_runs/Tet2_nz6/` (README).
+`probe_view.py` is the pvpython view. Output `resolve_data_path("experiments/sim_data/probe_sizes")` (was `/home/user/probe_size_runs/`).
 All 8 run without a fold or node inversion; volume change ≤ 3.1e-4. Force control + level set checked against whole-run
 FD (3 cases, ≤ 7e-7). `write_stokes_scene` wrote every velocity_i.vtu on step 1's geometry until 6dddea6.
 **Probe stress test (2026-12-18):** `experiments/stokes/probe_stress.jl` (+ `probe_meshes.jl`: play-dough blobs and an
 observed cylinder from analytic fields, free surface = contact pool via IEN_sides with no IEN_top; `indent_free!`
 compresses columns under the probe) runs 7 meshes × 4 probes × 4 force directions (all force control) and paper 1's
 slips on probe × table. 220/220 runs finish 10 s, force to 5e-12; FD ≤ 5e-7 (X). Limits: no release (low β_c sideways
-on a dome drags material, volume −2.4 %), face-quantized slip on coarse Hex. Results `/home/user/probe_stress/` (README).
-Release of contact nodes: not built, on purpose (owner, 2026-12-17: a later, separate branch; scenarios are designed
+on a dome drags material, volume −2.4 %), face-quantized slip on coarse Hex. Results `resolve_data_path("experiments/sim_data/probe_stress")` (was `/home/user/probe_stress/`).
+Release of contact nodes: built later on `features/probe_node_release`, merged, off by default (owner, 2026-12-17: a separate branch; scenarios are designed
 so it does not matter, i.e. no retraction). Raw λ_k is not a valid release test on Tet10 faces: memory.md 2026-12-17.
-**Node release (2026-12-17), branch `features/probe_node_release` only** (from `features/level_set_contact`; owner: not
+**Node release (2026-12-17), branch `features/probe_node_release`, merged into `features/integration`, off by default** (from `features/level_set_contact`; owner: not
 the focus, scenarios are designed so it does not matter, i.e. no retraction): `simulate_probe(...; release=true,
 release_tol=0.05)` (default off = bilateral, bit-identical). After each step, active nodes whose RECOVERED contact
 pressure (p_h on the pool faces touching the contact, ∫p_h N_k = λ_k, λ = 0 at inactive nodes, exact face mass:
@@ -279,7 +304,7 @@ index n (not the paper's within-window j; windows, fixed or sliding, are maps fr
   Socket testset Unix only. `test/perception_link_test.jl` is NOT in `runtests.jl` (never was, on any
   branch; reviewer, 2026-11-01): `Pkg.test()` does not run it, run it directly (50 checks).
 
-## Volume fill for occlusions (2026-12-01) — branch `occlusion-fill`, not merged
+## Volume fill for occlusions (2026-12-01) — branch `occlusion-fill`, merged into `features/integration` (2026-12-18)
 
 The volume update in the owner's four steps (spec `claud_docs/specs/2026-12-01-occlusion-fill-design.md`, approved):
 `volume_update!(mdl, field; gate, match, nodes, probe, contact, partial_patch=10.0, interior=:elastic,
