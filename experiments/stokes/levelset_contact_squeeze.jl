@@ -65,8 +65,7 @@ The top plate as a `FlatProbe` whose contact set is picked from the level set at
 each step (`contact_update`) or kept. Writes `write_probe_run`'s files (CSVs with the time in the first column:
 probe position, travel, force, contact count, node inversions, volume, projection; the ParaView series), plus
 `h`, the node/surface/velocity/pressure histories under `sim_data` and the start set beside the top-face nodes. A
-complete run
-in `dir` is kept unless `force`.
+complete run in `dir` is kept unless `force`.
 """
 function run_levelset(model, scene, dir; contact_update=true, force=false)
     steps = _steps(scene)
