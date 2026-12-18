@@ -4068,3 +4068,19 @@ Profiled a 12-step plant pinch (cube elem 3 / Δ 0.5, ~60k unknowns, nnz 5.2M, 4
   factorization would not pay: a solve is ~63 ms and a step makes 7 refined solves (main + 3N unit responses).
 Tests: probe_fingers 38 + 8 + 57 (far-node skip, reuse_analysis), probe 342, probe_stress 354, squeeze_system 263,
 gripper_letters 62, all exit 0.
+
+## 2026-12-18 (evening) — X MAS finished
+
+- Owner: "What would make it finish quickly?" → "Yes": M, A, S restarted as three parallel processes with K = 6 and
+  one remesh per candidate (`xmas.jl out L 6 1 10`); X kept from the first run (K 12, max 4 remeshes).
+- Results (combined raster): X 7 pinches 0.596 → 0.799, M 3 → 0.824, A 9 → 0.859, S 3 → 0.800. Output
+  `/home/user/gripper_letters/` (README overview, xmas.png, xmas.gif, per-letter folders with topview/paraview GIFs,
+  plan.csv, ParaView series).
+- The first combined run died silently at 13:21 in Gmsh meshing (no error; container restart suspected). A first
+  parallel A process stopped logging and ignored SIGTERM (kill -9). The second A looked silent too, but a SIGUSR1
+  stack dump (`kill -USR1 <pid>` prints a trace + 1 s profile to stderr) showed it inside the plant pinch: the start of
+  its log had been overwritten, it was not hung.
+- Owner: GIFs must not cycle, they stop on the final state: `gif(...; loop=-1)`, Pillow saves without `loop`
+  (clear `frame.info`, else the NETSCAPE loop block is copied back); `gif_once.py` fixes existing files.
+- Prediction quality: A's plant IoU follows the coarse planner's prediction to within 0.007 on every pinch
+  (plan.csv iou_pred vs iou_plant).

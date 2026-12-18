@@ -145,6 +145,10 @@ candidate's multiplier row as if active (`_analysis_values`), redone on a pertur
 (≤ 5e-14 mm). `analyses` in the result counts them. 8-step pinch: planner mesh 10.2 → 5.4 s, plant 28.7 → 21.7 s.
 What is left per step on the plant (60k unknowns, nnz 5.2M) is Pardiso's numeric factorization, ~0.65 s on this 4-core
 2.1 GHz Xeon (~53 % of a pinch): a 2 ms real-time step is not reachable with a direct solve at this size.
+**Results (2026-12-18):** X 7 pinches IoU 0.596 → 0.799 (K 12, first run), M 3 → 0.824, A 9 → 0.859, S 3 → 0.800 (K 6,
+one remesh per candidate, `xmas.jl out L 6 1 10`, one process per letter in parallel, ~15 min for M/S). Combined figure:
+`xmas_combine.jl <out> <X> <M> <A> <S>` (reads each run's VTU series through `shadow_tris.py`). Every GIF plays once and
+stops on the last frame (owner): Plots `gif(...; loop=-1)`, Pillow without `loop`; `gif_once.py` rewrites old ones.
 
 ## Two documentation layers (user, 2026-10-14)
 
