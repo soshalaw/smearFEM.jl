@@ -33,8 +33,8 @@ end
 # Stokes meshes on one Tet2 mesh of the field: P2 velocity/geometry, P1 pressure on its corners. The free
 # surface is the contact pool (`IEN_sides`, no top faces); the table nodes are moved onto z = 0 exactly (the
 # BCs test z == 0).
-function field_stokes(phi, grid, tz; elem_size, η)
-    m = mesh_from_field(phi, grid; table_z=tz, elem_size, basis_order=2)
+function field_stokes(phi, grid, tz; elem_size, η, mesh_kw...)
+    m = mesh_from_field(phi, grid; table_z=tz, elem_size, basis_order=2, mesh_kw...)
     X = copy(m.NodeList)
     X[3, :] .-= tz
     X[3, m.bottom_nodes] .= 0.0

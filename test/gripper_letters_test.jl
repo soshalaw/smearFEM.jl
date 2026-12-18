@@ -53,7 +53,7 @@ include(joinpath(@__DIR__, "..", "experiments", "stokes", "gripper", "outline.jl
         @test q.xB[2] ≈ 20 + 2.5 atol=0.6
 
         r = run_pinch(m, g, PinchAction(0, 0, 2), [0.0, 0.0])
-        @test r.d_done == 2
+        @test r.d_done ≈ 2 atol=1e-9
         @test !r.res.folded
         @test r.res.probe_position[:, 1, end] - r.xA ≈ [2.0, 0.0, 0.0]
         @test r.res.probe_position[:, 2, end] - r.xB ≈ [-2.0, 0.0, 0.0]
@@ -66,7 +66,7 @@ include(joinpath(@__DIR__, "..", "experiments", "stokes", "gripper", "outline.jl
         mc = cube_model(elem_size=5.0, Δ=1.0)
         rc = run_pinch(mc, g, PinchAction(θb, dot([20.0, 0.0], [-sind(θb), cosd(θb)]), 2), [0.0, 0.0];
                        stop_quality=0.15)
-        @test rc.d_done == 2 && !rc.res.stopped && !rc.res.folded
+        @test isapprox(rc.d_done, 2; atol=1e-9) && !rc.res.stopped && !rc.res.folded && rc.remeshes == 0
         # Gmsh (API path) gives another cube mesh on each call; most show node-only inversions here
         sum(rc.res.node_inversions) > 0 ||
             @warn "no node-only inversion on this cube mesh: the check above is vacuous"
@@ -74,5 +74,39 @@ include(joinpath(@__DIR__, "..", "experiments", "stokes", "gripper", "outline.jl
         commit_shape!(m, r.res.pos3D[end])
         @test m.mesh_x.initial_state == r.res.pos3D[end] && m.mesh_u.NodeList == r.res.pos3D[end]
         @test place_fingers(m, g, PinchAction(0, 0, 4), [0.0, 0.0]).xA[1] > -(20 + 2.5) + 1.5   # in the notch
+    end
+
+    @testset "remeshing" begin
+        vol(m) = mesh_volume(m, smearFEM.StokesBasisCache(m))
+        m = cube_model(elem_size=5.0, Δ=1.0)
+        X = m.mesh_x.NodeList
+        r = body_raster(X)
+        m2 = remesh(m, X; elem_size=4.0, Δ=1.0)
+        @test vol(m2) ≈ vol(m) rtol=0.01                                 # the cube is already bevelled once
+        @test match_score(shadow(m2, m2.mesh_x.NodeList, r), shadow(m, X, r), r; search=0.0)[1] >= 0.98
+        @test all(m2.mesh_x.NodeList[3, :] .>= 0) && !isempty(m2.mesh_u.IEN_sides)
+
+        g = Gripper()
+        p = run_pinch(m, g, PinchAction(0, 0, 4), [0.0, 0.0])
+        Xp = p.res.pos3D[end]
+        commit_shape!(m, Xp)
+        rp = body_raster(Xp)
+        m3 = remesh(m, Xp; elem_size=4.0, Δ=1.0)
+        @test vol(m3) ≈ vol(m) rtol=0.01
+        @test match_score(shadow(m3, m3.mesh_x.NodeList, rp), shadow(m, Xp, rp), rp; search=0.0)[1] >= 0.97
+
+        # remeshing while deforming: a quality floor of 0.9 stops the run early and often
+        mA, mB = cube_model(elem_size=5.0, Δ=1.0), nothing
+        plain = run_pinch(mA, g, PinchAction(0, 0, 4), [0.0, 0.0])
+        mB = cube_model(elem_size=5.0, Δ=1.0)
+        q = run_pinch(mB, g, PinchAction(0, 0, 4), [0.0, 0.0]; stop_quality=0.9, elem_size=5.0, Δ=1.0)
+        @test q.remeshes >= 1
+        @test q.d_done ≈ 4 atol=1e-9
+        @test q.res.probe_position[:, 1, end] - q.xA ≈ [4.0, 0.0, 0.0] atol=1e-9
+        @test q.res.probe_position[:, 2, end] - q.xB ≈ [-4.0, 0.0, 0.0] atol=1e-6      # re-touch tolerance
+        Xe, Xq = plain.res.pos3D[end], q.res.pos3D[end]
+        re = body_raster(Xe)
+        @test match_score(shadow(q.model, Xq, re), shadow(mA, Xe, re), re; search=0.0)[1] >= 0.95
+        @test length(q.frames) == length(q.models) && q.models[end] === q.model
     end
 end

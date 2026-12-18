@@ -5,6 +5,7 @@
 using smearFEM
 using LinearAlgebra
 include(joinpath(@__DIR__, "..", "field_models.jl"))
+include(joinpath(@__DIR__, "remesh.jl"))
 
 """
     cube_model(; L=40.0, elem_size=3.0, η=100.0, Δ=0.5) -> Stokes
@@ -137,25 +138,97 @@ function _check_top(X, g::Gripper)
     return nothing
 end
 
-"""
-    run_pinch(mdl, g::Gripper, a::PinchAction, centre; on_fold=:stop, stop_quality=0.0, dt=0.5)
-        -> Union{Nothing, NamedTuple}
+# The remeshed surface sits up to a fraction of a voxel off the fingers; candidate nodes inside a finger go to
+# its closest point (as the contact update moves them every step), so the closing loses nothing at a remesh.
+# Returns the largest move.
+function _snap_to_fingers!(model::Stokes, nodes, probe, xs)
+    X = copy(model.mesh_x.initial_state)
+    moved = 0.0
+    for k in nodes, x in xs
+        y = X[:, k] .- x
+        probe_level_set(probe, y) < 0 || continue
+        q = smearFEM._closest_point(probe, y)[1] .+ x
+        moved = max(moved, norm(q .- X[:, k]))
+        X[:, k] = q
+    end
+    moved > 0 && commit_shape!(model, X)
+    return moved
+end
 
-Place the fingers (`place_fingers`) and close each by d at `g.step` mm per step (velocities ±step/dt along e)
-with `simulate_probes`. Returns `(; res, xA, xB, d_done, action)` (`res` the simulate_probes output, `d_done`
-the closing reached), or `nothing` when the fingers cannot be placed. The shape is not committed.
+# The finger near x moved along u (into the material) until it just touches the new surface: bisection on
+# s ∈ [−reach, reach] for the nearest node on the probe within tol.
+function _retouch(probe, X, nodes, x, u, reach, tol)
+    lo, hi = -reach, reach
+    _gap(probe, X, nodes, x .+ lo .* u) > 0 && _gap(probe, X, nodes, x .+ hi .* u) < 0 ||
+        throw(ErrorException("the remeshed surface is more than $reach mm from the finger"))
+    for _ in 1:200
+        t = (lo + hi) / 2
+        f = _gap(probe, X, nodes, x .+ t .* u)
+        0 <= f <= tol && return x .+ t .* u
+        f > 0 ? (lo = t) : (hi = t)
+    end
+    throw(ErrorException("finger re-placement did not converge"))
+end
+
+"""
+    run_pinch(mdl, g::Gripper, a::PinchAction, centre; on_fold=:stop, stop_quality=0.0, dt=0.5, elem_size=3.0,
+              Δ=0.5, max_remesh=20) -> Union{Nothing, NamedTuple}
+
+Place the fingers (`place_fingers`) and close each by d at about `g.step` mm per step with `simulate_probes`,
+remeshing while deforming: when a step folds an element (`on_fold = :stop`) or an element at the contact falls
+below the mean ratio `stop_quality`, the reached shape is remeshed (`remesh`, `elem_size`, Δ), each finger is
+moved along its axis to just touch the new surface, and the closing goes on to the same end positions. Returns
+`(; res, xA, xB, d_done, action, model, remeshes, frames, models, segments)`: `res` the last segment's
+simulate_probes output, xA / xB the fingers' start positions, `d_done` the closing reached, `model` the final
+model (`mdl` itself when there was no remesh), `frames` every shape from the start with `models` the model
+each is on, `segments` the (model, simulate_probes output) of every run. `nothing` when the fingers cannot be
+placed. The shape is not committed; `mdl` is committed to the shape at each remesh.
 """
 function run_pinch(mdl::Stokes, g::Gripper, a::PinchAction, centre::AbstractVector; on_fold::Symbol=:stop,
-                   stop_quality::Real=0.0, dt::Real=0.5)
+                   stop_quality::Real=0.0, dt::Real=0.5, elem_size=3.0, Δ=0.5, max_remesh::Int=20)
     _check_top(mdl.mesh_x.initial_state, g)
     p = place_fingers(mdl, g, a, centre)
     p === nothing && return nothing
-    n = round(Int, p.d / g.step)
-    e = _closing(a.θ) .* (g.step / dt)
-    scene = pinch_scene(mdl, n; β_b=g.β_b, β_c=g.β_c, dt)
+    e = _closing(a.θ)
     probe = finger_probe(g, a.θ)
-    res = simulate_probes(mdl, scene, [probe, probe], [p.xA, p.xB]; probe_velocity=[repeat(e, 1, n),
-                          repeat(-e, 1, n)], on_fold, stop_quality)
-    _check_top(res.pos3D[end], g)
-    return (; res, xA=p.xA, xB=p.xB, d_done=res.steps_done * g.step, action=PinchAction(a.θ, a.s, p.d))
+    tol = 0.5 * smearFEM._CONTACT_TOL * smearFEM._probe_size(probe)
+    model, xA, xB = mdl, copy(p.xA), copy(p.xB)
+    frames, models = Matrix{Float64}[copy(mdl.mesh_x.initial_state)], Stokes[mdl]
+    segments = Tuple{Stokes, NamedTuple}[]
+    remeshes = 0
+    res = nothing
+    while true
+        left = p.d - dot(xA .- p.xA, e)
+        n = max(1, round(Int, left / g.step))
+        v = left / (n * dt)
+        scene = pinch_scene(model, n; β_b=g.β_b, β_c=g.β_c, dt)
+        uA, uB = repeat(v .* e, 1, n), repeat(-v .* e, 1, n)
+        res = simulate_probes(model, scene, [probe, probe], [xA, xB]; probe_velocity=[uA, uB], on_fold,
+                              stop_quality)
+        push!(segments, (model, res))
+        append!(frames, res.pos3D[2:end])
+        append!(models, fill(model, length(res.pos3D) - 1))
+        xA, xB = res.probe_position[:, 1, end], res.probe_position[:, 2, end]
+        _check_top(res.pos3D[end], g)
+        res.steps_done == n && break
+        remeshes += 1
+        remeshes > max_remesh && throw(ErrorException("more than $max_remesh remeshes in one pinch"))
+        Xr = res.pos3D[end]
+        commit_shape!(model, Xr)
+        model = remesh(model, Xr; elem_size, Δ)
+        nodes = _candidates(model, g)
+        snap = _snap_to_fingers!(model, nodes, probe, [xA, xB])
+        X = model.mesh_x.initial_state
+        reached = dot(xA .- p.xA, e)
+        xA2 = _retouch(probe, X, nodes, xA, e, 2Δ + g.step, tol)
+        xB2 = _retouch(probe, X, nodes, xB, -e, 2Δ + g.step, tol)
+        sA, sB = dot(xA2 .- xA, e), dot(xB2 .- xB, -e)
+        xA, xB = xA2, xB2
+        @info "pinch θ $(round(a.θ, digits=2))°: remesh $remeshes at $(round(reached, digits=3)) mm " *
+              "($(res.folded ? "fold" : "quality")), $(model.mesh_u.nNodes) nodes, " *
+              "nodes snapped ≤ $(round(snap, digits=3)) mm, fingers moved $(round(sA, digits=3)) / " *
+              "$(round(sB, digits=3)) mm"
+    end
+    return (; res, xA=p.xA, xB=p.xB, d_done=dot(xA .- p.xA, e), action=PinchAction(a.θ, a.s, p.d), model,
+            remeshes, frames, models, segments)
 end
