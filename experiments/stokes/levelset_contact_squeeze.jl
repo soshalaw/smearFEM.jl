@@ -321,7 +321,7 @@ end
     contact_vtks(; shape=:Tet, nz=6, sim_time=60.0)
 
 `write_contact_series` on each growing-set run's node positions (the series is rewritten with one entry
-per `node_points` file) and `contact_surface_gif` (into `comparison_update/contact_surface.gif`), for every
+per step: the last `node_points` file is the geometry after the final step, as in `write_probe_run`) and `contact_surface_gif` (into `comparison_update/contact_surface.gif`), for every
 run of `main`'s cases.
 """
 function contact_vtks(; shape=:Tet, nz=6, sim_time=60.0)
@@ -331,7 +331,7 @@ function contact_vtks(; shape=:Tet, nz=6, sim_time=60.0)
         isdir(run) || continue
         model, scene, _ = case_from_plate(joinpath(proot, c); shape, nz)
         r = _read_run(model, run)
-        @info "contact.pvd of $c: " * write_contact_series(joinpath(run, "data"), model, r.pos3D, r.join_steps;
+        @info "contact.pvd of $c: " * write_contact_series(joinpath(run, "data"), model, r.pos3D[1:end-1], r.join_steps;
                                                             dt=scene.t_steps)
         @info "Contact surface GIF: " * contact_surface_gif(run, joinpath(oroot, c, "comparison_update",
                                                                          "contact_surface.gif"))
