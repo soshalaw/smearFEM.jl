@@ -100,12 +100,13 @@ function _contact_pool(mdl::Stokes)
 end
 
 # Boundary nodes that can touch the probe: the nodes of the pool and the side nodes whose three
-# velocity components are all unknowns (this leaves out the table, u_z = 0). With `table`, also the
-# table's rim: pool / side nodes on the table whose x and y velocities are unknowns (a probe that
-# reaches below the table plane sweeps over them; their contact row only has n_x, n_y).
+# velocity components are all unknowns (this leaves out the table, u_z = 0). With `table`, also every
+# table node whose x and y velocities are unknowns, the rim and the rows inside it (a probe that reaches
+# below the table plane sweeps over them; their contact row only has n_x, n_y).
 function _contact_candidates(mdl::Stokes, node_dofs::Matrix{Int}; table::Bool=false)
     pool, _ = _contact_pool(mdl)
     nodes = union(vec(pool), mdl.mesh_u.side_nodes)
+    table && (nodes = union(nodes, vec(mdl.mesh_u.IEN_bottom)))
     on_table = table ? Set(vec(mdl.mesh_u.IEN_bottom)) : Set{Int}()
     ok(k) = all(!=(0), view(node_dofs, :, k)) ||
             (k in on_table && node_dofs[1, k] != 0 && node_dofs[2, k] != 0)
@@ -833,7 +834,8 @@ the closest point on its own probe; a node inside two probes is an error. Viscos
   probe must touch at least one candidate node at the start (within the contact tolerance) and no node may
   start inside.
 - `probe_velocity`: One 3 × n_steps matrix per probe.
-- `table_contact::Bool=true`: The table's rim nodes (z fixed, x, y free) can touch a probe.
+- `table_contact::Bool=true`: Table nodes (z fixed, x, y free), the rim and the rows inside it, can touch
+  a probe.
 - `on_fold::Symbol=:error`: `:stop` ends the run before the step in which an element folds (det J changes sign
   at a quadrature point) and returns what it has, `folded = true`.
 - `stop_quality::Real=0.0`: When > 0, the run ends after the first step in which the mean ratio

@@ -56,6 +56,13 @@ end
     @test size(sys.ESE) == (6, 6)
     @test size(sys.Z, 2) == 6
     @test all(==(0), sys.owner)
+    # with table contact every table node that slides (x, y free) is a candidate, not only the rim: a finger
+    # reaching below the table overruns the first row of table nodes once it closes more than one element
+    tab = PR._contact_candidates(model, node_dofs; table=true)
+    sliding = [k for k in unique(vec(model.mesh_u.IEN_bottom)) if node_dofs[1, k] != 0 && node_dofs[2, k] != 0]
+    @test !isempty(setdiff(sliding, cands))
+    @test issubset(sliding, tab) && issubset(cands, tab)
+    @test sort(tab) == sort(union(cands, sliding))
 end
 
 # Two fingers touching the box's x faces, closing at 1 mm/s along x.
