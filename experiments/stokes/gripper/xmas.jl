@@ -37,7 +37,8 @@ function _readme(out, results, settings, g)
       step (velocity control), keeping a gap of at least $(g.min_gap) mm.
     - A pinch = (θ, s, d): closing direction θ in the xy plane, offset s of the pinch line from the body's
       centroid, closing d per finger.
-    - Planner: candidates θ ∈ 0:22.5:157.5°, s on a 4 mm grid, d ∈ {2, 4, 6} mm; a kinematic pre-score ranks
+    - Planner: candidates θ ∈ 0:22.5:157.5°, s on a $(get(settings.cand, :s_step, 4.0)) mm grid,
+      d ∈ $(get(settings.cand, :ds, (2.0, 4.0, 6.0))) mm; a kinematic pre-score ranks
       them, the best K = $(settings.K) run on a coarse model (elem $(settings.planner_elem) mm, field Δ
       $(settings.planner_Δ) mm, at most $(settings.eval_remesh) remeshes each) and the best predicted IoU
       with the letter is executed on the plant (elem $(settings.plant_elem) mm, field Δ
@@ -87,16 +88,16 @@ end
 
 function main(; out="/home/user/gripper_letters", letters=(:X, :M, :A, :S), plant_elem=3.0, plant_Δ=0.5,
               planner_elem=4.0, planner_Δ=1.0, K=12, max_pinches=10, min_gain=0.005, g=Gripper(),
-              eval_remesh=4)
+              eval_remesh=4, cand=(;))
     mkpath(out)
-    settings = (; plant_elem, plant_Δ, planner_elem, planner_Δ, K, max_pinches, min_gain, eval_remesh)
+    settings = (; plant_elem, plant_Δ, planner_elem, planner_Δ, K, max_pinches, min_gain, eval_remesh, cand)
     results = Pair{Symbol, NamedTuple}[]
     histories = Dict{Symbol, Any}()
     for L in letters
         dir = joinpath(out, String(L))
         mkpath(dir)
         wall = @elapsed history, _ = sculpt(L; plant_elem, plant_Δ, planner_elem, planner_Δ, K, max_pinches,
-                                            min_gain, g, eval_remesh)
+                                            min_gain, g, eval_remesh, cand)
         histories[L] = history
         push!(results, L => (; history, wall))
         isempty(history) && (@warn "$L: no pinch executed"; continue)
@@ -114,10 +115,15 @@ end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     out = length(ARGS) >= 1 ? ARGS[1] : "/home/user/gripper_letters"
-    letters = length(ARGS) >= 2 ? Tuple(Symbol(string(c)) for c in ARGS[2]) : (:X, :M, :A, :S)
+    letters = length(ARGS) >= 2 ? Tuple(c == '-' ? :dash : Symbol(string(c)) for c in ARGS[2]) :
+              (:X, :M, :A, :S)
     # optional: K (candidates on the planner model), remeshes per candidate, pinches per letter
     K = length(ARGS) >= 3 ? parse(Int, ARGS[3]) : 12
     eval_remesh = length(ARGS) >= 4 ? parse(Int, ARGS[4]) : 4
     max_pinches = length(ARGS) >= 5 ? parse(Int, ARGS[5]) : 10
-    main(; out, letters, K, eval_remesh, max_pinches)
+    # optional: stop gain, offset step (mm), closings per finger (mm, comma-separated)
+    min_gain = length(ARGS) >= 6 ? parse(Float64, ARGS[6]) : 0.005
+    s_step = length(ARGS) >= 7 ? parse(Float64, ARGS[7]) : 4.0
+    ds = length(ARGS) >= 8 ? Tuple(parse.(Float64, split(ARGS[8], ','))) : (2.0, 4.0, 6.0)
+    main(; out, letters, K, eval_remesh, max_pinches, min_gain, cand=(; s_step, ds))
 end

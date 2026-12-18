@@ -77,6 +77,9 @@ const LETTERS = Dict(
            [(-6.0, -20.0), (6.0, -20.0), (6.0, -8.0), (-6.0, -8.0)]],
     :S => [[(6.0, 0.0), (20.0, 0.0), (20.0, 10.0), (6.0, 10.0)],
            [(-20.0, -10.0), (-6.0, -10.0), (-6.0, 0.0), (-20.0, 0.0)]],
+    # the hyphen of "X-MAS": a 40 × 16 bar (63 × 25 mm once scaled to the cube's 1600 mm²)
+    :dash => [[(-20.0, 8.0), (20.0, 8.0), (20.0, 20.0), (-20.0, 20.0)],
+              [(-20.0, -20.0), (20.0, -20.0), (20.0, -8.0), (-20.0, -8.0)]],
 )
 
 # Even-odd point-in-polygon test.
@@ -93,8 +96,8 @@ end
 """
     letter_mask(name, raster; shift=(0.0, 0.0), scale=1.0) -> BitMatrix
 
-The target letter `name` (`:X`, `:M`, `:A`, `:S`) on `raster`, scaled by `scale` about its centre and moved by
-`shift` (mm): the 40 mm square minus the letter's removal polygons in `LETTERS`.
+The target letter `name` (`:X`, `:M`, `:A`, `:S`, `:dash`) on `raster`, scaled by `scale` about its centre
+and moved by `shift` (mm): the 40 mm square minus the letter's removal polygons in `LETTERS`.
 """
 function letter_mask(name::Symbol, raster::Raster; shift=(0.0, 0.0), scale=1.0)
     polys = LETTERS[name]

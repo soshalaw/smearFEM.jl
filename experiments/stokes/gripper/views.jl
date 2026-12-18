@@ -154,7 +154,7 @@ shadows with their matched targets, X — gap — M A S) and `out/xmas.gif` (all
 together, one frame per pinch end).
 """
 function xmas_figure(out::AbstractString, histories)
-    letters = [L for L in (:X, :M, :A, :S) if haskey(histories, L)]
+    letters = [L for L in (:X, :dash, :M, :A, :S) if haskey(histories, L)]
     ends = Dict(L => letter_frames(histories[L]) for L in letters)
     r = common_raster([ends[L] for L in letters])
     pinch_ends(L) = begin
@@ -174,7 +174,7 @@ function xmas_figure(out::AbstractString, histories)
         ps = Any[]
         for L in letters
             push!(ps, panel(L, k))
-            L == :X && push!(ps, plot(framestyle=:none))
+            L == :X && :dash ∉ letters && push!(ps, plot(framestyle=:none))
         end
         return plot(ps...; layout=(1, length(ps)), size=(300 * length(ps), 340), xlabel="", ylabel="",
                     plot_title=k == typemax(Int) ? "X MAS" :

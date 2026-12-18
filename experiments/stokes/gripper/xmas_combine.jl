@@ -1,7 +1,8 @@
 # The combined "X MAS" picture from letters run separately (e.g. in parallel processes): each letter's saved
 # shapes are reduced to top-view triangles by shadow_tris.py, rasterised here on one common raster.
 #
-#   julia --project experiments/stokes/gripper/xmas_combine.jl <out> <X dir> <M dir> <A dir> <S dir>
+#   julia --project experiments/stokes/gripper/xmas_combine.jl <out> <X dir> [<dash dir>] <M dir> <A dir>
+#         <S dir>
 #
 # Each letter dir holds data/vtkFiles/geometry_k.vtu (written by xmas.jl); the letter is the dir's name.
 # Writes <out>/xmas.png (final shapes) and <out>/xmas.gif (start, then after each pinch).
@@ -51,29 +52,34 @@ function xmas_combine(out::AbstractString, dirs::AbstractVector{<:AbstractString
                ceil(Int, (maximum(xs) - minimum(xs) + 2margin) / h),
                ceil(Int, (maximum(ys) - minimum(ys) + 2margin) / h))
     npinch(L) = length(tris[L]) - 1
+    gapless = :dash in letters               # "X-MAS": the hyphen takes the space's place
+    word = gapless ? "X-MAS" : "X MAS"
     function panel(L, k)
         k = min(k, npinch(L))
         sh = shadow_from_triangles(tris[L][k + 1], r)
         target = _target_mask(L, sh, r)
-        return _top_panel(r, sh, target; title=@sprintf("%s  (%d pinches, IoU %.3f)", L, k, _iou(sh, target)))
+        name = L == :dash ? "-" : String(L)
+        title = @sprintf("%s  (%d pinches, IoU %.3f)", name, k, _iou(sh, target))
+        return _top_panel(r, sh, target; title)
     end
     function row(k, title)
         ps = Any[]
         for L in letters
             push!(ps, panel(L, k))
-            L == :X && push!(ps, plot(framestyle=:none))
+            L == :X && !gapless && push!(ps, plot(framestyle=:none))
         end
         w = fill(0.235, length(letters))
-        :X in letters && insert!(w, findfirst(==(:X), letters) + 1, 0.06)   # the word space
-        return plot(ps...; layout=grid(1, length(ps); widths=w ./ sum(w)), size=(round(Int, 1280 * sum(w)), 380),
+        :X in letters && !gapless && insert!(w, findfirst(==(:X), letters) + 1, 0.06)   # the word space
+        return plot(ps...; layout=grid(1, length(ps); widths=w ./ sum(w)),
+                    size=(round(Int, 1280 * sum(w)), 380),
                     plot_title=title, plot_titlevspan=0.08, top_margin=4Plots.mm)
     end
     mkpath(out)
     n = maximum(npinch, letters)
     png = joinpath(out, "xmas.png")
-    savefig(row(n, "X MAS"), png)
+    savefig(row(n, word), png)
     anim = @animate for k in [0:n; fill(n, 4)]
-        row(k, k == 0 ? "X MAS   start" : "X MAS   after pinch $k")
+        row(k, k == 0 ? "$word   start" : "$word   after pinch $k")
     end
     gifpath = joinpath(out, "xmas.gif")
     gif(anim, gifpath; fps=1, loop=-1)     # play once, stop on the final shape
