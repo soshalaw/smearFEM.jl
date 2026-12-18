@@ -62,6 +62,8 @@ mutable struct ProbeSystem
     node_dofs::Matrix{Int}                # (3, nNodes) unknown of each nodal velocity, 0 = eliminated
     β_c::Float64                          # probe slip S was last assembled with
     scratch::Vector{Tuple{Matrix{Float64},Array{Float64,3},Array{Float64,3}}}
+    nprobe::Int                           # probes N (G, Z have 3N columns, E'SE is 3N × 3N)
+    owner::Vector{Int}                    # (nc) probe each candidate is in contact with, 0 = none
 end
 
 # Velocity unknowns of the probe system: the scene's free components plus the top face's normal ones
@@ -122,7 +124,7 @@ function _probe_system(mdl::Stokes, scene::SqueezeFlow, faces::AbstractVector{In
 end
 
 function _probe_system(mdl::Stokes, scene::SqueezeFlow, cnodes::AbstractVector{Int},
-                       active::AbstractVector{Bool})
+                       active::AbstractVector{Bool}; nprobe::Int=1, owner::AbstractVector{Int}=Int.(active))
     IEN::Matrix{Int} = mdl.mesh_u.IEN
     ID::Matrix{Int} = mdl.mesh_u.ID
     IEN_bottom::Matrix{Int} = mdl.mesh_u.IEN_bottom
@@ -133,7 +135,10 @@ function _probe_system(mdl::Stokes, scene::SqueezeFlow, cnodes::AbstractVector{I
     nP = size(IEN_p, 1)
     pool, ntop = _contact_pool(mdl)
     nS = size(pool, 1)
-    length(cnodes) == length(active) || throw(DimensionMismatch("one active flag per candidate node"))
+    length(cnodes) == length(active) == length(owner) ||
+        throw(DimensionMismatch("one active flag and one owner per candidate node"))
+    all(k -> (owner[k] == 0) == !active[k] && 0 <= owner[k] <= nprobe, eachindex(owner)) ||
+        throw(ArgumentError("each active candidate needs an owner probe in 1:$nprobe, each inactive one none"))
     issorted(cnodes) && allunique(cnodes) || throw(ArgumentError("candidate nodes must be sorted and unique"))
 
     np = mdl.mesh_p.nNodes
@@ -210,9 +215,9 @@ function _probe_system(mdl::Stokes, scene::SqueezeFlow, cnodes::AbstractVector{I
                       btm_pos, pos_slip_btm, zeros(length(btm_pos)),
                       collect(cnodes), BitVector(active), local_of, pool, ntop, Int[], zeros(Int, nS, 0),
                       zeros(Int, 2, 0), zeros(Int, nS, nS, 0), zeros(Int, 9, 0), pos_λ, pos_λλ,
-                      Float64[], zeros(3, nc), zeros(n, 3), zeros(3, 3), zeros(n, 3),
+                      Float64[], zeros(3, nc), zeros(n, 3nprobe), zeros(3nprobe, 3nprobe), zeros(n, 3nprobe),
                       zeros(nUd^2, ne), zeros(nP * nUd, ne), nothing, nf, np, nc, node_dofs, 0.0,
-                      Tuple{Matrix{Float64},Array{Float64,3},Array{Float64,3}}[])
+                      Tuple{Matrix{Float64},Array{Float64,3},Array{Float64,3}}[], nprobe, Vector{Int}(owner))
     return _set_contact_faces!(sys)
 end
 
@@ -221,7 +226,10 @@ end
 function _set_contact_faces!(sys::ProbeSystem)
     lo, pool = sys.local_of, sys.pool
     nS = size(pool, 1)
-    sys.faces = [f for f in axes(pool, 2) if all(k -> lo[k] != 0 && sys.active[lo[k]], view(pool, :, f))]
+    # every node in contact, and with the same probe (slip acts relative to that probe)
+    on(f) = all(k -> lo[k] != 0 && sys.active[lo[k]], view(pool, :, f)) &&
+            all(k -> sys.owner[lo[k]] == sys.owner[lo[pool[1, f]]], view(pool, :, f))
+    sys.faces = [f for f in axes(pool, 2) if on(f)]
     sys.cfaces = pool[:, sys.faces]
     pair_index = Dict{Tuple{Int,Int},Int}()
     sys.pair_of = zeros(Int, nS, nS, length(sys.faces))
@@ -281,6 +289,16 @@ reference point at `x_p`, viscosity `η`, table slip `β_b` and probe slip `β_c
 function _assemble_probe_system!(sys::ProbeSystem, mdl::Stokes, cache::StokesBasisCache,
                                  probe::AbstractProbe,
                                  x_p::AbstractVector, η::Real, β_b::Real, β_c::Real)
+    return _assemble_probe_system!(sys, mdl, cache, [probe], [x_p], η, β_b, β_c)
+end
+
+# N probes: each active candidate's normal comes from its owner probe; the slip and multiplier right-hand sides of
+# probe o fill G's columns 3(o-1)+1 : 3o and E'SE's block (o, o).
+function _assemble_probe_system!(sys::ProbeSystem, mdl::Stokes, cache::StokesBasisCache,
+                                 probes::AbstractVector{<:AbstractProbe},
+                                 x_ps::AbstractVector, η::Real, β_b::Real, β_c::Real)
+    length(probes) == length(x_ps) == sys.nprobe ||
+        throw(DimensionMismatch("$(sys.nprobe) probes in the system, got $(length(probes)) and $(length(x_ps))"))
     _volume_matrices!(sys, mdl, cache)
     _gather_all!(sys, η)
     nzval = sys.K.nzval
@@ -296,7 +314,8 @@ function _assemble_probe_system!(sys::ProbeSystem, mdl::Stokes, cache::StokesBas
     _contact_face_mass!(sys.m, sys.pair_of, sys.cfaces, X, N_s_gp, ΔN_s_gp, wpoints)
     for (k, node) in enumerate(sys.cnodes)
         if sys.active[k]
-            sys.normals[:, k] = probe_normal(probe, view(X, :, node) .- x_p)
+            o = sys.owner[k]
+            sys.normals[:, k] = probe_normal(probes[o], view(X, :, node) .- x_ps[o])
         else
             sys.normals[:, k] .= 0.0
         end
@@ -307,15 +326,16 @@ function _assemble_probe_system!(sys::ProbeSystem, mdl::Stokes, cache::StokesBas
     for q in axes(sys.pairs, 2)
         S_ab = _slip_block(sys, q, β_c)
         node_a = sys.cnodes[sys.pairs[1, q]]
+        cols = 3(sys.owner[sys.pairs[1, q]] - 1) .+ (1:3)
         for j in 1:3, i in 1:3
             p = sys.pos_S[(j-1)*3 + i, q]
             p != 0 && (nzval[p] += S_ab[i, j])
         end
         for i in 1:3
             r = sys.node_dofs[i, node_a]
-            r != 0 && (@views G[r, :] .+= S_ab[i, :])     # (S E)_a = Σ_b S_ab
+            r != 0 && (@views G[r, cols] .+= S_ab[i, :])     # (S E)_a = Σ_b S_ab
         end
-        ESE .+= S_ab
+        @views ESE[cols, cols] .+= S_ab
     end
     iλ0 = sys.nf + sys.np
     for k in 1:sys.nc
@@ -323,7 +343,7 @@ function _assemble_probe_system!(sys::ProbeSystem, mdl::Stokes, cache::StokesBas
             v = -sys.normals[i, k]                        # 0 for an inactive candidate
             sys.pos_λ[i, k, 1] != 0 && (nzval[sys.pos_λ[i, k, 1]] = v)
             sys.pos_λ[i, k, 2] != 0 && (nzval[sys.pos_λ[i, k, 2]] = v)
-            G[iλ0 + k, i] = v                             # Bc E e_i = -n_k·e_i
+            G[iλ0 + k, 3(max(sys.owner[k], 1) - 1) + i] = v   # Bc E e_i = -n_k·e_i
         end
         nzval[sys.pos_λλ[k]] = sys.active[k] ? 0.0 : 1.0  # inactive: λ_k = 0, decoupled
     end
@@ -335,7 +355,7 @@ end
 function _probe_unit_responses!(sys::ProbeSystem; tol::Real=1e-12, max_rounds::Int=5)
     sys.lu === nothing && (sys.lu = _sparse_lu(sys.K))
     _factorize!(sys.lu, sys.K)
-    for k in 1:3
+    for k in axes(sys.G, 2)
         _probe_solve!(view(sys.Z, :, k), sys, view(sys.G, :, k); tol=tol, max_rounds=max_rounds)
     end
     return sys.ESE - sys.G' * sys.Z
@@ -351,12 +371,15 @@ function _probe_nodal_velocity(sys::ProbeSystem, z::AbstractVector{Float64})
     return v
 end
 
-# Forces of the probe on the contact nodes, f_k = λ_k n_k - Σ_b S_kb (v_b - u_p) (3 × nc).
-function _probe_nodal_forces(sys::ProbeSystem, v::Matrix{Float64}, λ::AbstractVector, u_p::AbstractVector)
+# Forces of the probe on the contact nodes, f_k = λ_k n_k - Σ_b S_kb (v_b - u_p) (3 × nc); with N probes
+# (u_ps 3 × N) each node's own probe's velocity.
+_probe_nodal_forces(sys::ProbeSystem, v::Matrix{Float64}, λ::AbstractVector, u_p::AbstractVector) =
+    _probe_nodal_forces(sys, v, λ, reshape(u_p, 3, 1))
+function _probe_nodal_forces(sys::ProbeSystem, v::Matrix{Float64}, λ::AbstractVector, u_ps::AbstractMatrix)
     f = sys.normals .* λ'
     for q in axes(sys.pairs, 2)
         a, b = sys.pairs[1, q], sys.pairs[2, q]
-        @views f[:, a] .-= _slip_block(sys, q, sys.β_c) * (v[:, sys.cnodes[b]] .- u_p)
+        @views f[:, a] .-= _slip_block(sys, q, sys.β_c) * (v[:, sys.cnodes[b]] .- u_ps[:, sys.owner[a]])
     end
     return f
 end
@@ -392,6 +415,7 @@ function _update_contact!(sys::ProbeSystem, X::Matrix{Float64}, probe::AbstractP
     for (k, node) in enumerate(sys.cnodes)
         if !sys.active[k] && _probe_distance(probe, X, node, x_p) < -tolL
             sys.active[k] = true
+            sys.owner[k] = 1
             grew = true
         end
     end
@@ -412,6 +436,40 @@ function _update_contact!(sys::ProbeSystem, X::Matrix{Float64}, probe::AbstractP
         for j in eachindex(dX)
             @views dX[j][:, node] = dxp[:, j] .+ J * (dX[j][:, node] .- dxp[:, j])
         end
+    end
+    grew && (_set_contact_faces!(sys); _reanalyse!(sys.lu))
+    return grew, move
+end
+
+# The contact update with N probes (no sensitivities): a candidate inside exactly one probe joins it, inside two is
+# an error; every node in contact goes to the closest point on its own probe.
+function _update_contact!(sys::ProbeSystem, X::Matrix{Float64}, probes::AbstractVector{<:AbstractProbe},
+                          x_ps::AbstractVector, tolL::Real)
+    grew = false
+    for (k, node) in enumerate(sys.cnodes)
+        sys.active[k] && continue
+        inside = [o for o in eachindex(probes) if _probe_distance(probes[o], X, node, x_ps[o]) < -tolL]
+        length(inside) > 1 && throw(ErrorException("node $node is inside probes $(inside[1]) and $(inside[2])"))
+        if length(inside) == 1
+            sys.active[k] = true
+            sys.owner[k] = inside[1]
+            grew = true
+        end
+    end
+    for node in axes(X, 2), o in eachindex(probes)
+        sys.local_of[node] == 0 || continue
+        d = _probe_distance(probes[o], X, node, x_ps[o])
+        d < -tolL && throw(ErrorException("node $node, which cannot be in contact (the table or the " *
+                                          "interior), is $(-d) mm inside probe $o"))
+    end
+    move = 0.0
+    for (k, node) in enumerate(sys.cnodes)
+        sys.active[k] || continue
+        o = sys.owner[k]
+        y = X[:, node] .- x_ps[o]
+        z, _ = _closest_point(probes[o], y)
+        move = max(move, norm(z .- y))
+        X[:, node] = x_ps[o] .+ z
     end
     grew && (_set_contact_faces!(sys); _reanalyse!(sys.lu))
     return grew, move

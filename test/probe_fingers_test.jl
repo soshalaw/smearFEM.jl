@@ -36,3 +36,23 @@ end
         @test RoundedBoxProbe([2.5, 5.0, 30.0], 2.5).radius == 2.5                   # fully rounded side
     end
 end
+
+# A structured Hex box (mirror-symmetric mesh) with velocity control on all rows, free side faces in the pool.
+function _finger_box(n_steps; dt=0.5)
+    model, scene = def_problem(Cuboid(40.0, 40.0, 40.0), 4, 100.0, :Hex, 2, 3, :Hex, 1, 1, :Hex, 2, 1.0,
+                               zeros(3, n_steps), ["velocity", "velocity", "velocity"], "constant", n_steps * dt, dt;
+                               GMESH_MESH=false, β_top=[100.0])
+    return model, scene
+end
+
+@testset "probe system with two probes" begin
+    model, scene = _finger_box(4)
+    _, _, node_dofs = PR._probe_dofs(model, scene)
+    cands = PR._contact_candidates(model, node_dofs)
+    sys = PR._probe_system(model, scene, cands, falses(length(cands)); nprobe=2)
+    @test sys.nprobe == 2
+    @test size(sys.G, 2) == 6
+    @test size(sys.ESE) == (6, 6)
+    @test size(sys.Z, 2) == 6
+    @test all(==(0), sys.owner)
+end
