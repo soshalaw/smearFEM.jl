@@ -1,4 +1,6 @@
-# smearFEM Integration Implementation Plan (rev 1, for the owner's approval)
+# smearFEM Integration Implementation Plan (rev 2, for the owner's approval)
+
+Rev 2 (2026-12-18): the Level 1 review's 11 findings, each checked against the code, fixed in place.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -63,7 +65,8 @@ Duplication across the active branches (what one integrated code base should hol
 - **D1 Target:** **new branch `features/integration` (worktree `.worktrees/integration`) from LSC, then fast-forward
   `features/volume_update` to it** | merge straight into volume_update | into main.
 - **D2 occlusion-fill:** **merge now; its open choices stay options with today's defaults** | wait for its decisions.
-  Its worktree WIP (stiffening removal, `plans/2026-12-15-safe-move.md`, 3 experiment edits): **owner commits or
+  Its worktree WIP (staged edits to elastic_system.jl, volume_update.jl and runtests.jl, the stiffening test deleted,
+  unstaged volume_fill.jl and 2 experiment edits, untracked `plans/2026-12-15-safe-move.md` and inversion_effect.jl): **owner commits or
   parks it first; integration takes the committed tip** | integration commits it as is.
 - **D3 step-cost:** include in this round (re-validated) | **separate follow-up: rebase it onto the integrated line
   and review it on its own** (it predates exact sensitivities, shear and the round-off stop).
@@ -82,8 +85,9 @@ Duplication across the active branches (what one integrated code base should hol
    VTK order, only pool faces written. Test in Task 4.
 3. Tet10 faces from `_boundary_faces`: `.nodes` is NOT VTK order on faces (1,2,4), (1,3,4), (2,3,4) (edge nodes
    come out 12, 14, 24); the writer must order mid-nodes by edge. Test in Task 4.
-4. Run folders on disk written before the writer change (levelset 20/60/80 s runs) must be rerun, not misread
-   (`_complete` keys on a file only the new writer writes). Test in Task 5 (smoke run on an old folder).
+4. Run folders on disk written before the writer change (levelset 20/60/80 s runs) must be rerun, not misread:
+   `_complete_levelset` keys on `vtkFiles/contact_nodes.pvd`, which only the new writer writes; plate folders keep
+   `_complete` (written by `write_sim_data`). Test in Task 5 (smoke run on an old folder).
 5. Python viewers' step-to-file map after the contact series has n entries (was n + 1 for levelset runs): the
    frame count and the contact count in the title must match `contact_count.csv`. Check in Task 6.
 
@@ -99,7 +103,7 @@ Duplication across the active branches (what one integrated code base should hol
   force/probe outputs, fill displacements); `compare_reference(a::String, b::String) -> Bool` prints the largest
   difference per case and output, true when all are exactly 0.
 - `REF_CASES`: plate squeeze Tet nz 6, 20 steps; shear (force_controlled_shear) 20 steps; `simulate_probe`
-  SphereProbe(25) z_xy10 on `:cyl_tet` and `:box_hex`, 10 steps, sensitivities on; `simulate_probe` FlatProbe on
+  SphereProbe(25) z_xy10 on `:cyl_tet`, `:box_hex` and `:cyl_hex`, 10 steps, sensitivities on; `simulate_probe` FlatProbe on
   `:blob_dome`, 5 steps; (after Task 2) `volume_update!` on occlusion-fill's smallest fill test fixture.
 
 - [ ] **Step 1:** Commit the owner's uncommitted work on LSC (only with the owner's OK): `src/io/plotting.jl`
@@ -107,12 +111,15 @@ Duplication across the active branches (what one integrated code base should hol
   `contact_surface_view.py` as a second. Push.
 - [ ] **Step 2:** Tag every branch tip locally: `git tag pre-integration-2026-12-18/<branch> <tip>` for all local
   and origin branches.
-- [ ] **Step 3:** Baseline on this machine: `Pkg.test()` on LSC; record pass/fail per file in memory.md (known:
+- [ ] **Step 3:** Baseline on this machine: `Pkg.test()` on LSC and on the committed occlusion-fill tip (its 4
+  `NormalSearchCost` checks in fit_model_3d_test are recorded as failing there); record pass/fail per file in memory.md (known:
   Aqua stale deps, fit_model_3d on φ_s fields ×4; the 11 immersed-sphere and 4 mesh_observed failures were seen on
   the other machine only).
-- [ ] **Step 4:** Write the two scripts; run `reference_runs` on LSC → `$REF/lsc`; run it twice and
+- [ ] **Step 4:** Give `blob_stokes` (probe_meshes.jl) an `out_dir` keyword passed to `mesh_from_field` (default
+  `mktempdir()` as today); reference and A/B runs pin it to `$REF/meshes/<name>` (Gmsh meshes depend on the folder).
+  Write the two scripts; run `reference_runs` on LSC → `$REF/lsc` and on the occlusion-fill tip → `$REF/of`; run it twice and
   `compare_reference` the two (must be exact: Pardiso with `iparm(34)` is bit-reproducible).
-- [ ] **Step 5:** Commit the scripts.
+- [ ] **Step 5:** Commit the scripts and the keyword.
 
 ### Task 1: Integration branch
 
@@ -124,7 +131,9 @@ Duplication across the active branches (what one integrated code base should hol
 **Files:** conflicts in `claud_docs/memory.md`, `src/optimization/smearOptimize.jl`, `src/solver/squeeze_system.jl`,
 `test/fit_model_3d_test.jl`; modify `src/solver/probe_system.jl` (guard). Test: `test/probe_test.jl`.
 
-- [ ] **Step 1:** `git merge --no-ff occlusion-fill` (local tip 20082ca).
+- [ ] **Step 1:** If the owner committed the worktree WIP (staged elastic_system.jl, volume_update.jl, volume_fill.jl,
+  runtests.jl, the deleted interior_stiffening_test.jl, untracked files), redo the trial merge and the Task 0
+  occlusion-fill baseline on the new tip first. Then `git merge --no-ff occlusion-fill`.
 - [ ] **Step 2:** Resolve: memory.md = both sides, entries in date order; smearOptimize docstring = both costs and
   both θ forms (`[η, β]` or `[η, β_top, β_b]`, `GatedClosestPointCost` or `NormalSearchCost`);
   `_cached_squeeze_system` = occlusion-fill's `_TOPOLOGY_CHANGED` check first, then LSC's per-`nplate` dictionary;
@@ -134,9 +143,8 @@ Duplication across the active branches (what one integrated code base should hol
   `@test_throws ArgumentError simulate_probe(model, scene, FlatProbe())`.
 - [ ] **Step 4:** Factor occlusion-fill's check into `_assert_topology_unchanged(mdl::Stokes)` (squeeze_system.jl)
   and call it at the top of `simulate_probe`; test passes.
-- [ ] **Step 5:** `Pkg.test()`: LSC's counts + occlusion-fill's own files, no new failure.
-  `compare_reference($REF/lsc, $REF/int)`: exact for every LSC case. Fill case: exact against a run on the
-  occlusion-fill tip.
+- [ ] **Step 5:** `Pkg.test()`: no failure beyond the union of the two baselines (Task 0 Step 3).
+  `compare_reference($REF/lsc, $REF/int)`: exact for every LSC case; fill case exact against `$REF/of`.
 - [ ] **Step 6:** Commit the merge (message lists the four resolutions).
 
 ### Task 3: probe_node_release per D4 (default: a2e4751 only)
@@ -144,11 +152,12 @@ Duplication across the active branches (what one integrated code base should hol
 - [ ] **Step 1:** `git cherry-pick -x a2e4751`. Its test hunk refers to the release recovery test, absent here:
   keep only the side-face assertions.
 - [ ] **Step 2: test** (probe_test.jl, "structured cylinder side faces"): the Hex2 structured cylinder of
-  `def_problem(Cylinder(25.0, 40.0), 6, …, :Hex, …)` has `size(mesh_u.IEN_sides, 1) == 9`, `size(mesh_u.IEN_sides,
+  `def_problem(Cylinder(25.0, 40.0), 6, …, :Hex, …; GMESH_MESH=false)` (the default is Gmsh) has `size(mesh_u.IEN_sides, 1) == 9`, `size(mesh_u.IEN_sides,
   2) > 0`, every node of every side face at `hypot(x, y) ≈ 25` (rtol 1e-9) at t = 0, and every face's corner
   normal pointing away from the axis.
-- [ ] **Step 3:** `Pkg.test()`; reference runs: every Tet case exact; `:box_hex` and any structured-cylinder
-  case may change (slip now on side faces): record the change in memory.md.
+- [ ] **Step 3:** `Pkg.test()`; reference runs: every Tet and `:box_hex` case exact (`meshgrid_cuboid` drops its
+  side faces, so a2e4751 does not reach boxes); the `:cyl_hex` case may change (slip now on side faces): record
+  the change in memory.md.
 - [ ] **Step 4:** Commit. (D4 "merge all": also merge the branch, keep LSC's fold rule and docstring, return both
   `node_inversions` and `released`, `release=false` default; then the reference runs must be exact.)
 
@@ -157,7 +166,8 @@ Duplication across the active branches (what one integrated code base should hol
 **Files:** Create `src/io/contact_output.jl` (included after `src/solver/probe_system.jl`; exports in
 `src/smearFEM.jl`); move `_TET_FACES6`, `_HEX_FACE_CORNERS`, `_element_faces`, `_boundary_faces` from
 `src/optimization/node_normals.jl` to `src/fem/meshes/mesh_faces.jl` (included before io and solver files); make
-`_tet_boundary_paths` (plotting.jl) use `_boundary_faces` and drop `_TET_FACES`. Test: new testset in
+`_tet_boundary_paths` (plotting.jl) use `_boundary_faces`. `_TET_FACES` stays until Task 5 removes its last user
+(`_boundary_tri6`). Test: new testset in
 `test/probe_stress_test.jl` (reuses `_stress_run`).
 
 **Interfaces (Produces):**
@@ -174,8 +184,9 @@ Duplication across the active branches (what one integrated code base should hol
 - [ ] **Step 1: failing tests** ("contact output"):
   - `contact_join_steps((; contact_history=[[1, 2], [1, 2, 5], [1, 2, 5, 7]], contact_nodes=[1, 2, 5, 7, 9]), 10)
     == [0, 0, -1, -1, 1, -1, 2, -1, 3, -1]`.
-  - For `:cyl_tet`, `:box_hex`, `:blob_dome` (sphere_R25, z_xy10, 3 steps): the top-face columns of
-    `contact_surface(model, in_end)` equal `model.mesh_u.IEN_top[:, res.faces]` (`in_end` = `res.contact_nodes`).
+  - For `:cyl_tet`, `:cyl_hex`, `:blob_dome` (sphere_R25, z_xy10, 3 steps): the top-face columns of
+    `contact_surface(model, in_end)` equal `model.mesh_u.IEN_top[:, res.faces]`, with
+    `in_end = falses(model.mesh_u.nNodes); in_end[res.contact_nodes] .= true`.
   - VTK order at t = 0, every pool face: each mid-node is nearer the midpoint of its own edge (VTK: 6-node
     (1,2),(2,3),(3,1); 9-node (1,2),(2,3),(3,4),(4,1), node 9 the face centre) than the midpoint of any other edge.
   - `write_contact_series` into `mktempdir()` for the `:cyl_tet` run with `res.pos3D[1:end-1]`: files
@@ -192,15 +203,16 @@ Duplication across the active branches (what one integrated code base should hol
 
 **Files:** Create `experiments/stokes/paper1_cases.jl` (`PAPER1 = (r=25.0, h=40.0, η=100.0, β=100.0, F=9518.61,
 dt=0.1, a0=10.0)`, `PAPER1_SLIP` moved from single_simulation.jl, `f_ext(β)` = lookup in it) and
-`experiments/stokes/probe_runs.jl`; modify `probe_sizes.jl`, `probe_meshes.jl`, `probe_stress.jl`,
-`levelset_contact_squeeze.jl`, `single_simulation.jl`.
+`experiments/stokes/probe_runs.jl`; modify `probe_sizes.jl`, `probe_meshes.jl` (includes `paper1_cases.jl`), `probe_stress.jl`,
+`levelset_contact_squeeze.jl`, `single_simulation.jl`, `test/probe_stress_test.jl` and
+`experiments/integration/reference_runs.jl` (`PM`/`PS` → `PAPER1`).
 
 **Interfaces (Produces, in probe_runs.jl):**
-- `run_until_fold(build::Function, probe, n::Int) -> (; model, scene, res, n_fold)`: `build(n) -> (model, scene,
-  x_p)`; on "folded at step k" with k > 2 it rebuilds with k - 1 steps and runs once more (`n_fold = k`), else
+- `run_until_fold(build::Function, probe, n::Int) -> (; model, scene, res, x_p, d0, t, n_fold)`: `build(n) ->
+  (model, scene, x_p, d0)`, `t` the `simulate_probe` time; on "folded at step k" with k > 2 it rebuilds with k - 1 steps and runs once more (`n_fold = k`), else
   rethrows; `n_fold = nothing` when no fold. Replaces `run_case` (probe_sizes) and the loop in `one_run`.
 - `write_probe_run(dir, model, res; dt, probe, R) -> String`: probe_sizes' CSVs (time column) +
-  `contact_join_steps.csv` + `write_stokes_scene` + `write_contact_series` + `probe.pvd` (flat probe = square).
+  `contact_joined_after.csv` (name and (node, step) format kept, so `compare_runs` and the GIF read it unchanged) + `write_stokes_scene` + `write_contact_series` + `probe.pvd` (flat probe = square).
 - `contact_gif(file, model, pos3D, join_steps; dt, probe_position, R=nothing, title="", inversions=nothing,
   views=(:oblique, :section), duration=10.0, fps=20) -> String`: merges `contact_gif` and `case_gif`; Tet only
   (`ArgumentError` otherwise); `views` ⊆ (:oblique, :above, :section); levelset runs pass `(:oblique, :above)`.
@@ -214,13 +226,17 @@ dt=0.1, a0=10.0)`, `PAPER1_SLIP` moved from single_simulation.jl, `f_ext(β)` = 
 - [ ] **Step 2:** Implement the files above; delete nothing: replaced functions go away inside the edited files
   (git keeps them), no file leaves the repo. `levelset_contact_squeeze.jl` keeps its `write_sim_data`-layout
   extras (h.csv, node_points, …) on top of `write_probe_run`; its readers take column 2 of the time-column CSVs;
-  `_complete` also requires `contact_join_steps.csv`. Default output roots via `resolve_data_path`
+  new `_complete_levelset(dir, steps)` = `_complete` and `vtkFiles/contact_nodes.pvd` exists, used only by
+  `run_levelset` (`run_case` keeps `_complete` for the plate folder). Removed from the script: `_boundary_tri6`,
+  `contact_vtk` (`contact_vtks` now calls `write_contact_series` on each run's node_points), `contact_gif` (shared
+  one); then `_TET_FACES` goes from plotting.jl. Default output roots via `resolve_data_path`
   (`experiments/sim_data/probe_sizes`, `…/probe_stress`).
-- [ ] **Step 3:** After: same runs into `$B`; `diff -r $A $B` on every CSV and summary: identical except the new
-  `contact_join_steps.csv` and the `vtkFiles/contact*` files. `julia test/probe_stress_test.jl`: passes.
+- [ ] **Step 3:** After: same runs into `$B` (blob meshes pinned as in Task 0); every CSV identical except the
+  `run_s` timing column of summary/stress/slip and the `vtkFiles/contact*` files (compare with the column dropped). `julia test/probe_stress_test.jl`: passes.
 - [ ] **Step 4:** Levelset smoke run (Review Focus 4): `paper1_slip(; sim_time=1.0)` then `main(; sim_time=1.0)`
   under a scratch `SMEAR_DATA_DIR` with the TFEM ground truth linked in, once into a folder holding an old-format
-  run: it reruns (log line "Level-set run complete … reusing" absent) and `compare_runs` writes its figures.
+  run: it reruns (log line "Level-set run complete … reusing" absent) and `compare_runs` writes its figures;
+  then `contact_gifs(; sim_time=1.0)` and `contact_vtks(; sim_time=1.0)` run through.
 - [ ] **Step 5:** Commit.
 
 ### Task 6: One set of ParaView views
