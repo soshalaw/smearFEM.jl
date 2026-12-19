@@ -157,6 +157,7 @@ old 0.800), M v2 0.804 < old 0.824 (old kept). Figure `/home/user/gripper_letter
 `export_motions.py <letter dir>` → motions.csv (finger start/end centres, closing, 1 mm/s); committed in
 `experiments/stokes/gripper/results/<letter>/` with plan.csv. Each run serializes `history.jls` before its outputs.
 Overview and how to reproduce every run: `experiments/stokes/gripper/README.md`. One 3D scene of the word (owner, "connect the renderings"): `xmas_render.py <out> <letter dirs…>` puts every run side by side (placed by its final footprint, 12 mm gap), each with its own fingers, all on one clock (frame f = step f(n_L−1)/(F−1)+1); `xmas_v2/xmas_3d.{gif,png}` (+ `_small.gif`), plays once.
+**Merge into `features/integration` (2026-12-19, owner): not done yet.** Trial merge: 3 small conflicts (probe_system.jl one hunk, probe_meshes.jl, memory.md); plan and handoff `claud_docs/plans/2026-12-19-gripper-into-integration.md`.
 **The cloud container restarts when the session sits idle: background runs die** (14:43, and likely 13:21): keep the
 session busy while long runs go. Julia's log file stays empty until the process exits (buffered).
 
