@@ -44,8 +44,8 @@ end
 """
     _shape_products!(ys, sys, mdl, cache, Ws, x, η, β, β_top, bufs)
 
-ys[d] = (∂K/∂X · Ws[d]) x for each node-displacement field Ws[d] (3 × nNodes), at the current
-geometry and the viscosity and slip K was assembled with. x is a full solution [q_f; p; μ]
+`ys[d] = (∂K/∂X · Ws[d]) x` for each node-displacement field `Ws[d]` (3 × nNodes), at the current
+geometry and the viscosity and slip K was assembled with. x is a full solution `[q_f; p; μ]`
 (prescribed plate velocities included). Rows follow K's unknowns.
 """
 function _shape_products!(ys::AbstractVector{<:AbstractVector{Float64}}, sys::SqueezeSystem, mdl::Stokes,

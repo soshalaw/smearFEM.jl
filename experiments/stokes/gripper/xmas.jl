@@ -88,7 +88,8 @@ function _readme(out, results, settings, g)
     write(joinpath(out, "README.md"), String(take!(io)))
 end
 
-function main(; out="/home/user/gripper_letters", letters=(:X, :M, :A, :S), plant_elem=3.0, plant_Δ=0.5,
+function main(; out=resolve_data_path("experiments/sim_data/gripper_letters"), letters=(:X, :M, :A, :S),
+              plant_elem=3.0, plant_Δ=0.5,
               planner_elem=4.0, planner_Δ=1.0, K=12, max_pinches=10, min_gain=0.005, g=Gripper(),
               eval_remesh=4, cand=(;), per_angle=typemax(Int))
     mkpath(out)
@@ -119,7 +120,7 @@ function main(; out="/home/user/gripper_letters", letters=(:X, :M, :A, :S), plan
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    out = length(ARGS) >= 1 ? ARGS[1] : "/home/user/gripper_letters"
+    out = length(ARGS) >= 1 ? ARGS[1] : resolve_data_path("experiments/sim_data/gripper_letters")
     letters = length(ARGS) >= 2 ? Tuple(c == '-' ? :dash : Symbol(string(c)) for c in ARGS[2]) :
               (:X, :M, :A, :S)
     # optional: K (candidates on the planner model), remeshes per candidate, pinches per letter

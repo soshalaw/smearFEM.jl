@@ -1,8 +1,9 @@
 # Why does the interior remesh give up at step 20 (STL path, curved)? For the bad surface-layer elements: apex height over
-# its surface triangle, the Laplacian move, and pushing the interior corner inward. Paths are hard-coded (a diagnostic of one run).
-include("/home/soshala/SMEAR-PhD/smear-modules/smearFEM.jl/.worktrees/occlusion-fill/experiments/occlusion_fill/trace_fold.jl")
+# its surface triangle, the Laplacian move, and pushing the interior corner inward. A diagnostic of one run: its
+# inputs live under resolve_data_path("output/occlusion_fill") (override with SMEAR_DIAG_DIR).
+include(joinpath(@__DIR__, "trace_fold.jl"))
 using LinearAlgebra
-S="/home/soshala/SMEAR-PhD/SMEAR-DataFiles/output/occlusion_fill"; T=S*"/stl_dough_24112026"
+S = get(ENV, "SMEAR_DIAG_DIR", resolve_data_path("output/occlusion_fill")); T = S * "/stl_dough_24112026"
 field, ps = read_stl_field(T*"/field.h5"), read_probe_samples(S*"/carreau5_rigid_top_py_my/indentor/indentor_samples.csv")
 r = median(norm.(eachcol(ps.points)))
 steps = trajectory_steps(field, read_trajectory(T*"/trajectory_d15_20261203/path/indentor_trajectory.csv"), r)

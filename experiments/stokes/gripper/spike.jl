@@ -24,7 +24,7 @@ function _line_offset(θ, p, centre)
     return dot(p .- centre, e⊥)
 end
 
-function main(; out=joinpath("/home/user/gripper_letters", "spike"))
+function main(; out=resolve_data_path("experiments/sim_data/gripper_letters/spike"))
     mkpath(out)
     g = Gripper()
     θb = atand(20.0, -40.0)                    # from the face midpoint (20, 0) to the corner (−20, 20)

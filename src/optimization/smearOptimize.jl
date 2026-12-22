@@ -838,7 +838,7 @@ Dispatches to appropriate optimization method based on `method` parameter.
     `store_border_pts::Bool` (collect the simulated contours at every accepted iterate into
     `stats["simBorderPtsList"]`; `false` by default because each entry holds a full
     frames × 2 × border-points contour set).
-  - `:gn_tikhonov` — `λ_scale`, `θ_p` and `Γ`; see [`_fit_model_GN_tikhonov`](@ref) for
+  - `:gn_tikhonov` — `λ_scale`, `θ_p` and `Γ`; see `_fit_model_GN_tikhonov` for
     what they mean and what they default to.
   - `:lm` — `λ::Float64`, the initial Levenberg-Marquardt damping.
 

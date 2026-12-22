@@ -43,7 +43,7 @@ every *observed* point is matched to its nearest simulated point. Penalizes an i
 simulated contour, which the one-directional cost cannot see.
 
 Each direction is normalized by its own point count, so the two contribute equally however
-the contours are sampled; see [`_residuals`](@ref) for why pooling them does not.
+the contours are sampled; see `_residuals` for why pooling them does not.
 
 The reverse term reuses simulated points — several observed points may share a nearest
 simulated neighbour, so those rows of `∂u/∂θ` repeat. Correct, but it reweights `JᵀJ`, so
@@ -214,7 +214,7 @@ end
 """
     _gated_pairs(cost, sim_t, sim_n, obs_t, obs_n) -> Matrix{Int}
 
-[n_kept × 2] (simulated node, observed point) pairs of [`GatedClosestPointCost`](@ref): the closest
+`n_kept × 2` (simulated node, observed point) pairs of [`GatedClosestPointCost`](@ref): the closest
 observed point inside the node's search region, kept when both normals are defined and agree.
 """
 function _gated_pairs(cost::GatedClosestPointCost,

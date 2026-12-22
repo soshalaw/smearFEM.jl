@@ -16,7 +16,17 @@ makedocs(;
     pages=[
         "Home" => "index.md",
         "Examples" => "examples.md",
-        "API Reference" => "api.md",
+        "API Reference" => [
+            "Models, scenarios and geometries" => "api/models_scenarios_and_geometries.md",
+            "Meshes" => "api/meshes.md",
+            "Stokes squeeze flow" => "api/stokes_squeeze_flow.md",
+            "Rigid probes and grippers" => "api/rigid_probes_and_grippers.md",
+            "Linear elasticity and volume update" => "api/linear_elasticity_and_volume_update.md",
+            "Parameter estimation" => "api/parameter_estimation.md",
+            "Volume fill for occlusions" => "api/volume_fill_for_occlusions.md",
+            "Perception link" => "api/perception_link.md",
+            "Input, output and plotting" => "api/input_output_and_plotting.md",
+        ],
     ],
 )
 

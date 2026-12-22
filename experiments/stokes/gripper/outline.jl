@@ -122,8 +122,8 @@ function mask_centroid(mask::AbstractMatrix{Bool}, raster::Raster)
     return [sum(xs[I[1]] for I in idx), sum(ys[I[2]] for I in idx)] ./ length(idx)
 end
 
-# Area (mm²) of a letter at scale 1: the square minus its removal polygons (shoelace; they lie inside it and do
-# not overlap).
+# Area (mm²) of a letter at scale 1: the square minus its removal polygons (shoelace; they lie inside it
+# and do not overlap).
 _poly_area(p) = abs(sum(p[i][1] * p[mod1(i + 1, end)][2] - p[mod1(i + 1, end)][1] * p[i][2]
                         for i in eachindex(p))) / 2
 letter_area(name::Symbol) = 1600.0 - sum(_poly_area, LETTERS[name])
