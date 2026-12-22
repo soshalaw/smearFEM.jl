@@ -4509,3 +4509,16 @@ gripper_letters 62, all exit 0.
 - Times (from cube to final, 4–5 runs sharing 4 cores): X 88 min (first planner), M 15.5, A v1 17, S v1 14; v2 dash 67,
   A 62, S box 43, S cyl 36 min.
 - Box vs cylinder on S (same planner): cylinder 0.819 in 12 pinches (cap hit while still improving), box 0.804 in 7.
+
+## 2026-12-22 — merged line tested (features/integration_gripper)
+
+- `Pkg.test()` on bc18127: 104,328 pass, 13 fail, 0 errors, 31.5 min (4 threads, cloud container). Failures: Aqua stale
+  deps (1), φ_s fits (8), observed-mesh node-for-node comparisons (4: mesh_observed_test.jl 286, 465, 500, 501). The 4
+  also fail on unmerged integration 605a0e7 in this container: Gmsh's in-process API (no CLI here) meshes differently
+  per call. The immersed-sphere error of integration's list did not occur (probe 404/404).
+- Smoke runs (outputs under a scratch SMEAR_DATA_DIR): probe_sizes 3 cases 1 s ok (force 1e-16); probe_stress 3 steps
+  220/220 ok (force ≤ 4e-13, |dV| ≤ 7e-5); single_simulation paper1_slip 1 s + levelset squeeze: flat probe = plate to
+  1e-12 (β 0.01/10/50); the β 100 TFEM comparison needs the 4TU reference (not in the container). Replay of
+  results/M/plan.csv: IoU 0.793/0.794/0.815 merged vs 0.793/0.797/0.814 on unmerged gripper_letters (recorded
+  0.793/0.801/0.824): Gmsh noise, not the merge.
+- Stokes `simulate`, paper-1 Hex Q2 (2,197 nodes), 50 steps: 61 ms/step, 67 with exact sensitivities (this Xeon).
