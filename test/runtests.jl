@@ -13,6 +13,8 @@ using Aqua
     include("squeeze_system_test.jl")
     include("probe_test.jl")
     include("probe_stress_test.jl")
+    include("probe_fingers_test.jl")
+    include("gripper_letters_test.jl")
     include("stokes_test.jl")
     include("field_crossings_test.jl")
     include("cost_functions_test.jl")

@@ -4437,3 +4437,75 @@ Forward-model remesh = the separate plan the owner asked for on 2026-12-15; not 
 
 - `Pkg.test()` on features/integration (0e7941d tree): 103997 pass, 9 fail, 1 error (the union of the baselines: Aqua stale deps, 4 gated + 4 `NormalSearchCost` fits on φ_s fields, immersed-sphere drag error).
 - claud_docs/CLAUDE.md: new top section "Current state: the integrated line" (Task 7 step 1); older per-branch statements corrected (node release, output paths, merged status).
+
+## 2026-12-18 — gripper letters "X MAS" (branch features/gripper_letters)
+
+- Spec/plan: claud_docs/specs/2026-12-18-gripper-letters-design.md, claud_docs/plans/2026-12-18-gripper-letters.md;
+  ledger .superpowers/sdd/2026-12-18-gripper-letters/progress.md (all rulings).
+- Spike (plant elem 3, Δ 0.5, /home/user/gripper_letters/spike/spike.csv): (a) centred pinch d 6: 12 steps, no
+  trigger, volume −0.09 %, 45 s, |F| ≈ 1.48e4 kg·mm/s² per finger; (b) θ 153.4° from a corner onto a face, d 4:
+  8 steps, no fold, node-only inversions ≤ 3, corner/face indentation 4.33/3.67 mm, 24 s.
+- Remesh while deforming (remesh.jl): conform remesh keeps the volume (+0.19 % over three remeshes at Δ 0.5, IoU
+  0.999); plain remesh shrinks 1.3 %; a volume offset drifts the outline (off). body_field: narrow band, threaded,
+  2 s at Δ 1, 11 s at Δ 0.5.
+- Found in the runs: (1) a cube-sized letter is unreachable: incompressible material keeps the shadow's area, the X
+  smoke run executed 0 pinches (best gain 0.003) → letters scaled to the shadow's area; (2) a finger reaching below
+  the table overran the second row of table nodes → all sliding table nodes are candidates (library); (3) after a
+  remesh a straight interior edge across the finger's rounded corner put a mid-node inside it → interior nodes kept
+  0.5 mm off, an overrun remeshes the segment; (4) on the coarse planner model, re-pinching a dent overruns interior
+  nodes after every remesh (4 mm elements vs the 2 mm finger edge) → evaluate allows 4 remeshes, sculpt excludes and
+  re-plans an action that fails on the plant.
+- Gmsh in-process API (no CLI here): a new field mesh on every call, also in one folder; compare shapes, not nodes.
+
+## 2026-12-18 (later) — probe solver speed-up (owner: "Speed up probe solver")
+
+Profiled a 12-step plant pinch (cube elem 3 / Δ 0.5, ~60k unknowns, nnz 5.2M, 4-core Xeon 2.1 GHz, Pardiso):
+- `_probe_system` build 8.7–10.9 s per call: 9 s of it dynamic dispatch on line 188 (`_nz_index` per element entry).
+  `np = mdl.mesh_p.nNodes` is untyped (abstract mesh field), so `n`, `K` and every lookup were `Any`. Typed `red`, `nf`,
+  `node_dofs`, `np`, `ru`, `rp`, `K`; views in the pattern loop; the element position loop threaded. 8.7 → 1.9 s (planner
+  4.1 → 1.0 s); every field of the built system equal to the old one (`isequal` and same type, both meshes).
+- Pieces at 60k: symbolic analysis + factorization 1.7 s, factorization alone 0.65 s; parallel METIS (iparm 2 = 3) no
+  faster; no matching 1.5 s. Profile after the build fix: the analysis was ~55 % of a planner pinch, because a node
+  joining the contact re-analyses (matching uses the values) and nodes join most steps.
+- `reuse_analysis=true`: a kept analysis on the plain K gave Pardiso 16 perturbed pivots at every join (the analysis
+  saw the inactive multiplier rows as identity rows); analysing a copy with every inactive candidate's row active
+  (diagonal 0, coupled −1/√nfree to its free components) leaves 0–4; a perturbed pivot re-analyses. Finger box (6 steps):
+  3 → 2 analyses; planner pinch 8 steps: 1 analysis, 7.6 → 5.4 s; plant 21.7 s (was 28.7). Differences 5e-14 mm / 3e-14
+  relative force.
+- `_far_from_probe`: φ ≥ |y| − |half| for the rounded box (exact SDF, body inside that ball), |y| − R for the sphere; flat
+  and ellipsoid never skip. Bit-identical.
+- Left: numeric factorization 0.65 s/step at 60k (53 % of a plant pinch), the build 15 %, the analysis 9 %. Lagging the
+  factorization would not pay: a solve is ~63 ms and a step makes 7 refined solves (main + 3N unit responses).
+Tests: probe_fingers 38 + 8 + 57 (far-node skip, reuse_analysis), probe 342, probe_stress 354, squeeze_system 263,
+gripper_letters 62, all exit 0.
+
+## 2026-12-18 (evening) — X MAS finished
+
+- Owner: "What would make it finish quickly?" → "Yes": M, A, S restarted as three parallel processes with K = 6 and
+  one remesh per candidate (`xmas.jl out L 6 1 10`); X kept from the first run (K 12, max 4 remeshes).
+- Results (combined raster): X 7 pinches 0.596 → 0.799, M 3 → 0.824, A 9 → 0.859, S 3 → 0.800. Output
+  `/home/user/gripper_letters/` (README overview, xmas.png, xmas.gif, per-letter folders with topview/paraview GIFs,
+  plan.csv, ParaView series).
+- The first combined run died silently at 13:21 in Gmsh meshing (no error; container restart suspected). A first
+  parallel A process stopped logging and ignored SIGTERM (kill -9). The second A looked silent too, but a SIGUSR1
+  stack dump (`kill -USR1 <pid>` prints a trace + 1 s profile to stderr) showed it inside the plant pinch: the start of
+  its log had been overwritten, it was not hung.
+- Owner: GIFs must not cycle, they stop on the final state: `gif(...; loop=-1)`, Pillow saves without `loop`
+  (clear `frame.info`, else the NETSCAPE loop block is copied back); `gif_once.py` fixes existing files.
+- Prediction quality: A's plant IoU follows the coarse planner's prediction to within 0.007 on every pinch
+  (plan.csv iou_pred vs iou_plant).
+
+## 2026-12-18 (night) — X-MAS v2: dash, finer planner, cylinder fingers
+
+- Owner: "x is fine can MAS be improved? and can we add a - as well so it will be x-mas"; then "would a cylindrical
+  gripper be better" → "Test cylinder fingers"; "time how long … per letter"; motions committed ("Yes", on
+  features/gripper_letters).
+- First finer-grid S (K 8, no per-angle cap, 1 remesh): 5 of the top 8 candidates were θ 22.5 at neighbouring s, the
+  second round's repeat pinches failed on the remesh limit, stopped after 1 pinch at 0.757. Fix: `per_angle` 2 and 2
+  remeshes per candidate.
+- Crashes on the way: the rounded finger prisms (many cells) broke the per-finger cell data `[1, 2]` after sculpting
+  (M, S, S-cyl lost); A's planner remesh failed in Gmsh (no table face) outside any try. Fixed: per-cell ids, planner
+  remesh retried at 0.8Δ then the letter ends, `history.jls` written first.
+- Times (from cube to final, 4–5 runs sharing 4 cores): X 88 min (first planner), M 15.5, A v1 17, S v1 14; v2 dash 67,
+  A 62, S box 43, S cyl 36 min.
+- Box vs cylinder on S (same planner): cylinder 0.819 in 12 pinches (cap hit while still improving), box 0.804 in 7.

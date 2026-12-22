@@ -54,6 +54,49 @@ struct EllipsoidProbe <: AbstractProbe
 end
 
 """
+    RoundedBoxProbe(half, radius; yaw=0.0)
+
+Cuboid with rounded edges and corners, centred at `x_p`: half sizes `half` (mm) along its own axes x, y,
+z, edges and corners rounded with `radius` (mm), turned by `yaw` (rad) about the vertical. φ_p is the exact
+signed distance, so the closest point is y - φ∇φ. A gripper finger: x is its closing axis, y its width, z its
+height.
+"""
+struct RoundedBoxProbe <: AbstractProbe
+    half::Vector{Float64}
+    radius::Float64
+    yaw::Float64
+    R::Matrix{Float64}
+    function RoundedBoxProbe(half::AbstractVector, radius::Real; yaw::Real=0.0)
+        length(half) == 3 || throw(ArgumentError("three half sizes needed, got $(length(half))"))
+        radius >= 0 && all(>=(radius), half) && all(>(0), half) ||
+            throw(ArgumentError("need half sizes ≥ radius ≥ 0, got $half and $radius"))
+        c, s = cos(yaw), sin(yaw)
+        return new(Vector{Float64}(half), Float64(radius), Float64(yaw), [c -s 0.0; s c 0.0; 0.0 0.0 1.0])
+    end
+end
+
+# The box's signed distance at y: (φ, ∇φ, H), from its own frame. q = |x| - (b - r): with every q_i ≤ 0 the
+# point is inside the core box (nearest face, H = 0); else the distance to the core box minus r.
+function _rounded_box(p::RoundedBoxProbe, y::AbstractVector)
+    x = p.R' * y
+    sg = [xi < 0 ? -1.0 : 1.0 for xi in x]
+    q = abs.(x) .- (p.half .- p.radius)
+    if all(<=(0), q)
+        k = argmax(q)
+        g = zeros(3)
+        g[k] = sg[k]
+        return q[k] - p.radius, p.R * g, zeros(3, 3)
+    end
+    o = max.(q, 0.0)
+    no = norm(o)
+    ô = o ./ no
+    S = Diagonal(sg)
+    PA = Diagonal(Float64.(q .> 0))
+    H = S * (PA - ô * ô') * S ./ no
+    return no - p.radius, p.R * (S * ô), p.R * H * p.R'
+end
+
+"""
     ProbeContact(probe; x_p=nothing, faces=nothing, nodes=nothing)
 
 A probe in place of the top plate, for a scenario (`SqueezeFlow`'s `probe`): its shape, its
@@ -91,6 +134,7 @@ ProbeContact(probe::AbstractProbe; x_p=nothing, faces=nothing, nodes=nothing) =
 probe_level_set(::FlatProbe, y::AbstractVector) = -y[3]
 probe_level_set(p::SphereProbe, y::AbstractVector) = norm(y) - p.R
 probe_level_set(p::EllipsoidProbe, y::AbstractVector) = (y[1] / p.a)^2 + (y[2] / p.b)^2 + (y[3] / p.c)^2 - 1
+probe_level_set(p::RoundedBoxProbe, y::AbstractVector) = _rounded_box(p, y)[1]
 
 """
     probe_gradient(probe::AbstractProbe, y) -> Vector{Float64}
@@ -100,6 +144,7 @@ probe_level_set(p::EllipsoidProbe, y::AbstractVector) = (y[1] / p.a)^2 + (y[2] /
 probe_gradient(::FlatProbe, y::AbstractVector) = [0.0, 0.0, -1.0]
 probe_gradient(::SphereProbe, y::AbstractVector) = Vector{Float64}(y) ./ norm(y)
 probe_gradient(p::EllipsoidProbe, y::AbstractVector) = 2 .* [y[1] / p.a^2, y[2] / p.b^2, y[3] / p.c^2]
+probe_gradient(p::RoundedBoxProbe, y::AbstractVector) = _rounded_box(p, y)[2]
 
 """
     probe_hessian(probe::AbstractProbe, y) -> Matrix{Float64}
@@ -113,6 +158,7 @@ function probe_hessian(::SphereProbe, y::AbstractVector)
     return (I - ŷ * ŷ') ./ r
 end
 probe_hessian(p::EllipsoidProbe, y::AbstractVector) = Matrix(Diagonal(2 .* [p.a^-2, p.b^-2, p.c^-2]))
+probe_hessian(p::RoundedBoxProbe, y::AbstractVector) = _rounded_box(p, y)[3]
 
 """
     probe_normal(probe::AbstractProbe, y) -> Vector{Float64}
@@ -232,6 +278,10 @@ function _closest_point(p::SphereProbe, y::AbstractVector)
     ŷ = y ./ r
     return p.R .* ŷ, (p.R / r) .* (I - ŷ * ŷ')
 end
+function _closest_point(p::RoundedBoxProbe, y::AbstractVector)
+    φ, g, H = _rounded_box(p, y)
+    return y .- φ .* g, I - g * g' - φ .* H
+end
 function _closest_point(probe::AbstractProbe, y::AbstractVector; maxiter::Int=50)
     L = _probe_size(probe)
     # radial guess: along the ray from x_p, by the secant of φ (exact for a sphere)
@@ -266,3 +316,4 @@ end
 _probe_size(::FlatProbe) = 1.0
 _probe_size(p::SphereProbe) = p.R
 _probe_size(p::EllipsoidProbe) = max(p.a, p.b, p.c)
+_probe_size(p::RoundedBoxProbe) = maximum(p.half)

@@ -163,6 +163,50 @@ any container; Basset is its large-container limit), Tet P2/P1 Gmsh shell (`test
 C/c_exact − 1 falls at order ~3.6 in the element size for ℓ_c/R = 0, 0.1, 1, ∞ (0.03 % at h 0.7 mm, R 5); no
 pressure pin needed in the closed container (near-null mode; Pardiso = UMFPACK to 1e-11, same mean pressure).
 
+## Gripper letters "X MAS" (2026-12-18) — branch `features/gripper_letters`
+
+From `features/level_set_contact`. Owner: a two-finger gripper pinches 40 mm cubes into X, M, A, S (xy only), each pinch
+chosen with the FE model, as a demo of model-based manipulation. Spec `claud_docs/specs/2026-12-18-gripper-letters-design.md`,
+plan `claud_docs/plans/2026-12-18-gripper-letters.md`. Library: `RoundedBoxProbe(half, radius; yaw)` (probe.jl) and
+`simulate_probes(mdl, scene, probes, x_ps; probe_velocity, table_contact=true, on_fold, stop_quality)` (N rigid probes,
+velocity control; one owner per candidate, G/Z with 3N columns; N = 1 = `simulate_probe` bit-identical). With table
+contact every table node with x, y free is a candidate (a finger reaches below the table and overruns inner rows).
+Experiments `experiments/stokes/gripper/`: `gripper.jl` (cube from a box SDF via `field_models.jl`, `Gripper`,
+`PinchAction(θ, s, d)`, `place_fingers` by bisection to first touch, `run_pinch`), `remesh.jl` (**remesh while
+deforming**: on a quadrature-point fold or mean ratio < 0.15 at the contact, the run stops, the shape is re-meshed from a
+narrow-band distance field of its own boundary (`body_field`, `remesh(...; conform=true)`), nodes inside a finger are
+snapped onto it, the fingers re-touch, and the pinch continues; node-only inversions do not trigger), `outline.jl` (top
+shadow on a 0.25 mm raster, letters as square minus polygons, IoU with ±4 mm shift; **the letter is scaled to the
+shadow's area**: incompressible, pinching keeps the area, so a cube-sized letter is unreachable), `planner.jl` (greedy:
+kinematic pre-score → top K = 12 on a coarse model (elem 4, Δ 1) → best executed on the plant (elem 3, Δ 0.5)),
+`views.jl`, `xmas.jl` (driver), `gripper_render.py`. Output `/home/user/gripper_letters/` (README). Tests:
+`test/probe_fingers_test.jl` 50, `test/gripper_letters_test.jl`. Gmsh's in-process API (no CLI in the cloud container)
+gives a different field mesh on every call: tests compare shapes (IoU, volume), never node counts.
+**Probe solver speed-up (2026-12-18, owner "Speed up probe solver"):** `_probe_system`'s build was dynamically
+dispatched (untyped `np` from the abstract mesh field made K's type unknown): typed, position loops threaded, 8.7 →
+1.9 s on 60k unknowns, the built system identical field by field. Distance checks skip nodes outside a ball round
+the probe (`_far_from_probe`, rounded box and sphere only; bit-identical). `simulate_probes(...; reuse_analysis=true)`
+(default false, opt-in; the gripper uses it) keeps Pardiso's symbolic analysis when nodes join, analysing K with every
+candidate's multiplier row as if active (`_analysis_values`), redone on a perturbed pivot; results differ at round-off
+(≤ 5e-14 mm). `analyses` in the result counts them. 8-step pinch: planner mesh 10.2 → 5.4 s, plant 28.7 → 21.7 s.
+What is left per step on the plant (60k unknowns, nnz 5.2M) is Pardiso's numeric factorization, ~0.65 s on this 4-core
+2.1 GHz Xeon (~53 % of a pinch): a 2 ms real-time step is not reachable with a direct solve at this size.
+**Results (2026-12-18):** X 7 pinches IoU 0.596 → 0.799 (K 12, first run), M 3 → 0.824, A 9 → 0.859, S 3 → 0.800 (K 6,
+one remesh per candidate, `xmas.jl out L 6 1 10`, one process per letter in parallel, ~15 min for M/S). Combined figure:
+`xmas_combine.jl <out> <X> <M> <A> <S>` (reads each run's VTU series through `shadow_tris.py`). Every GIF plays once and
+stops on the last frame (owner): Plots `gif(...; loop=-1)`, Pillow without `loop`; `gif_once.py` rewrites old ones.
+**X-MAS v2 (2026-12-18 evening, owner "can MAS be improved? … add a -"):** `:dash` letter (40 × 16 bar);
+`xmas.jl out L K remesh pinches min_gain s_step ds finger per_angle` ('-' = dash, finger box|cyl = `Gripper(thickness=10,
+radius=5)`). A fine grid (s 2 mm, d 1/2/4/6) needs `per_angle` 2, else the top K are one pinch at neighbouring offsets.
+Results (combined raster): dash 12 pinches 0.945, A 12 → 0.874 (was 0.859), S cylinder 12 → 0.819 (box 7 → 0.804,
+old 0.800), M v2 0.804 < old 0.824 (old kept). Figure `/home/user/gripper_letters/xmas_v2/`. Motions for a robot:
+`export_motions.py <letter dir>` → motions.csv (finger start/end centres, closing, 1 mm/s); committed in
+`experiments/stokes/gripper/results/<letter>/` with plan.csv. Each run serializes `history.jls` before its outputs.
+Overview and how to reproduce every run: `experiments/stokes/gripper/README.md`. One 3D scene of the word (owner, "connect the renderings"): `xmas_render.py <out> <letter dirs…>` puts every run side by side (placed by its final footprint, 12 mm gap), each with its own fingers, all on one clock (frame f = step f(n_L−1)/(F−1)+1); `xmas_v2/xmas_3d.{gif,png}` (+ `_small.gif`), plays once.
+**Merge into `features/integration` (2026-12-19, owner): not done yet.** Trial merge: 3 small conflicts (probe_system.jl one hunk, probe_meshes.jl, memory.md); plan and handoff `claud_docs/plans/2026-12-19-gripper-into-integration.md`.
+**The cloud container restarts when the session sits idle: background runs die** (14:43, and likely 13:21): keep the
+session busy while long runs go. Julia's log file stays empty until the process exits (buffered).
+
 ## Two documentation layers (user, 2026-10-14)
 
 - **Global, conceptual view:** `../claude_docs/` (i.e. `smear-modules/claude_docs/`, spelled
