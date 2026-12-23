@@ -4522,3 +4522,16 @@ gripper_letters 62, all exit 0.
   results/M/plan.csv: IoU 0.793/0.794/0.815 merged vs 0.793/0.797/0.814 on unmerged gripper_letters (recorded
   0.793/0.801/0.824): Gmsh noise, not the merge.
 - Stokes `simulate`, paper-1 Hex Q2 (2,197 nodes), 50 steps: 61 ms/step, 67 with exact sensitivities (this Xeon).
+
+## 2026-12-23 — blob + sphere probe through the real render and perception chain
+
+Owner: "test in a more generalized shape … render in blender with the cameras". Choices: blob + sphere, full
+pipeline with SAM masks, full v6 size. `experiments/stokes/render_blob/` (blob_run.jl, evaluate.py, README with
+every step and the numbers). blob_lumpy, R 15 sphere, force control, 50 steps; rendered with smear-rendering
+`indentor-render` (CPU, ~7.5 h for 4 × 51 frames); perception `sam-box`, `--mask-kernel 30 --table-margin 10`.
+Crossings vs the FE surface: median 0.01 mm, p95 1.8–2.1 mm at every step, 11–12 % over 1 mm, all outside
+(mean signed +0.3 mm), on undercuts near the table and on the +x side. Camera 1 has NO depth on any render with
+this rig: it is 150 mm away and smear-rendering zeroes depth < 200 mm (depth_range.py, owner 2026-10-15).
+The 100 px mask kernel cuts the blob's lobes. `reconstruct_bag.py --help` crashes (a % in a help string).
+A session restart killed the render at camera 4: rendered it alone with a one-camera sim_params and moved it in
+as cam_003 (pose equal to 0). Data: /home/user/blob_render/ (container only).

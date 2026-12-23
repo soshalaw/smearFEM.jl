@@ -74,7 +74,6 @@ def plot_by_step(rows, out):
     ax.grid(color="#e6e6e6", lw=0.6)
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
-    ax.legend(frameon=False, fontsize=8, loc="upper left")
     ax.set_xlim(s[0], s[-1] + max(1, 0.12 * (s[-1] - s[0])))
     fig.tight_layout()
     fig.savefig(out / "error_by_step.png")

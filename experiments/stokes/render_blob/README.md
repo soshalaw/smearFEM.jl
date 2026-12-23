@@ -61,3 +61,23 @@ Repositories side by side: smearFEM.jl, smear-rendering (branch `indentor-render
   `obj_pose_i`, because the default of `data.get` is evaluated eagerly. `blob_run.jl` writes one.
 - **OBJ frames must be zero-padded** (`play_dough_000.obj`): perception's GT reader asks for that name, and
   the bag's contact force sorts the files as strings.
+
+## Result (2026-12-23): `blob_lumpy`, R 15 sphere, 50 steps
+
+The FE run is in force control. It has no fold, travels 7.53 mm, and the height goes 20.72 → 16.55 mm.
+Rendered at 2048 × 1536 with four cameras, colour + depth, Cycles on CPU: cameras 1–3 took 2.1, 1.9 and 1.4 h
+(about 2.4, 2.2 and 1.6 min a frame). Camera 4 took 69 min; it was rendered alone after a session restart
+(a one-camera `sim_params`) and its frames moved in as `cam_003`. Its pose and the specimen frame equal the
+four-camera run's to 0. Bag 4.8 GB; reconstruction with SAM 2.1 b on CPU 13 min. Scores are in `results/`
+(`per_step.csv`, figures):
+- Every step has four views and 5093–5496 crossings.
+- |distance to the FE surface|: median 0.010–0.012 mm, p95 1.82–2.08 mm, with no trend over the press.
+  10.6–12.5 % of crossings are over 1 mm. Mean signed +0.30 to +0.35 mm, so the reconstruction sits
+  outside the material.
+- The crossings over 1 mm lie on the blob's −y underside and on its +x/−y lobe near the table. There the
+  side cameras look down onto an undercut, and camera 1 (+x) gives no depth (see above). The surface under
+  and around the sphere carries few crossings and no large errors.
+- 7–15 crossings per step are over 5 mm. At steps 6–8, two crossings sit 13–14 mm out at (6, 33, 18) mm,
+  beyond the blob (|y| ≤ 24) and the sphere (y ≤ 25): spurious fused points, not traced.
+- Step 0 equals the earlier one-frame test exactly (5496 crossings, same statistics): the two renders and the
+  merged camera agree.
