@@ -53,7 +53,8 @@ Repositories side by side: smearFEM.jl, smear-rendering (branch `indentor-render
 - **Camera 1 had no depth on the specimen at smear-rendering's 200 mm near limit.**
   - `DEPTH_MIN_MM` (`src/depth_range.py`, owner 2026-10-15, kept from the RealSense era) zeroed it.
   - Camera 1 is 150 mm from the specimen; the blob is 118–130 mm away along its axis.
-  - Lowered to 100 mm on the owner's go (2026-12-24), as a local change in the smear-rendering clone.
+  - Lowered to 100 mm on the owner's go (2026-12-24): `smear_rendering_depth_min_100.patch` (on top of
+    `indentor-render` ce11e9d; apply with `git am`). Not pushed to smear-rendering (no push access here).
     The 200 mm run is in `results/`, the 100 mm run in `results_depth100/`.
 - **`renderer.post_process` needs an `obj_pose` key** in `sim_params` even when every camera has its own
   `obj_pose_i`, because the default of `data.get` is evaluated eagerly. `blob_run.jl` writes one.

@@ -1,0 +1,34 @@
+From a8e8512a6640789bf6d83bfb1a9169abc5630b9e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 13:06:35 +0000
+Subject: [PATCH] Lower the depth near limit to 100 mm
+
+The v6 rig's camera 1 sits 150 mm from the specimen (~120 mm from its
+nearest surface) and lost all its depth at 200 mm.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_012Wb7HMyGFDbtyA4LmaBzz1
+---
+ src/depth_range.py | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/src/depth_range.py b/src/depth_range.py
+index c8fcf7c..4ed736c 100644
+--- a/src/depth_range.py
++++ b/src/depth_range.py
+@@ -5,8 +5,9 @@ videos (postprocess.h5_to_depth). Plain constants, no imports: it is
+ loaded both by Blender's bundled Python and by the smear_blender env.
+ """
+ 
+-# Near limit kept from the Intel RealSense era (owner, 2026-10-15): a camera
+-# closer than this to the specimen loses its depth.
+-DEPTH_MIN_MM = 200
++# Near limit. Was 200 mm, kept from the Intel RealSense era (owner, 2026-10-15);
++# lowered to 100 mm (owner, 2026-12-24): the v6 rig's camera 1 sits 150 mm from the
++# specimen (~120 mm from its nearest surface) and lost all its depth at 200 mm.
++DEPTH_MIN_MM = 100
+ # Beyond this is background (lab wall/floor), not specimen.
+ DEPTH_MAX_MM = 4000
+-- 
+2.43.0
+
