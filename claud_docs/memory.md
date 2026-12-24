@@ -4535,3 +4535,13 @@ this rig: it is 150 mm away and smear-rendering zeroes depth < 200 mm (depth_ran
 The 100 px mask kernel cuts the blob's lobes. `reconstruct_bag.py --help` crashes (a % in a help string).
 A session restart killed the render at camera 4: rendered it alone with a one-camera sim_params and moved it in
 as cam_003 (pose equal to 0). Data: /home/user/blob_render/ (container only).
+
+## 2026-12-24 — blob render with camera 1's depth (near limit 100 mm)
+
+Owner: "Lower depth limit". smear-rendering `src/depth_range.py` DEPTH_MIN_MM 200 → 100, LOCAL in the clone
+/home/user/soshalaw/smear-rendering (not pushed: no push access set up). Camera 1 re-rendered alone (2 h 25 min),
+cameras 2–4 reused. Camera 1's depth is exact (median 0.000 mm to the FE surface). Totals get worse (median
+0.01 → 0.03 mm, p95 ~2.0 → ~2.3 mm), but only through ~1000 crossings it adds on the +x face and ±y flanks,
+about 1 mm outside; at the old crossings the error is unchanged. Cause of that 1 mm not tested (camera 1's own
+projective TSDF vs averaging with the others' grazing views; reconstruct_bag.py cannot select cameras).
+render_blob/README.md and results_depth100/.
